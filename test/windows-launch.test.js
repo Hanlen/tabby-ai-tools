@@ -152,14 +152,12 @@ Module._load = function (request, parent, isMain) { if (!isMain) return load.cal
   process.env.NODE_OPTIONS = `--require="${preload.split(path.sep).join('/')}"`
   await client.connect(bin)
   assert.equal(client.process.spawnfile, next)
-  const child = client.process
-  const closed = once(child, 'close')
-  client.close()
-  await closed
+  await client.close()
   const upgraded = install('9614f1d9b40d9c4f')
   fs.utimesSync(upgraded, 3000, 3000)
   assert.equal(resolveCodexExecutable('codex'), upgraded)
-  fs.unlinkSync(next)
+  // Windows can still have the executable open briefly after the child exits.
+  await fs.promises.rm(path.dirname(next), { recursive: true, maxRetries: 5, retryDelay: 100 })
   await client.connect(next)
   assert.equal(client.process.spawnfile, upgraded)
 })

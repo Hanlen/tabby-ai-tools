@@ -240,7 +240,9 @@ test('HTTP gates reject invalid credentials, exact host/origin, body limits and 
   assert.equal(await raw({ host: 'evil.example' }), 403); assert.equal(await raw({ origin: 'null' }), 403)
   assert.equal(await raw({ authorization, host: 'evil.example' }), 403); assert.equal(await raw({ authorization, origin: 'null' }), 403)
   const response = await fetch(f.url, { method: 'POST', headers: { authorization, 'Content-Type': 'application/json', accept: 'application/json, text/event-stream' }, body: 'x'.repeat(1024 * 1024 + 1) })
-  assert.equal(response.status, 413); await response.text()
+  assert.equal(response.status, 413)
+  assert.equal(response.headers.get('connection'), 'keep-alive')
+  assert.equal((await response.json()).error.code, -32000)
   const cursor = value(await f.client.callTool({ name: 'read_tab', arguments: { tabId: f.targets[0] } })).nextCursor
   const pending = Array.from({ length: 4 }, () => f.client.callTool({ name: 'read_tab', arguments: { tabId: f.targets[0], cursor, waitMs: 10000 } }))
   await f.waitForReads(4)

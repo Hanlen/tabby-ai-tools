@@ -6,6 +6,7 @@ import { toNodeHandler } from '@modelcontextprotocol/node'
 import * as z from 'zod/v4'
 import { tokenDigest, failure, LOCAL_CLIENT_ID } from './policy.cjs'
 declare const TABBY_MCP_VERSION: string
+const maxRequestBodySize = 1024 * 1024
 const tools = ['get_capabilities', 'read_skill', 'list_tabs', 'read_tab', 'send_input', 'send_keys', 'attach_process', 'release_tab', 'ssh_exec', 'manage_tab', 'sftp_transfer', 'sftp_status']
 const transferId = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
 
@@ -124,8 +125,8 @@ export async function startMcpServer (invoke: Invoke, initial: Snapshot, port = 
       annotations,
     }, (args, ctx) => guarded(ctx, signal => invoke(id, revision, 'sftp_status', args, signal)))
     return server
-  }, { maxRequestBodySize: 1024 * 1024 })
-  const nodeHandler = toNodeHandler(handler, { maxRequestBodySize: 1024 * 1024 })
+  }, { maxRequestBodySize })
+  const nodeHandler = toNodeHandler(handler, { maxRequestBodySize })
   const http = createServer(async (req, res) => {
     const answer = (status: number) => { req.resume(); res.writeHead(status); res.end() }
     const address = http.address()
@@ -150,6 +151,16 @@ export async function startMcpServer (invoke: Invoke, initial: Snapshot, port = 
       if (remaining) counts.set(client.id, remaining); else counts.delete(client.id)
     }
     res.once('close', finish); res.once('finish', finish)
+    if (req.method === 'POST' && Number(req.headers['content-length']) > maxRequestBodySize) {
+      // Keep the connection open while the client finishes sending the body.
+      // Closing from the adapter's early 413 can reset the connection mid-write.
+      const payload = JSON.stringify({ jsonrpc: '2.0', id: null,
+        error: { code: -32000, message: `Payload Too Large: Request body must not exceed ${maxRequestBodySize} bytes` } })
+      req.resume()
+      res.writeHead(413, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) })
+      res.end(payload)
+      return
+    }
     // A body-limit exception must not destroy IncomingMessage's socket before
     // the adapter can flush its 413 response (notably on macOS). Drain unread
     // bytes afterward; the request timeout still bounds an unfinished upload.

@@ -8,7 +8,7 @@ Node installation or proxy process for the user to manage.
 
 ## Connect a client
 
-**Local connections without a token** are available since v1.1.0. v1.2.0 adds an
+**Local connections without a token** are available since v1.1.0. v1.2.1 adds an
 Antigravity configuration format, native SSH execution and confirmed SFTP
 transfers. The v1.0.0 package uses the named-client credential flow.
 

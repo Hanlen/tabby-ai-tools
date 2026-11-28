@@ -1,6 +1,10 @@
-# 1.2.0 release validation
+# 1.2.1 release validation
 
 This release adds the sidebar New session action, Antigravity local login, attachment messages, optional task routing, connection-aware model selection and MCP transport improvements. Review corrected the settings template scope for saved API connections, registered Antigravity's connection and history fields with Tabby's configuration service, and removed automatic approval of native ACP permission requests. The ACP client also checks the negotiated protocol version before accessing sessions.
+
+The v1.2.0 tag failed the macOS HTTP body limit test when its client failed to read the response during an oversized upload. The known-length check now returns HTTP 413 without closing the socket while the body drains. The chunked limit retains its existing streaming guard. The regression checks the HTTP status, connection handling and JSON-RPC error.
+
+The Windows tag check also hit a transient `EBUSY` removing the old executable in the native CLI upgrade fixture. The fixture now awaits the full client shutdown and gives Windows a bounded retry window to release the old installation directory before testing the new one.
 
 The test suite exercises the genuine application code with local CLI and HTTP fixtures. The header test covers idle gating, duplicate clicks, preservation of unsent text and zero model requests. The Antigravity process tests cover login checks, default and explicit model selection, attachment content, native session resumption without replay, incompatible protocol versions, native permission cancellation and the 30-minute model catalog cache across backend instances. The cache regression checks stale selection, one shared background refresh, the updated next list and authentication invalidation. Both README files were rendered and their links checked against the source tree. The synchronized SVG and PNG were reviewed at 1800 × 2600, and the animated robot and reduced-motion fallback were inspected.
 
