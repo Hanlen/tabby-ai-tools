@@ -610,6 +610,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     if (target.profileId !== this.profileId) {
       if (!target.profileId) connection = 'Codex'
       else if (target.profileId === CLAUDE_CODE_ID) connection = this.t('Claude Code（本机登录）')
+      else if (target.profileId === ANTIGRAVITY_ID) connection = this.t('Antigravity（本机登录）')
       else connection = this.apiProfiles.find(profile => profile.id === target.profileId)?.name || target.profileId
     }
     return `${connection} · ${target.model || this.t('服务商默认')} · ${target.reasoningEffort || this.t('服务商默认')}`
@@ -766,6 +767,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   scheduledConnectionLabel (task: ScheduledTask): string {
     const profileId = task.modelCheck?.requestedProfileId ?? task.profileId
     if (profileId === CLAUDE_CODE_ID) return this.t('Claude Code（本机登录）')
+    if (profileId === ANTIGRAVITY_ID) return this.t('Antigravity（本机登录）')
     return profileId ? this.apiProfiles.find(p => p.id === profileId)?.name || this.t('已移除的 API 连接') : 'Codex'
   }
   scheduledPermissionLabel (task: ScheduledTask): string {
@@ -1331,6 +1333,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       sessionRecoveryNotice: this.sessionRecoveryNotice,
       threadStatus: this.threadStatus, statusRateLimits: this.statusRateLimits, ordinaryUsageAllowed: this.ordinaryUsageAllowed,
       contextUsedTokens: this.contextUsedTokens, contextWindowTokens: this.contextWindowTokens, sessionTotalTokens: this.sessionTotalTokens, taskRoute: this.taskRoute, routingNotice: this.routingNotice }
+    const persistDefault = !routeCheck && !handoff && (!reload || id !== previous.profileId)
+    const previousDefaultProfileId = this.config.store.codexAgent.defaultProfileId
     if (!routeCheck && !handoff) this.connectingProfileId = id
     this.resetModelPicker()
     this.loading = true
@@ -1395,6 +1399,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.codex.client.on('recovered', this.onRecovered)
       this.codex.client.on('recoveryFailed', this.onRecoveryFailed)
       this.codex.client.on('disconnected', this.onDisconnect)
+      if (persistDefault) this.config.store.codexAgent.defaultProfileId = id
       if (await this.reconnect(transferredId || undefined) === false) throw new Error(this.status)
       routeCheck?.()
       if (!routeCheck) {
@@ -1410,6 +1415,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       if (previous.codex !== backend && (previous.codex.profile || previous.codex.sessionSpace?.native)) previous.codex.client.close()
       this.clearAuthWarning()
     } catch (error: any) {
+      const defaultChanged = persistDefault && this.config.store.codexAgent.defaultProfileId !== previousDefaultProfileId
+      if (defaultChanged) this.config.store.codexAgent.defaultProfileId = previousDefaultProfileId
       const indexesChanged = targetThreads?.[targetCwd] !== previousSavedId || targetSettings?.tabToolThreads?.[targetCwd] !== previousToolId
       if (targetThreads) {
         if (previousSavedId === undefined) delete targetThreads[targetCwd]
@@ -1432,8 +1439,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         this.codex.client.on('recovered', this.onRecovered)
         this.codex.client.on('recoveryFailed', this.onRecoveryFailed)
         this.codex.client.on('disconnected', this.onDisconnect)
-        await this.config.save().catch(() => undefined)
-      } else if (indexesChanged) await this.config.save().catch(() => undefined)
+        await this.config.save?.().catch(() => undefined)
+      } else if (indexesChanged || defaultChanged) await this.config.save?.().catch(() => undefined)
       if (backend !== previous.codex && (backend?.profile || backend?.sessionSpace?.native)) backend.client.close()
       this.zone.run(() => {
         this.connectionError = error.message

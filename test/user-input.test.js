@@ -46,6 +46,7 @@ test('API panels bind independent connections and keep model and history setting
   await first.selectConnection('two')
   assert.equal(first.currentModel, 'claude-test')
   assert.equal(second.currentModel, 'deepseek-test')
+  assert.equal(settings.defaultProfileId, 'two')
   assert.equal(settings.threads['/project'], 'codex-thread')
   assert.equal(profiles[0].threads['/project'], 'api-thread-one')
   assert.equal(profiles[1].threads['/project'], 'api-thread-two')
@@ -53,6 +54,7 @@ test('API panels bind independent connections and keep model and history setting
   first.busy = true
   await first.selectConnection('one')
   assert.equal(first.profileId, 'two', 'connection cannot change during a turn')
+  assert.equal(settings.defaultProfileId, 'two', 'blocked switch must keep defaultProfileId')
 })
 
 test('switching API connections imports the active conversation before releasing its backend', async () => {
@@ -115,7 +117,8 @@ test('a failed restore after API migration rolls back the panel and saved thread
     connect: async () => {}, exportContext: async () => ({}), importContext: async () => 'transferred-thread',
   }))
   const factory = { defaultProfileId: 'one', create: id => backends[profiles.findIndex(profile => profile.id === id)] }
-  const panel = new CodexPanelComponent({ store: { codexAgent: { apiProfiles: profiles } }, save: async () => {} }, {}, { run: fn => fn() }, {}, fakeTabTools, factory)
+  const settings = { apiProfiles: profiles, defaultProfileId: 'one' }
+  const panel = new CodexPanelComponent({ store: { codexAgent: settings }, save: async () => {} }, {}, { run: fn => fn() }, {}, fakeTabTools, factory)
   panel.loading = false
   panel.connected = true
   panel.cwd = '/project'
@@ -124,6 +127,7 @@ test('a failed restore after API migration rolls back the panel and saved thread
   panel.reconnect = async () => { panel.connected = false; panel.status = '会话恢复失败：disk error'; return false }
   await panel.selectConnection('two')
   assert.equal(panel.profileId, 'one')
+  assert.equal(settings.defaultProfileId, 'one', 'failed switch must roll back defaultProfileId')
   assert.equal(panel.threadId, 'active-thread')
   assert.equal(panel.entries[0].text, 'Keep this context')
   assert.equal(panel.connected, true)
@@ -1284,7 +1288,8 @@ test('an unauthenticated provider stays selected, discards late models from Code
     listModels: async () => [{ model: 'gemini-model' }],
   }
   const factory = { defaultProfileId: '', create: id => id === 'antigravity' ? antigravity : original }
-  const panel = new CodexPanelComponent({ store: { codexAgent: { threads: {}, model: 'codex-model' } } },
+  const codexAgent = { threads: {}, model: 'codex-model', defaultProfileId: '' }
+  const panel = new CodexPanelComponent({ store: { codexAgent } },
     original, { run: fn => fn() }, {}, fakeTabTools, factory)
   Object.assign(panel, { loading: false, connected: true, cwd: '/project', threadId: 'codex-session', prompt: 'Draft' })
   panel.reconnect = async id => { panel.threadId = id; return true }
@@ -1296,6 +1301,7 @@ test('an unauthenticated provider stays selected, discards late models from Code
   assert.equal(panel.modelLabel, panel.t('未连接'))
   assert.equal(panel.authAgentLabel, 'Antigravity')
   assert.equal(panel.threadId, 'codex-session')
+  assert.equal(codexAgent.defaultProfileId, '', 'failed auth switch must not change defaultProfileId')
   finishList([{ model: 'codex-model' }])
   await oldList
   await panel.openModelPicker()
@@ -1310,6 +1316,7 @@ test('an unauthenticated provider stays selected, discards late models from Code
   loggedIn = true
   await panel.reconnectAgent()
   assert.equal(panel.profileId, 'antigravity')
+  assert.equal(codexAgent.defaultProfileId, 'antigravity', 'reconnecting the selected target persists defaultProfileId')
   assert.equal(panel.modelLabel, panel.t('服务商默认'))
   assert.equal(imports, 1)
   assert.equal(sends, 0)

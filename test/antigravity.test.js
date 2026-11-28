@@ -9,8 +9,9 @@ const ts = require('typescript')
 const originalLoad = Module._load
 const originalTsLoader = require.extensions['.ts']
 Module._load = function (request, parent, main) {
-  if (request.startsWith('tabby-')) return { ConfigProvider: class {}, ConfigService: class {}, PlatformService: class {}, Injectable: () => () => {} }
-  if (request.startsWith('@angular/')) return { Injectable: () => () => {}, Component: () => () => {} }
+  if (request.startsWith('tabby-')) return { ConfigProvider: class {}, ConfigService: class {}, PlatformService: class {}, SettingsTabProvider: class {}, BaseTerminalTabComponent: class {}, Injectable: () => () => {} }
+  if (request.startsWith('@angular/')) return { Injectable: () => () => {}, Component: () => () => {}, Input: () => () => {}, Output: () => () => {}, ViewChild: () => () => {}, EventEmitter: class {} }
+  if (request.endsWith('.pug') || request.endsWith('.css')) return ''
   return originalLoad.call(this, request, parent, main)
 }
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, experimentalDecorators: true } }).outputText, filename)
@@ -18,6 +19,9 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 const { AntigravityAgent, antigravityProfile } = require('../src/antigravity-agent.ts')
 const { resolveAntigravityExecutable, inspectAntigravity } = require('../src/antigravity-client.ts')
 const { AgentStore } = require('../src/agent-store.ts')
+const { AgentBackendFactory } = require('../src/agent-backend.service.ts')
+const { CodexPanelComponent } = require('../src/codex-panel.component.ts')
+const { CodexSettingsComponent } = require('../src/settings.ts')
 const { CodexConfigProvider } = require('../src/config.ts')
 Module._load = originalLoad
 require.extensions['.ts'] = originalTsLoader
@@ -292,4 +296,82 @@ test('Antigravity reuses the previous catalog across connections and refreshes i
   await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ loggedIn: false }))
   await assert.rejects(reopened.connect(f.settings), /Authentication required/)
   await assert.rejects(f.agent.listModels(), /Authentication required/)
+})
+
+test('switching to Antigravity and choosing a model persists as the default provider and model across restart', async t => {
+  const f = await fixture(t, {}, { antigravityModel: '', antigravityReasoningEffort: '' })
+  const configFile = path.join(f.root, 'tabby.yaml')
+  const savedState = {
+    ...new CodexConfigProvider().defaults.codexAgent,
+    antigravityExecutable: f.executable,
+    antigravityModel: '',
+    antigravityReasoningEffort: '',
+    antigravityThreads: {},
+    threads: {},
+    tabToolThreads: {},
+    apiProfiles: [],
+    defaultProfileId: '',
+  }
+  let persisted = JSON.parse(JSON.stringify(savedState))
+  const config = {
+    store: { codexAgent: savedState },
+    save: async () => { persisted = JSON.parse(JSON.stringify(savedState)) },
+  }
+  const codexStub = { client: Object.assign(new (require('node:events').EventEmitter)(), { isConnected: false, close () {} }) }
+  const zone = { run: fn => fn() }
+  const tabTools = { releaseOwner () {}, controls$: { value: [] } }
+  const factory = new AgentBackendFactory(config, codexStub, { read: async () => '' }, { getConfigPath: () => configFile })
+  const panel = new CodexPanelComponent(config, codexStub, zone, {}, tabTools, factory)
+  t.after(() => panel.ngOnDestroy())
+  panel.cwd = f.root
+  panel.loading = false
+
+  assert.equal(panel.profileId, '')
+  await panel.selectConnection('antigravity')
+  assert.equal(panel.connectionError, '')
+  assert.equal(panel.profileId, 'antigravity')
+  assert.equal(panel.connected, true)
+  assert.equal(persisted.defaultProfileId, 'antigravity')
+
+  await panel.openModelPicker()
+  await panel.selectModel('gemini-3-pro')
+  await panel.chooseModel('gemini-3-pro', 'high')
+  assert.equal(panel.modelError, '')
+  assert.equal(panel.currentModel, 'gemini-3-pro')
+  assert.equal(panel.currentReasoningEffort, 'high')
+  assert.equal(persisted.defaultProfileId, 'antigravity')
+  assert.equal(persisted.antigravityModel, 'gemini-3-pro')
+  assert.equal(persisted.antigravityReasoningEffort, 'high')
+
+  // Simulate a fresh restart reading only persisted configuration.
+  const restartedConfig = { store: { codexAgent: JSON.parse(JSON.stringify(persisted)) }, save: async () => {} }
+  const restartedFactory = new AgentBackendFactory(restartedConfig, codexStub, { read: async () => '' }, { getConfigPath: () => configFile })
+  const restarted = new CodexPanelComponent(restartedConfig, codexStub, zone, {}, tabTools, restartedFactory)
+  t.after(() => restarted.ngOnDestroy())
+  restarted.cwd = f.root
+  assert.equal(restarted.profileId, 'antigravity')
+  assert.equal(restarted.antigravityMode, true)
+  assert.equal(restarted.currentModel, 'gemini-3-pro')
+  assert.equal(restarted.currentReasoningEffort, 'high')
+  assert.equal(await restarted.reconnect(), true)
+  assert.equal(restarted.profileId, 'antigravity')
+  assert.equal(restarted.currentModel, 'gemini-3-pro')
+  assert.equal(restarted.currentReasoningEffort, 'high')
+})
+
+test('settings allow setting Antigravity as default and select it when reopening settings', () => {
+  const settings = { apiProfiles: [{ id: 'api-1', name: 'DeepSeek', provider: 'deepseek', model: 'ds' }], defaultProfileId: '' }
+  let saves = 0
+  const config = { store: { codexAgent: settings }, save: async () => { saves++ } }
+  const component = new CodexSettingsComponent(config, {}, { run: fn => fn() })
+  component.setDefault('antigravity')
+  assert.equal(settings.defaultProfileId, 'antigravity')
+  assert.equal(saves, 1)
+  const reopened = new CodexSettingsComponent(config, {}, { run: fn => fn() })
+  assert.equal(reopened.selectedProfileId, 'antigravity')
+  assert.equal(reopened.antigravitySelected, true)
+  assert.equal(reopened.selectedProfile, undefined)
+  const template = fs.readFileSync(path.join(__dirname, '..', 'src', 'settings.pug'), 'utf8')
+  const defaultSelect = template.match(/select#agent-default-profile[\s\S]*?(?=\n\s+\.settings-default)/)?.[0] || ''
+  assert.match(defaultSelect, /option\(value='antigravity'\)/)
 })
