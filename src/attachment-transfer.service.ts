@@ -7,6 +7,7 @@ import { randomUUID, createHash } from 'crypto'
 import { Attachment, AttachmentOperation, AttachmentStore, AttachmentTabProgress, AttachmentError, checkTransfer, safeRemotePath } from './attachments'
 import { TransferTarget, TransferData } from './attachment-transport'
 import { transferAttachment } from './attachment-transfer'
+import { decodeModelAttachment, MODEL_ATTACHMENT_BYTES, MODEL_TEXT_BYTES, MODEL_TEXT_TOTAL_BYTES, modelAttachmentKind, ModelAttachment } from './model-attachments'
 
 @Injectable()
 export class AttachmentTransferService implements OnDestroy {
@@ -56,6 +57,18 @@ export class AttachmentTransferService implements OnDestroy {
   }
   stage (owner: string, name: string, mime: string, bytes: Uint8Array): Promise<Attachment> { return this.files.stage(owner, name, mime, bytes) }
   list (owner: string): Attachment[] { return this.files.list(owner) }
+  async modelAttachments (owner: string, ids: readonly string[]): Promise<ModelAttachment[]> {
+    const files = ids.map(id => this.files.get(owner, id))
+    const texts = files.filter(file => modelAttachmentKind(file) === 'text')
+    if (files.reduce((size, file) => size + file.size, 0) > MODEL_ATTACHMENT_BYTES ||
+      texts.some(file => file.size > MODEL_TEXT_BYTES) || texts.reduce((size, file) => size + file.size, 0) > MODEL_TEXT_TOTAL_BYTES) {
+      throw new Error('模型附件大小超限（合计 6 MiB，每个文本 128 KiB，文本合计 256 KiB）')
+    }
+    return Promise.all(files.map(async file => {
+      const bytes = await this.files.readVerified(owner, file.id, file.size)
+      return decodeModelAttachment(file, bytes)
+    }))
+  }
   async preview (owner: string, id: string): Promise<string | undefined> {
     const item = this.files.get(owner, id)
     if (!/^image\/(png|jpeg|webp|gif|avif|bmp)$/.test(item.mime) || item.size > 20 * 1024 * 1024) return undefined

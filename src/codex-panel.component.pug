@@ -27,7 +27,9 @@
       strong {{agentLabel}}
       small([attr.title]='cwd || t("未设置工作目录")') {{shortCwd}}
     .codex-actions(role='group', [attr.aria-label]='t("侧栏操作")')
-      button.codex-header-action.codex-connection(type='button', [class.codex-connected]='connected', [class.codex-connecting]='loading', [class.codex-disconnected]='!loading && !connected', (click)='closeAuthMenu(); reconnectAgent()', [disabled]='loading || busy || !!request || modelSaving', [attr.aria-busy]='loading', [attr.title]='loading ? t("正在连接") : claudeCodeMode ? t("应用 Claude Code 配置并恢复会话") : apiMode ? t("应用 API 连接配置并恢复会话") : t("重新连接 Codex")', [attr.aria-label]='loading ? t("正在连接") : t("{0} {1}，点击重连", [agentLabel, t(connectionLabel)])')
+      if TABBY_TASK_ROUTING_DEBUG
+        button.codex-header-action.codex-debug-toggle(#routingDebugToggle, type='button', (click)='toggleRoutingDebug()', [class.codex-action-open]='routingDebugOpen', [attr.aria-expanded]='routingDebugOpen', [attr.aria-controls]='routingDebugOpen ? routingDebugPanelId : null', [attr.aria-label]='t("难度判定调试")', [attr.title]='t("难度判定调试")') Debug
+      button.codex-header-action.codex-connection(type='button', [class.codex-connected]='connected', [class.codex-connecting]='loading', [class.codex-disconnected]='!loading && !connected', (click)='closeAuthMenu(); reconnectAgent()', [disabled]='loading || busy || routingTaskActive || attachmentSending || !!request || modelSaving', [attr.aria-busy]='loading', [attr.title]='loading ? t("正在连接") : claudeCodeMode ? t("应用 Claude Code 配置并恢复会话") : apiMode ? t("应用 API 连接配置并恢复会话") : t("重新连接 Codex")', [attr.aria-label]='loading ? t("正在连接") : t("{0} {1}，点击重连", [agentLabel, t(connectionLabel)])')
         svg.codex-action-icon(viewBox='0 0 24 24', fill='none', stroke='currentColor', stroke-width='1.75', stroke-linecap='round', stroke-linejoin='round', aria-hidden='true', focusable='false')
           path(d='M20 7v5h-5M4 17v-5h5')
           path(d='M6.1 6.1A8 8 0 0 1 19.5 9M4.5 15a8 8 0 0 0 13.4 2.9')
@@ -51,7 +53,7 @@
           rect(x='3', y='4', width='18', height='16', rx='2')
           path(d='M9 4v16m7-11-3 3 3 3')
   .codex-connection-controls
-    select.codex-profile-select.form-control.form-control-sm([ngModel]='profileId', (ngModelChange)='selectConnection($event)', [disabled]='loading || busy || !!request || modelSaving', [attr.aria-label]='t("选择 AI 连接")', [attr.title]='apiMode ? agentLabel : t("Codex（本机登录）")')
+    select.codex-profile-select.form-control.form-control-sm([ngModel]='profileId', (ngModelChange)='selectConnection($event)', [disabled]='loading || busy || routingTaskActive || attachmentSending || !!request || modelSaving', [attr.aria-label]='t("选择 AI 连接")', [attr.title]='apiMode ? agentLabel : t("Codex（本机登录）")')
       option(value='') {{t("Codex（本机登录）")}}
       option(value='claude-code') {{t("Claude Code（本机登录）")}}
       option(*ngFor='let profile of apiProfiles', [value]='profile.id') {{profile.name}} · {{profile.provider}}
@@ -149,41 +151,75 @@
     small.codex-history-path {{cwd}}
     small(*ngIf='!busy && !request') {{t("点击会话恢复，或用 ↑↓ 选择、Enter 恢复、Esc 关闭")}}
     small(*ngIf='busy || request') {{request ? t("请先处理当前提问或审批，再恢复会话") : t("当前任务执行中，请先停止再恢复会话")}}
-    button.btn.btn-outline-danger.btn-sm(type='button', *ngIf='busy && !request', (click)='stop()', [disabled]='!turnId || loading') {{t("停止当前任务")}}
+    button.btn.btn-outline-danger.btn-sm(type='button', *ngIf='(busy || routingTaskActive) && !request', (click)='stop()', [disabled]='!routingTaskActive && (!turnId || loading)') {{t("停止当前任务")}}
     .codex-history-error(*ngIf='historyError') {{t(historyError)}}
     .codex-history-empty(*ngIf='!historyLoading && !sessions.length') {{sessionCursor ? t("本页没有可复用会话，可继续加载") : t("暂无可复用的历史会话")}}
     .codex-session-list(*ngIf='sessions.length', (keydown)='onPromptKeydown($event)')
-      button.codex-session(type='button', *ngFor='let session of sessions; let index = index', (focus)='sessionSelection = index', (click)='selectSession(session)', [disabled]='loading || historyLoading || busy || !!request', [class.codex-session-current]='session.id === threadId', [class.codex-session-selected]='index === sessionSelection', [attr.title]='session.name || session.preview || session.id')
+      button.codex-session(type='button', *ngFor='let session of sessions; let index = index', (focus)='sessionSelection = index', (click)='selectSession(session)', [disabled]='loading || historyLoading || busy || routingTaskActive || attachmentSending || !!request', [class.codex-session-current]='session.id === threadId', [class.codex-session-selected]='index === sessionSelection', [attr.title]='session.name || session.preview || session.id')
         span.codex-session-title {{session.name || session.preview || t("未命名会话")}}
         span.codex-session-meta {{formatDateTime(session.updatedAt * 1000)}} · {{session.id === threadId ? t("当前会话") : session.id.slice(0, 8)}}
     .codex-history-footer
       small(*ngIf='historyLoading') {{t("正在读取会话…")}}
-      button.btn.btn-primary.btn-sm(type='button', *ngIf='sessions.length', (click)='selectSession(sessions[sessionSelection])', [disabled]='loading || historyLoading || busy || !!request') {{t("恢复所选会话")}}
+      button.btn.btn-primary.btn-sm(type='button', *ngIf='sessions.length', (click)='selectSession(sessions[sessionSelection])', [disabled]='loading || historyLoading || busy || routingTaskActive || attachmentSending || !!request') {{t("恢复所选会话")}}
       button.btn.btn-outline-secondary.btn-sm(type='button', *ngIf='sessionCursor && !historyLoading', (click)='loadSessions()', [disabled]='!canBrowseHistory') {{t("加载更多")}}
   .codex-output-note(*ngIf='historyNotice') {{t(historyNotice)}}
   .codex-output-note(*ngIf='sessionRecoveryNotice', role='status') {{t(sessionRecoveryNotice)}}
   .codex-output-note(*ngIf='outputNotice') {{t(outputNotice)}}
-  .codex-feed-container([class.agent-navigation-enabled]='entries.length > 0')
-    agent-conversation-navigation([entries]='entries', [feed]='chatFeed', (navigate)='navigateQuestion($event)')
-    .codex-feed(#chatFeed='', tabindex='0', [attr.aria-label]='t("对话消息")')
-      .codex-feed-content(#chatContent='')
-        .codex-entry(*ngFor='let entry of entries; trackBy: trackEntry', [attr.data-agent-question]='entry.kind === "user" ? entry.id : null', [class.codex-user]='entry.kind === "user"', [class.codex-tool]='entry.kind === "tool"', [class.codex-activity]='entry.kind === "tool" || entry.kind === "thinking"')
-          details.codex-activity-details(*ngIf='entry.kind === "tool" || entry.kind === "thinking"', (toggle)='entry.expanded = $any($event.target).open')
-            summary([attr.aria-busy]='entry.running ? "true" : null')
-              span.codex-activity-label {{t(entry.kind === "thinking" ? "思考过程" : "工具调用")}}
-              span.codex-activity-title(dir='auto', *ngIf='entry.title', [attr.title]='entry.title') {{entry.title}}
-              small.codex-activity-state {{t(entry.running ? "进行中" : "已结束")}}
-            .codex-activity-body(*ngIf='entry.expanded')
-              button.btn.btn-link.btn-sm.codex-copy(type='button', (click)='copyEntry(entry)') {{copiedEntryId === entry.id ? t("已复制") : t("复制")}}
-              .codex-text(dir='auto') {{entry.text}}
-          .codex-entry-header(*ngIf='entry.kind !== "tool" && entry.kind !== "thinking"')
-            .codex-role {{entry.kind === 'user' ? t("你") : entry.kind === 'tool' ? t("工具输出") : entry.kind === 'system' ? t("系统") : t("助手")}}
-            button.btn.btn-link.btn-sm.codex-copy(type='button', (click)='copyEntry(entry)', [attr.aria-label]='t("复制{0}", [entry.kind === \'user\' ? t("你的消息") : t("Codex 消息")])') {{copiedEntryId === entry.id ? t("已复制") : t("复制")}}
-          codex-markdown(*ngIf='entry.kind === "agent"', [text]='entry.text')
-          .codex-text(*ngIf='entry.kind === "user" || entry.kind === "system"', dir='auto') {{entry.kind === "system" ? t(entry.text) : entry.text}}
-    button.codex-jump-latest(type='button', *ngIf='showJumpToLatest', (click)='jumpToLatest()', [attr.aria-label]='t("回到最新消息并恢复自动滚动")', [attr.title]='t("回到底部并恢复自动滚动")')
-      span(aria-hidden='true') ↓
-      span {{t("回到最新消息")}}
+  .codex-workspace&attributes(TABBY_TASK_ROUTING_DEBUG ? { '[class.codex-debug-layout]': 'routingDebugOpen' } : {})
+    .codex-feed-container([class.agent-navigation-enabled]='entries.length > 0')
+      agent-conversation-navigation([entries]='entries', [feed]='chatFeed', (navigate)='navigateQuestion($event)')
+      .codex-feed(#chatFeed='', tabindex='0', [attr.aria-label]='t("对话消息")')
+        .codex-feed-content(#chatContent='')
+          .codex-entry(*ngFor='let entry of entries; trackBy: trackEntry', [attr.data-agent-question]='entry.kind === "user" ? entry.id : null', [class.codex-user]='entry.kind === "user"', [class.codex-tool]='entry.kind === "tool"', [class.codex-activity]='entry.kind === "tool" || entry.kind === "thinking"')
+            details.codex-activity-details(*ngIf='entry.kind === "tool" || entry.kind === "thinking"', (toggle)='entry.expanded = $any($event.target).open')
+              summary([attr.aria-busy]='entry.running ? "true" : null')
+                span.codex-activity-label {{t(entry.kind === "thinking" ? "思考过程" : "工具调用")}}
+                span.codex-activity-title(dir='auto', *ngIf='entry.title', [attr.title]='entry.title') {{entry.title}}
+                small.codex-activity-state {{t(entry.running ? "进行中" : "已结束")}}
+              .codex-activity-body(*ngIf='entry.expanded')
+                button.btn.btn-link.btn-sm.codex-copy(type='button', (click)='copyEntry(entry)') {{copiedEntryId === entry.id ? t("已复制") : t("复制")}}
+                .codex-text(dir='auto') {{entry.text}}
+            .codex-entry-header(*ngIf='entry.kind !== "tool" && entry.kind !== "thinking"')
+              .codex-role {{entry.kind === 'user' ? t("你") : entry.kind === 'tool' ? t("工具输出") : entry.kind === 'system' ? t("系统") : t("助手")}}
+              button.btn.btn-link.btn-sm.codex-copy(type='button', (click)='copyEntry(entry)', [attr.aria-label]='t("复制{0}", [entry.kind === \'user\' ? t("你的消息") : t("Codex 消息")])') {{copiedEntryId === entry.id ? t("已复制") : t("复制")}}
+            codex-markdown(*ngIf='entry.kind === "agent"', [text]='entry.text')
+            .codex-text(*ngIf='entry.kind === "user" || entry.kind === "system"', dir='auto') {{entry.kind === "system" ? t(entry.text) : entry.text}}
+      button.codex-jump-latest(type='button', *ngIf='showJumpToLatest', (click)='jumpToLatest()', [attr.aria-label]='t("回到最新消息并恢复自动滚动")', [attr.title]='t("回到底部并恢复自动滚动")')
+        span(aria-hidden='true') ↓
+        span {{t("回到最新消息")}}
+    if TABBY_TASK_ROUTING_DEBUG
+      aside.codex-routing-debug(*ngIf='routingDebugOpen', [id]='routingDebugPanelId', [attr.aria-label]='t("难度判定调试")', (keydown.escape)='$event.stopPropagation(); closeRoutingDebug()')
+        .codex-debug-heading
+          h2 {{t("难度判定调试")}}
+          button.codex-header-action(type='button', (click)='closeRoutingDebug()', [attr.aria-label]='t("关闭调试面板")', [attr.title]='t("关闭调试面板")') ×
+        .codex-debug-scroll(tabindex='0', [attr.aria-label]='t("难度判定调试")')
+          p(*ngIf='!routingDebug') {{t("发送任务后查看输入、难度判定和执行模型。")}}
+          ng-container(*ngIf='routingDebug as debug')
+            div(role='status', aria-atomic='true')
+              p {{t(debug.status)}}
+              p(*ngIf='debug.error', dir='auto') {{debug.error}}
+            details(open)
+              summary {{t("任务输入")}}
+              pre(dir='auto', tabindex='0', [attr.aria-label]='t("任务输入")') {{debug.input}}
+            p {{t("发送前的模型配置")}} · {{routingDebugModelLabel(debug.source)}}
+            p(*ngIf='debug.decision') {{t(debug.decision)}}
+            p(*ngIf='debug.connectionSwitched') {{t("已切换执行连接")}}
+            p(*ngIf='debug.target as target') {{t("执行模型")}} · {{routingDebugModelLabel(target)}}
+            p(*ngIf='debug.classifier as classifier') {{t("难度判定模型")}} · {{routingDebugModelLabel(classifier)}}
+            article.codex-debug-attempt(*ngFor='let attempt of debug.attempts; let index = index')
+              strong {{t("判定请求 {0}", [index + 1])}}
+              p(*ngIf='attempt.complexity as level') {{t("任务等级")}} · {{t(routingComplexityLabels[level])}}
+                small(*ngIf='attempt.reason', dir='auto')  {{attempt.reason}}
+              p(*ngIf='!attempt.complexity') {{t(attempt.status)}}
+              details(open)
+                summary {{t("请求内容")}}
+                pre(dir='auto', tabindex='0', [attr.aria-label]='t("请求内容")') {{attempt.prompt}}
+              details(open)
+                summary {{t("模型原始回复")}}
+                pre(dir='auto', tabindex='0', [attr.aria-label]='t("模型原始回复")') {{attempt.response || t("尚未收到回复")}}
+            details(*ngIf='debug.attempts.length')
+              summary {{t("判定指令")}}
+              pre(dir='auto', tabindex='0', [attr.aria-label]='t("判定指令")') {{routingDebugInstructions}}
   .codex-request(*ngIf='request')
     strong {{request.translateTitle ? t(request.title) : request.title}}
     a(*ngIf='request.url', [href]='request.url', target='_blank', rel='noopener noreferrer') {{t("打开授权链接")}}
@@ -319,9 +355,17 @@
         .codex-attachment-info
           span {{file.name}}
           small {{(file.size / 1024).toFixed(1)}} KiB
-        button.btn.btn-link.btn-sm(type='button', (click)='removeAttachment(file.id)', [disabled]='attachmentBusy', [attr.aria-label]='t("移除附件") + ": " + file.name') ×
+          small.codex-model-error(*ngIf='!attachmentSupported(file)') {{t("当前模型或连接不支持此附件")}}
+        label.codex-attachment-select
+          input(type='checkbox', [checked]='selectedAttachmentIds.has(file.id)', (change)='selectModelAttachment(file.id, $any($event.target).checked)', [disabled]='attachmentBusy || attachmentSending || routingTaskActive || (!selectedAttachmentIds.has(file.id) && !attachmentSupported(file))', [attr.aria-label]='t("随消息发送附件：{0}", [file.name])')
+          span {{t("随消息发送")}}
+        button.codex-attachment-remove.btn.btn-link.btn-sm(type='button', (click)='removeAttachment(file.id)', [disabled]='attachmentBusy || attachmentSending || routingTaskActive', [attr.aria-label]='t("移除附件") + ": " + file.name') ×
+    small.codex-memory-notice(*ngIf='selectedModelAttachments.length', role='status') {{t(busy ? "请等当前回合结束后发送附件" : "附件发送到当前连接")}}
     small.codex-model-error(*ngIf='attachmentError', role='alert') {{attachmentError}}
-    textarea.form-control(dir='auto', rows='3', [ngModel]='prompt', (ngModelChange)='onPromptChanged($event)', [disabled]='!!request', [attr.placeholder]='t("描述任务或输入 / 选择命令")', (keydown)='onPromptKeydown($event)', (paste)='onAttachmentPaste($event)', (dragover)='$event.preventDefault()', (drop)='onAttachmentDrop($event)')
+    .codex-memory-notice(*ngIf='routingNotice || routeSummary', role='status')
+      span {{routingNotice ? t(routingNotice) : routeSummary}}
+      small(*ngIf='!routingNotice && routeReason', dir='auto')  {{routeReason}}
+    textarea.form-control(dir='auto', rows='3', [ngModel]='prompt', (ngModelChange)='onPromptChanged($event)', [disabled]='!!request || attachmentSending', [attr.placeholder]='t("描述任务或输入 / 选择命令")', (keydown)='onPromptKeydown($event)', (paste)='onAttachmentPaste($event)', (dragover)='$event.preventDefault()', (drop)='onAttachmentDrop($event)')
     .codex-compose-toolbar
       .codex-permissions([attr.aria-label]='t("执行权限")')
         .codex-permission-field
@@ -337,6 +381,9 @@
             option(value='untrusted') {{apiMode ? t("操作时询问") : t("不可信时")}}
             option(value='never') {{t("不询问")}}
       .codex-compose-actions
-        button.btn.btn-danger.btn-sm(type='button', (click)='stop()', *ngIf='busy', [disabled]='!turnId') {{t("停止")}}
-        button.btn.btn-primary.btn-sm(type='button', (click)='send()', [disabled]='!prompt.trim() || loading || !!request || !!retryState') {{busy ? t("追加指令") : t("发送")}}
+        input('#modelAttachmentPicker'='', type='file', multiple, hidden, (change)='onAttachmentFilesSelected(modelAttachmentPicker)')
+        button.btn.btn-outline-secondary.btn-sm(type='button', (click)='modelAttachmentPicker.click()', [disabled]='!threadId || loading || attachmentBusy || attachmentSending || routingTaskActive || !!request') {{t("添加附件")}}
+        button.btn.btn-outline-secondary.btn-sm(type='button', *ngIf='autoTaskRouting && !selectedModelAttachments.length && !busy && goalStatus !== "active"', (click)='pinNextTask = !pinNextTask', [class.active]='pinNextTask', [attr.aria-pressed]='pinNextTask', [disabled]='routingTaskActive || loading || !!request') {{t("本次固定模型")}}
+        button.btn.btn-danger.btn-sm(type='button', (click)='stop()', *ngIf='busy || routingTaskActive', [disabled]='!routingTaskActive && !turnId') {{t("停止")}}
+        button.btn.btn-primary.btn-sm(type='button', (click)='send()', [disabled]='(!prompt.trim() && !selectedModelAttachments.length) || (busy && selectedModelAttachments.length) || attachmentBusy || attachmentSending || loading || routingTaskActive || !!request || !!retryState') {{busy ? t("追加指令") : t("发送")}}
     small.codex-permission-notice(*ngIf='permissionNotice') {{t(permissionNotice)}}

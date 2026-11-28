@@ -4,7 +4,7 @@
 
 粘贴、图片预览与附件传输回归直接运行 `npm run test:attachments`，无需切换 Node。`npm test` 自动包含这些用例；真正启动 Pi 的测试会检查当前 Node，低于 22.19 时显示明确的跳过原因。API 压缩测试使用独立的 API 夹具，不启动 Pi，也不因 Pi 的版本要求跳过。完整 Pi 集成验证仍由 Node 22.19+ 的开发环境／CI 执行；脚本不下载或切换运行时。
 
-设置页已本地实现四分类导航、全宽连接编辑与低频分组折叠，尚未发布；跨 Provider 自动任务分配、统一保存和定时任务表单编辑仍待实现。界面沿用宿主主题与单一页面滚动，不引入远程字体或运行依赖。 AI Tools 宿主元素使用专属类，父级宽度覆盖仅匹配包含该元素的 `settings-tab-body`：从宿主默认的 600px 扩展至最多 1080px；其他设置页保持原限制。界面验证须覆盖深浅主题、窄宽窗口、键盘展开与导航、API／指令／会话空间草稿保留；MCP 使用原有独立组件。规划和研究资料仅保留在本地，不随插件分发。功能与发布状态以实际代码和发布说明为准。
+设置页已本地实现四分类导航、全宽连接编辑与低频分组折叠，尚未发布；跨连接自动任务分配已接入交互发送入口。统一保存和定时任务表单编辑仍待实现。界面沿用宿主主题与单一页面滚动，不引入远程字体或运行依赖。 AI Tools 宿主元素使用专属类，父级宽度覆盖仅匹配包含该元素的 `settings-tab-body`：从宿主默认的 600px 扩展至最多 1080px；其他设置页保持原限制。界面验证须覆盖深浅主题、窄宽窗口、键盘展开与导航、API／指令／会话空间草稿保留；MCP 使用原有独立组件。规划和研究资料仅保留在本地，不随插件分发。功能与发布状态以实际代码和发布说明为准。
 
 v0.4.1 已优先加入 `provider: custom`：可选 `apiFormat: chat-completions | responses`，缺省为 Chat Completions。`apiPath` / `usesResponsesApi` 统一推理路径与工具结果格式；模型发现仍用 `/models`。`keySource: none` 仅限自定义连接，密钥服务返回空值且请求省略认证头。自定义协议加入历史指纹，既有供应商指纹不变；切换协议通过已有通用上下文导入路径处理。设置中变更协议、端点或密钥会取消并清除旧连接测试和模型列表，旧异步结果不能覆盖新状态。自定义接口不推断厂商 Thinking 参数，不硬编码模型能力。
 
@@ -15,6 +15,14 @@ v0.4.1 已优先加入 `provider: custom`：可选 `apiFormat: chat-completions 
 Claude 的 connect、设置检查、模型探针和认证恢复不再读取或复制系统 OAuth 缓存。过期后通过官方 `auth login` 在同一 `CLAUDE_CONFIG_DIR` 重新登录；认证提示提供可复制命令及检查重连。恢复禁止打断运行中回合，不删除 native session、不重放推理或工具。`test/session-space.test.js`、`test/claude-code.test.js`、`test/task-memory-panel.test.js` 覆盖系统缓存不导入、失败保留会话、原 selector 更新、活动任务保护和切换失败目标的命令／草稿恢复。真实账号、keychain、桌面、多平台及 SSH 仍需实测；离线夹具不代表这些通过。
 
 ## 本地开发
+
+### 任务复杂度路由
+
+`task-routing.ts` 负责严格判定协议、两次调用上限和取消。侧栏在空闲任务边界校验配置和会话，向目标后端传入仅本次执行用的模型参数。跨连接复用便携上下文交接，保存提交回执和会话指向。未配置档位沿用当前连接，Codex 依据 model/list 在发送前核对，Claude Code 交由本机 CLI 解析型号别名。策略在 Tabby ConfigProxy 中作为整体保存，旧配置中的空档保持自动，已有显式值优先。回执不保存原始任务文本、对话或凭据。恢复时读取记录，提交状态未知时保留核验提示。凭据由各后端单独处理。
+
+用 `npx webpack --mode development` 构建开发版侧栏。其 **Debug** 按钮从交互式发送入口记录输入，并通过判定观察事件、跨连接交接与回合提交更新面板。目标模型以传给执行后端的配置为准，回合提交成功以 `startTurn` 返回为准。关闭、手动换会话或销毁面板时清除本地内容，流式判定回复只更新观察界面。`npm run build` 和 `npm pack` 使用生产构建，编译时移除按钮和面板，同时关闭调试数据采集。
+
+`test/api-agent.test.js` 使用本地 HTTP 验证判定与执行，面板用例覆盖晚到结果和停止，Pi 与 Claude 分别验证各自的隔离执行路径。Codex CLI 0.171.0 离线探针仍观察到原生提问工具，故其本机登录仅可用作执行连接。
 
 ### Markdown 输出
 
@@ -208,7 +216,7 @@ Tests use offline process/MCP fixtures and temporary homes. The system Codex CLI
 
 AttachmentStore owns immutable private snapshots; AttachmentTransferService owns bounded operations, idempotency and UI events. Model tools return receipts rather than base64. attachment-transport.ts streams SFTP and independent exec, with SHA-256 verification before publication; attachment-pty.ts provides the guarded POSIX fallback. Native tab progress uses the actual percentage rendering of TabHeader (0–100), despite the host type comment claiming 0–1. Other progress producers take precedence. Do not infer an Agent attached an image from an upload receipt.
 
-The composer accepts clipboard files and drag-and-drop directly, displays inline thumbnails and removal, and has no attachment button or transfer popup. Cached raster previews enforce conversation ownership and are restored asynchronously; SSH transfers remain available through model tools.
+The composer supports adding, pasting and dropping files. The per-file selection applies only to the next submission on the active connection. Before dispatch, the host checks ownership, size and SHA-256 against the cache. Each model adapter handles its native input format. Portable connection handoff carries filenames without file contents. SSH transfer tools operate on the separate cache and return receipts.
 
 Run test/attachments.test.js for filesystem/SFTP fixtures, actual POSIX subprocess and Linux PTY round trips, changing files and owner/idempotency/progress checks. Tests never call a real model. Native desktop, authenticated SSH, Windows/macOS desktop and simulated cross-platform cases must be reported separately.
 

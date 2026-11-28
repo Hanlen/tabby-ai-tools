@@ -1,5 +1,16 @@
 import { createHash } from 'crypto'
 import type { ApiSession } from './agent-store'
+import { messageAttachments } from './model-attachments'
+
+/** Binary transport encoding is not language-model text. Estimate it separately. */
+export function estimatedApiInput (messages: any[]): number {
+  return messages.reduce((total, message) => {
+    const files = messageAttachments(message)
+    if (!files.length) return total + JSON.stringify(message).length
+    return total + JSON.stringify({ role: message.role, content: message.content }).length + files.reduce((size, file) =>
+      size + (file.kind === 'text' ? JSON.stringify(file.text).length : 3000), 0)
+  }, 0) / 3
+}
 
 /** Cut only before a real user turn, never inside a provider tool batch. */
 export function compactionBoundary (messages: any[], keepTurns = 2): number {

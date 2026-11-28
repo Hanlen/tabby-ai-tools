@@ -166,7 +166,7 @@ test('localized Pug templates parse as Angular templates without translating use
   const pug = require('pug')
   for (const file of ['codex-panel.component.pug', 'settings.pug']) {
     const source = fs.readFileSync(path.join(__dirname, '../src', file), 'utf8')
-    const html = pug.render(source)
+    const html = pug.render(source, { TABBY_TASK_ROUTING_DEBUG: true })
     const result = parseTemplate(html, file)
     assert.equal(result.errors, null, result.errors?.map(error => error.toString()).join('\n'))
     assert.match(html, /\[attr.dir\]="direction"/)

@@ -30,7 +30,7 @@ export function attachmentName (name: string): string {
   return path.basename(name.replace(/\\/g, '/')).replace(/[\x00-\x1f\x7f]/g, '_').slice(0, 180) || 'attachment'
 }
 
-/** The model receives metadata, never an arbitrary local pathname or payload. */
+/** Session-scoped cache. Model submissions read only the files selected by the user. */
 export class AttachmentStore {
   private entries = new Map<string, Attachment>()
   constructor (readonly root: string) {
@@ -68,6 +68,29 @@ export class AttachmentStore {
   file (id: string): string {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('Invalid attachment ID')
     return path.join(this.root, id)
+  }
+  async readVerified (owner: string, id: string, maxBytes: number): Promise<Buffer> {
+    const failure = () => new Error('附件已变化或不可用，请重新添加')
+    const item = this.get(owner, id)
+    if (item.size > maxBytes) throw failure()
+    const filename = this.file(id)
+    const before = await fs.lstat(filename)
+    if (!before.isFile() || before.size !== item.size) throw failure()
+    const file = await fs.open(filename, 'r')
+    try {
+      const opened = await file.stat()
+      if (!opened.isFile() || opened.size !== item.size || opened.dev !== before.dev || opened.ino !== before.ino) throw failure()
+      const bytes = Buffer.alloc(item.size + 1)
+      let size = 0
+      while (size < bytes.length) {
+        const { bytesRead } = await file.read(bytes, size, bytes.length - size, null)
+        if (!bytesRead) break
+        size += bytesRead
+      }
+      const content = bytes.subarray(0, size)
+      if (size !== item.size || sha256(content) !== item.sha256) throw failure()
+      return content
+    } finally { await file.close() }
   }
   async remove (owner: string, id: string): Promise<void> {
     this.get(owner, id)

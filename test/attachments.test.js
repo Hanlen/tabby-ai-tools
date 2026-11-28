@@ -31,6 +31,28 @@ async function temporary(t) {
   t.after(() => fs.rm(root, { force: true, recursive: true }))
   return root
 }
+
+test('model attachment reads are scoped, verify file integrity and reject unsupported bytes and oversize text', async t => {
+  const root = await temporary(t)
+  const service = new AttachmentTransferService({ getConfigPath: () => path.join(root, 'config.yaml') })
+  const image = await service.stage('one', 'screenshot.png', '', Buffer.from('89504e470d0a1a0a', 'hex'))
+  const text = await service.stage('one', 'log.txt', '', Buffer.from('one line\n'))
+  assert.deepEqual(await service.modelAttachments('one', [image.id, text.id]), [
+    { kind: 'image', name: 'screenshot.png', mime: 'image/png', data: 'iVBORw0KGgo=' },
+    { kind: 'text', name: 'log.txt', text: 'one line\n' },
+  ])
+  await assert.rejects(service.modelAttachments('different owner', [image.id]), /unavailable/)
+  await fs.writeFile(path.join(root, 'tabby-agent-attachments', image.id), Buffer.alloc(8))
+  await assert.rejects(service.modelAttachments('one', [image.id]), /已变化/)
+  const fakePdf = await service.stage('one', 'fake.pdf', 'application/pdf', Buffer.from('not a PDF'))
+  await assert.rejects(service.modelAttachments('one', [fakePdf.id]), /格式不受支持/)
+  const large = await service.stage('one', 'large.txt', 'text/plain', Buffer.alloc(128 * 1024 + 1))
+  await assert.rejects(service.modelAttachments('one', [large.id]), /大小超限/)
+  const jsonWithCharset = await service.stage('one', 'payload', 'application/json; charset=utf-8', Buffer.from('{"ok":true}'))
+  assert.deepEqual(await service.modelAttachments('one', [jsonWithCharset.id]), [
+    { kind: 'text', name: 'payload', text: '{"ok":true}' },
+  ])
+})
 function target(sftp) {
   const native = new BehaviorSubject(null), session = { open: true, output$: new Subject(), closed$: new Subject() }
   let alive = true, refs = 0

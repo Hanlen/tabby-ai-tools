@@ -1,6 +1,11 @@
 # Unreleased
 
+- Add file selection, paste and drag-and-drop for sidebar model messages. Send PNG, JPEG or WebP to image-capable connections, UTF-8 file contents to any sidebar backend, and PDFs through supported API protocols. Unselected files stay in the cache. Attachment turns use the current connection.
+- Accept the documented Claude Code prompt-file option when the CLI parser recognizes it even if the help text omits it.
+
 - Simplify both READMEs and replace the overview illustration on the project page with a six-second Tabby recording of a two-way file handoff using a local test backend.
+
+- Add opt-in task routing for new interactive tasks. Configure a separate tool-free classifier and simple, medium, and hard execution targets with per-task model settings, cancellation, and local submission receipts. Codex local login is supported as an execution target. Classifiers use a saved API connection, Pi, or Claude Code with the required isolation flags. Unconfigured execution tiers use Codex Luna / Terra / Sol or Claude Code Haiku / Sonnet / Opus on the current connection.
 
 - Share the sidebar attachment transport selection with MCP file transfers and report the successful transport in the receipt.
 

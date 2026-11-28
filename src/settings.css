@@ -110,6 +110,12 @@
 .connection-picker label { margin: 0; font-size: 12px; font-weight: 600; }
 .connection-picker select { width: 100%; min-width: 0; }
 .connection-toolbar .settings-add { min-height: 36px; font-size: 12px; }
+.task-routing-row { min-inline-size: 0; margin-block: 12px; padding-block: 8px; border-bottom: 1px solid var(--settings-border); }
+.task-routing-row legend { margin: 0; font-size: 1rem; font-weight: 600; }
+.task-routing-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); gap: 10px; }
+.task-routing-fields label { min-inline-size: 0; }
+.task-routing-fields label span { display: block; margin-block-end: 4px; }
+.task-routing-presets { display: flex; flex-wrap: wrap; align-content: center; gap: 4px 16px; }
 .task-navigation { display: flex; flex-wrap: wrap; gap: 6px; }
 .settings-disclosure { min-width: 0; margin-top: 16px; border: 1px solid var(--settings-border); border-radius: 8px; }
 .settings-disclosure > summary { position: relative; min-height: 48px; padding: 12px 16px 12px 36px; border-radius: 8px; cursor: pointer; list-style: none; overflow-wrap: anywhere; }

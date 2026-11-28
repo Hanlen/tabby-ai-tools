@@ -2,6 +2,7 @@ import { ConfigProvider } from 'tabby-core'
 import type { ApiProfile } from './agent-types'
 import type { AgentInstructions } from './agent-instructions'
 import type { SessionSpaceConfig } from './session-space'
+import { defaultTaskRouting, TaskRouteTarget, TaskRoutingPolicy } from './task-routing'
 
 export interface AgentSettings {
   defaultInstructions?: AgentInstructions
@@ -11,6 +12,11 @@ export interface AgentSettings {
   spaceThreads?: Record<string, Record<string, string>>
   /** Internal isolated decision sessions have no native or Tabby write tools. */
   decisionOnly?: boolean
+  taskRouting?: TaskRoutingPolicy
+  /** Per-turn overlay. Never saved as connection configuration. */
+  routedModel?: TaskRouteTarget
+  routedSignal?: AbortSignal
+  checkRoutedDispatch?: () => void
   workflowHelpers?: Record<string, { model: string; reasoningEffort: string; timeoutMs?: number; maxCalls?: number }>
   claudeExecutable?: string
   claudeModel?: string
@@ -55,6 +61,8 @@ export class CodexConfigProvider extends ConfigProvider {
       apiProfiles: [],
       terminalLogsEnabled: true,
       taskMemoryEnabled: true,
+      // The settings editor replaces this policy atomically, including omitted tiers.
+      taskRouting: { ...defaultTaskRouting(), __nonStructural: true } as TaskRoutingPolicy,
       // Tabby must retain mutations to this dynamic per-connection dictionary.
       workflowHelpers: { __nonStructural: true } as unknown as NonNullable<AgentSettings['workflowHelpers']>,
       openOnStartup: true,

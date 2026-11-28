@@ -16,6 +16,7 @@ import { apiPath } from './agent-types'
 import { validatePiProfile, piModels, piModel } from './pi-config'
 import { redactMemory } from './task-memory'
 import { journaledToolCall } from './host-tool-bridge'
+import { attachmentText, messageAttachments } from './model-attachments'
 
 export interface PiRuntime {
   executable: string; version: string; source: 'host' | 'external'
@@ -118,7 +119,8 @@ export async function runPiProcess (runtime: string | PiRuntime, input: any, sig
 
 export class PiAdapter extends ApiProviderAdapter {
   constructor (profile: ApiProfile, private runtime: PiRuntime, private session: ApiSession, private store: AgentStore,
-    private getKey: () => Promise<string>, private call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>, private lifecycle: (event: any) => void) { super(profile, '') }
+    private getKey: () => Promise<string>, private call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>, private lifecycle: (event: any) => void,
+    private classificationOnly = false, private routed = false) { super(profile, '') }
 
   async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void): Promise<ModelResult> {
     if (this.profile.piConnection) validatePiProfile(this.profile)
@@ -145,16 +147,24 @@ export class PiAdapter extends ApiProviderAdapter {
     }
     const start = prior?.messageCount || 0
     const sourceMessages = messages.slice(start).map(message => portableMessages([message]))
+    const files = !compact && start < messages.length ? messageAttachments(messages[messages.length - 1]) : []
+    const userAttachments = files.length ? {
+      index: messages.length - 1,
+      texts: files.flatMap(file => file.kind === 'text' ? [attachmentText(file)] : []),
+      images: files.flatMap(file => file.kind === 'image' ? [{ type: 'image', mimeType: file.mime, data: file.data }] : []),
+    } : undefined
     const key = await withAbort(this.getKey(), signal)
     const safe = (value: string) => redactMemory(key ? value.split(key).join('[redacted]') : value, 2000)
     let text = '', total = 0, inputTokens = 0
     const recorded: any[] = []
     const result = await runPiProcess(this.runtime, { profile: { ...this.profile, apiKey: undefined, threads: undefined }, key, directory,
-      file: prior?.file, system, tools, sourceMessages, sourceOffset: start, compact, activeGoal: this.session.goal?.status === 'active',
+      file: prior?.file, system, tools, sourceMessages, sourceOffset: start, userAttachments, compact, activeGoal: this.session.goal?.status === 'active',
+      classificationOnly: this.classificationOnly, routed: this.routed || this.session.piRouted === true,
       budget: this.session.goal?.tokenBudget ? Math.max(1, this.session.goal.tokenBudget - this.session.goal.usedTokens) : 0 }, signal, async (message, send, bridgeSignal) => {
       if (message.type === 'ready') {
         if (path.dirname(message.file) !== directory || !message.file.endsWith('.jsonl')) throw new Error('Pi 返回了无效的会话路径')
         this.session.piSession = { file: message.file, messageCount: start }
+        this.session.piRouted = this.routed
         await this.store.save(this.session)
         send({ type: 'start' })
       } else if (message.type === 'accepted') {
@@ -209,11 +219,29 @@ export class PiBackend extends ApiAgent {
   async listModels () { return this.profile.piConnection ? piModels(this.profile) : super.listModels() }
   protected async createAdapter (session: ApiSession, _settings: AgentSettings, call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>): Promise<ApiProviderAdapter> {
     if (!this.runtime) throw new Error('Pi 尚未连接')
-    return new PiAdapter(this.profile, this.runtime, session, this.piStore, this.key, call, event => this.emit('event', {
+    const target = _settings.routedModel
+    const profile = target ? { ...this.profile, model: target.model, reasoningEffort: target.reasoningEffort } : this.profile
+    return new PiAdapter(profile, this.runtime, session, this.piStore, this.key, call, event => this.emit('event', {
       method: 'agent/lifecycle', params: { threadId: session.id, turnId: session.turns[session.turns.length - 1]?.id, ...event },
-    }))
+    }), false, !!target)
   }
   close (): void { this.discovery?.abort(); super.close() }
+}
+
+export async function classifyWithPi (profile: ApiProfile, getKey: () => Promise<string>, system: string, input: string,
+  signal: AbortSignal, reportUsage: (tokens: number) => void, onText?: (text: string) => void): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tabby-pi-classify-'))
+  try {
+    const runtime = await inspectPiRuntime(profile, root, signal)
+    const store = new AgentStore(root)
+    const session: ApiSession = { version: 1, id: agentId(), cwd: root, profileId: profile.id, fingerprint: profileFingerprint(profile), model: profile.model,
+      updatedAt: Date.now(), messages: [], turns: [], totalTokens: 0 }
+    const adapter = new PiAdapter({ ...profile, autoCompact: false }, runtime, session, store, getKey,
+      async () => { throw new Error('判定模型返回了工具调用') }, () => {}, true)
+    const result = await adapter.generate([adapter.user(input)], system, [], signal, onText || (() => {}), undefined, reportUsage)
+    if (result.tools.length) throw new Error('判定模型返回了工具调用')
+    return result.text
+  } finally { await fs.rm(root, { recursive: true, force: true }).catch(() => undefined) }
 }
 
 /** Explicit readiness probe uses the actual Pi path with a harmless nonce tool. */

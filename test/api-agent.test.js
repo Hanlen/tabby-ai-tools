@@ -37,6 +37,7 @@ const { ScheduledTaskStore } = require('../src/scheduled-tasks.ts')
 const { ScheduledWorkflowRunner } = require('../src/scheduled-workflow-runner.ts')
 const { ScheduledTasksService } = require('../src/scheduled-tasks.service.ts')
 const { CodexSettingsComponent } = require('../src/settings.ts')
+const { classifyTask, defaultTaskRouting, nativeTaskRoute, parseTaskClassification, readTaskRouting, resolveCodexRoute } = require('../src/task-routing.ts')
 Module._load = originalLoad
 require.extensions['.ts'] = originalTsLoader
 
@@ -206,6 +207,44 @@ async function fixture (t, provider, handler, overrides = {}) {
   return { root, profile, agent, id, store, requests }
 }
 
+for (const [provider, modes] of [['openai', ['input_text', 'input_image', 'input_file', 'input_text']], ['claude', ['text', 'image', 'document', 'text']], ['custom', ['text', 'image_url', 'text']]]) {
+  test(`${provider} sends real attachment content, preserves it on reopen and exports only attachment names`, async t => {
+    const f = await fixture(t, provider, (_req, res, round) => reply(provider, res, round))
+    const image = { kind: 'image', name: 'chart.png', mime: 'image/png', data: 'iVBORw0KGgo=' }
+    const pdf = { kind: 'pdf', name: 'report.pdf', mime: 'application/pdf', data: 'JVBERi0x' }
+    const files = [image, ...(provider === 'custom' ? [] : [pdf]), { kind: 'text', name: 'notes.md', text: 'unique attachment contents' }]
+    const first = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'Inspect these', '/workspace', settings, '', files)
+    assert.equal((await first).status, 'completed')
+    const user = request => (request.body.input || request.body.messages).find(message => Array.isArray(message.content) && message.role === 'user')
+    const wire = user(f.requests[0])
+    assert.deepEqual(wire.content.map(part => part.type), modes)
+    assert.equal(wire.tabbyAttachments, undefined)
+    assert.match(JSON.stringify(wire), /iVBORw0KGgo=/)
+    assert.match(JSON.stringify(wire), /unique attachment contents/)
+    if (provider !== 'custom') assert.match(JSON.stringify(wire), /JVBERi0x/)
+    const portable = JSON.stringify(await f.agent.exportContext(f.id))
+    assert.match(portable, /chart\.png/)
+    assert.doesNotMatch(portable, /iVBORw0KGgo=|unique attachment contents|JVBERi0x/)
+    const reopened = new ApiAgent(f.profile, f.store, async () => 'fixture-secret')
+    t.after(() => reopened.close())
+    await reopened.connect(settings)
+    assert.equal(await reopened.resumeThread(f.id, '/workspace', settings), f.id)
+    const next = turnFinished(reopened)
+    await reopened.startTurn(f.id, 'Follow up', '/workspace', settings)
+    assert.equal((await next).status, 'completed')
+    assert.deepEqual(user(f.requests[1]), wire)
+  })
+}
+
+test('a text-only API connection rejects selected images before recording a turn or starting a request', async t => {
+  const f = await fixture(t, 'deepseek', () => assert.fail('unexpected inference'))
+  await assert.rejects(f.agent.startTurn(f.id, 'look', '/workspace', settings, '',
+    [{ kind: 'image', name: 'chart.png', mime: 'image/png', data: 'iVBORw0KGgo=' }]), /不支持/)
+  assert.equal(f.requests.length, 0)
+  assert.equal((await f.store.load(f.id)).turns.length, 0)
+})
+
 function sse (res, events, done = true) {
   res.writeHead(200, { 'content-type': 'text/event-stream' })
   res.write(': heartbeat\r\n\r\n')
@@ -214,6 +253,147 @@ function sse (res, events, done = true) {
   for (let index = 0; index < data.length; index += 17) res.write(data.slice(index, index + 17))
   res.end()
 }
+
+test('task routing reads omitted and legacy tiers and restricts Codex fallback to implicit presets', () => {
+  assert.deepEqual(readTaskRouting(undefined), defaultTaskRouting())
+  const legacy = readTaskRouting({ enabled: true, classifier: {}, tiers: { simple: {}, medium: {}, hard: { reasoningEffort: 'medium' } } })
+  assert.deepEqual(legacy.tiers, { hard: { profileId: '', model: 'gpt-6.1-sol', reasoningEffort: 'medium' } })
+  assert.equal(legacy.classifier.model, 'sonnet')
+  assert.throws(() => readTaskRouting({ version: 2 }), /版本/)
+  const high = [{ reasoningEffort: 'high' }]
+  const standard = { model: 'cli-default', isDefault: true, defaultReasoningEffort: 'medium', supportedReasoningEfforts: high }
+  const previous = { model: 'gpt-6.1-sol', supportedReasoningEfforts: high }
+  const hard = nativeTaskRoute('', 'hard')
+  assert.equal(resolveCodexRoute(hard, [standard, previous], true).model, previous.model)
+  assert.deepEqual(resolveCodexRoute(hard, [{ ...previous, hidden: true }, standard], true), { profileId: '', model: standard.model, reasoningEffort: 'medium' })
+  assert.throws(() => resolveCodexRoute(hard, [previous, standard]), /所选模型/)
+  assert.throws(() => resolveCodexRoute(hard, [{ model: 'unrelated' }], true), /所选模型/)
+})
+
+test('settings can save one native override and return it to follow-current defaults', async () => {
+  const config = { store: { codexAgent: {} }, save: async () => {} }
+  const component = new CodexSettingsComponent(config, {}, zone)
+  component.routingDraft.enabled = true
+  component.selectRoutingConnection('hard', 'claude-code')
+  assert.deepEqual(component.routingDraft.tiers.hard, { profileId: 'claude-code', model: 'opus', reasoningEffort: 'high' })
+  await component.saveTaskRouting()
+  assert.deepEqual(Object.keys(config.store.codexAgent.taskRouting.tiers), ['hard'])
+  component.selectRoutingConnection('hard', null)
+  await component.saveTaskRouting()
+  assert.deepEqual(config.store.codexAgent.taskRouting.tiers, {})
+  assert.equal(config.store.codexAgent.taskRouting.enabled, true)
+  config.store.codexAgent.apiProfiles = [{ id: 'p1', name: '简单', provider: 'openai', model: 'gpt-5', reasoningEffort: '' }]
+  assert.equal(component.routingConnections(false).find(c => c.profileId === 'p1')?.name, '简单')
+  component.ngOnDestroy()
+})
+
+test('complexity protocol rejects duplicate keys, non-enum values and non-final JSON', async () => {
+  assert.deepEqual(parseTaskClassification('{"complexity":"medium","reason":"it uses a string: {\\"test\\":1}"}'), { complexity: 'medium', reason: 'it uses a string: {"test":1}' })
+  for (const text of ['{"complexity":"medium","complexity":"hard"}', '{"complexity":"medium","\\u0063omplexity":"hard"}',
+    '{"complexity":"HARD"}', '{"complexity":"simple","profileId":"other"}', '{"complexity":"simple","contextInsufficient":1}',
+    '{"complexity":"hard","reason":"' + 'x'.repeat(161) + '"}', '```json\n{"complexity":"hard"}\n```', '{"complexity":"medium"']) {
+    assert.throws(() => parseTaskClassification(text), /有效的任务难度/)
+  }
+  const attempted = []
+  let task = 'before edit'
+  const result = await classifyTask(() => ({ task, recent: [], attachments: 0 }), async (request, _, usage) => {
+    attempted.push(JSON.parse(request).task)
+    task = 'after edit'
+    usage(6)
+    return '{"complexity":"simple"}'
+  }, new AbortController().signal, 2000, 30)
+  assert.deepEqual(attempted, ['before edit', 'after edit'])
+  assert.equal(result.tokens, 12)
+  await assert.rejects(classifyTask(() => ({ task, recent: [], attachments: 0 }), async (_, __, usage) => {
+    usage(30)
+    throw new Error('unreachable')
+  }, new AbortController().signal, 2000, 30), /预算/)
+})
+
+test('interactive routing classifies without tools, then sends the original task on the chosen API model', async t => {
+  const f = await fixture(t, 'custom', (req, res) => {
+    if (req.body.model === 'classifier') {
+      assert.equal(req.body.tools, undefined)
+      const payload = JSON.parse(req.body.messages.at(-1).content)
+      assert.equal(payload.task, 'new investigation')
+      assert.deepEqual(payload.recent, [{ role: 'assistant', text: 'previous finding' }])
+      sse(res, [{ choices: [{ delta: { content: '{"complexity":"medium","reason":"a few checks"}' }, finish_reason: 'stop' }], usage: { total_tokens: 12 } }])
+    } else if (!req.body.messages.some(message => message.role === 'tool')) {
+      assert.equal(req.body.model, 'medium-executor')
+      assert.equal(req.body.reasoning_effort, 'high')
+      assert.equal(req.body.messages.filter(message => message.content === 'new investigation').length, 1)
+      reply('custom', res, 1, { name: 'agent_goal_update', args: { status: 'complete', evidence: 'resolved locally' } })
+    } else reply('custom', res, 2)
+  })
+  const profile = normalizeApiProfile(f.profile)
+  const policy = defaultTaskRouting()
+  policy.enabled = true
+  policy.classifier = { profileId: profile.id, model: 'classifier', reasoningEffort: '' }
+  policy.tiers.medium = { profileId: profile.id, model: 'medium-executor', reasoningEffort: 'high' }
+  const config = { store: { codexAgent: { ...settings, taskRouting: policy, goalTokenBudget: 1000, defaultProfileId: profile.id, apiProfiles: [profile] } }, save: async () => {} }
+  const factory = new AgentBackendFactory(config, undefined, { read: async () => 'fixture-secret' }, { getConfigPath: () => path.join(f.root, 'config.yaml') })
+  const panel = new CodexPanelComponent(config, undefined, zone, {}, panelTools, factory)
+  globalThis.TABBY_TASK_ROUTING_DEBUG = true
+  t.after(() => { delete globalThis.TABBY_TASK_ROUTING_DEBUG })
+  panel.toggleRoutingDebug()
+  const threadId = await panel.codex.openThread('/workspace', panel.settings)
+  Object.assign(panel, { threadId, cwd: '/workspace', connected: true, loading: false, prompt: 'new investigation', allowSourceRecovery: false,
+    entries: [{ id: 'prior', kind: 'agent', text: 'previous finding' }, { id: 'tool', kind: 'tool', text: 'do not send terminal output to the classifier' }] })
+  const finished = turnFinished(panel.codex)
+  await panel.send()
+  assert.equal((await finished).status, 'completed')
+  assert.deepEqual(f.requests.map(request => request.body.model), ['classifier', 'medium-executor', 'medium-executor'])
+  assert.equal(profile.model, 'test-model')
+  assert.equal((await panel.codex.getGoal(threadId)).tokenBudget, 988)
+  const stored = await factory.loadTaskRoute(threadId)
+  assert.equal(stored.state, 'submitted')
+  assert.equal(stored.classifierTokens, 12)
+  assert.doesNotMatch(JSON.stringify(stored), /new investigation|previous finding|fixture-secret/)
+  assert.equal(panel.routingDebug.attempts[0].prompt, f.requests[0].body.messages.at(-1).content)
+  assert.equal(panel.routingDebug.attempts[0].complexity, 'medium')
+  assert.doesNotMatch(JSON.stringify(panel.routingDebug), /fixture-secret|Authorization/i)
+})
+
+test('a cross-connection route restores the latest conversation from the original connection without inference', { timeout: 12000 }, async t => {
+  const f = await fixture(t, 'custom', (req, res) => {
+    if (req.body.model === 'classifier') sse(res, [{ choices: [{ delta: { content: '{"complexity":"hard"}' }, finish_reason: 'stop' }] }])
+    else if (!req.body.messages.some(message => message.role === 'tool')) reply('custom', res, 1, { name: 'agent_goal_update', args: { status: 'complete', evidence: 'fixture verified' } })
+    else reply('custom', res, 2)
+  })
+  const home = normalizeApiProfile(f.profile)
+  const worker = { ...home, id: 'worker-id', provider: 'glm', name: 'Worker', model: 'worker-default', threads: {} }
+  const policy = defaultTaskRouting()
+  policy.enabled = true
+  policy.classifier = { profileId: home.id, model: 'classifier', reasoningEffort: '' }
+  policy.tiers.hard = { profileId: worker.id, model: 'worker-routed', reasoningEffort: '' }
+  const config = { store: { codexAgent: { ...settings, taskRouting: policy, defaultProfileId: home.id, apiProfiles: [home, worker] } }, save: async () => {} }
+  const factory = new AgentBackendFactory(config, undefined, { read: async () => 'fixture-secret' }, { getConfigPath: () => path.join(f.root, 'config.yaml') })
+  const makePanel = () => {
+    const panel = new CodexPanelComponent(config, undefined, zone, {}, panelTools, factory)
+    Object.assign(panel, { cwd: '/workspace', allowSourceRecovery: false })
+    return panel
+  }
+  const panel = makePanel()
+  assert.equal(await panel.reconnect(), true)
+  const source = panel.threadId
+  panel.prompt = 'move the task'
+  await panel.send()
+  const workerThread = panel.threadId
+  assert.equal(panel.profileId, worker.id)
+  assert.notEqual(source, workerThread)
+  for (let attempt = 0; panel.busy && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(panel.busy, false)
+  assert.deepEqual(f.requests.map(item => item.body.model), ['classifier', 'worker-routed', 'worker-routed'])
+  const reopened = makePanel()
+  assert.equal(await reopened.reconnect(), true)
+  assert.equal(reopened.threadId, source)
+  await reopened.restoreTaskRouteHandoff()
+  assert.equal(reopened.threadId, workerThread)
+  assert.equal(reopened.profileId, worker.id)
+  assert.equal(config.store.codexAgent.defaultProfileId, home.id)
+  assert.equal(reopened.entries.filter(entry => entry.kind === 'user' && entry.text === 'move the task').length, 1)
+  assert.equal(f.requests.length, 3, 'reopening a routed conversation must not send a classifier or an executor request')
+})
 
 function reply (provider, res, round, tool) {
   if (provider === 'openai') {

@@ -10,6 +10,7 @@ import { turnsMessages } from './agent-context'
 import { readThreadHistory } from './agent-history'
 import { InstructionsSnapshot, resolveInstructions, instructionsText } from './agent-instructions'
 import type { NativeSessionSpace } from './session-space'
+import { attachmentCaption, attachmentDataUrl, attachmentText, ModelAttachment, visibleUserContent } from './model-attachments'
 const knowledge: typeof import('./tabby-knowledge.json') = require('./tabby-knowledge.json')
 
 const TABBY_TOOL_VERSION = 6
@@ -35,6 +36,7 @@ export interface CodexModel {
   description?: string
   isDefault?: boolean
   hidden?: boolean
+  inputModalities?: string[]
   defaultReasoningEffort?: string
   supportedReasoningEfforts?: { reasoningEffort: string; description: string }[]
 }
@@ -116,7 +118,10 @@ export class CodexService {
     }
     if (history.notice) throw new Error('无法完整读取 Codex 历史，请升级 Codex 后再切换连接')
     const inherited = await this.contextStore?.loadCodexContext(threadId)
-    const turns: AgentContext['turns'] = history.turns.filter(turn => turn.items?.length).map(turn => ({ id: turn.id, status: turn.status === 'completed' ? 'completed' : turn.status === 'failed' ? 'failed' : 'interrupted', items: turn.items }))
+    const turns: AgentContext['turns'] = history.turns.filter(turn => turn.items?.length).map(turn => ({
+      id: turn.id, status: turn.status === 'completed' ? 'completed' : turn.status === 'failed' ? 'failed' : 'interrupted',
+      items: turn.items.map((item: any) => item.type === 'userMessage' ? { ...item, content: visibleUserContent(item.content || []) } : item),
+    }))
     const goal = await this.getGoal(threadId)
     return { sourceThreadId: threadId, sourceFingerprint: 'codex', ...(this.sessionSpace ? { sourceSpace: this.sessionSpace.key } : {}), cwd: history.thread.cwd || inherited?.cwd || '',
       messages: [...(inherited?.messages || []), ...turnsMessages(turns)], turns: [...(inherited?.turns || []), ...turns],
@@ -375,12 +380,19 @@ export class CodexService {
     await this.contextStore.saveCodexContext(threadId, record.context, record.goalPending)
   }
 
-  async startTurn (threadId: string, text: string, cwd: string, settings: AgentSettings, terminalOutput = ''): Promise<string> {
+  async startTurn (threadId: string, text: string, cwd: string, settings: AgentSettings, terminalOutput = '', attachments: readonly ModelAttachment[] = []): Promise<string> {
     await this.checkOwnership(threadId, cwd)
     await this.client.waitUntilReady()
     if (this.threadGenerations.has(threadId) && this.threadGenerations.get(threadId) !== this.client.generation) {
       const resumed = await this.resumeThread(threadId, cwd, settings)
       if (resumed !== threadId) throw new Error('Recovered history has a new session ID; select it before sending a new message. No task was sent.')
+    }
+    if (attachments.some(file => file.kind === 'pdf')) throw new Error('当前连接不支持发送此附件')
+    if (attachments.some(file => file.kind === 'image')) {
+      const models = await this.listModels()
+      const name = settings.model.trim() || this.getThreadConfiguration(threadId)?.model
+      const model = name ? models.find(item => item.model === name) : models.find(item => item.isDefault)
+      if (model?.inputModalities && !model.inputModalities.includes('image')) throw new Error('当前模型不支持图片输入')
     }
     const sandboxPolicy = settings.sandbox === 'danger-full-access'
       ? { type: 'dangerFullAccess' }
@@ -392,6 +404,8 @@ export class CodexService {
       input: [
         ...(terminalOutput ? [{ type: 'text', text: terminalOutput }] : []),
         { type: 'text', text },
+        ...(attachments.length ? [{ type: 'text', text: attachmentCaption(attachments) }] : []),
+        ...attachments.map(file => file.kind === 'text' ? { type: 'text', text: attachmentText(file) } : { type: 'image', url: attachmentDataUrl(file) }),
       ],
       cwd,
       approvalPolicy: settings.approvalPolicy,
@@ -407,10 +421,10 @@ export class CodexService {
       this.sessionLocks.set(threadId, await this.contextStore.lockNativeSession(threadId))
     }
     let result: any
-    try { result = await this.client.request('turn/start', params) } catch (error) {
+    try { result = await this.client.request('turn/start', params, settings.checkRoutedDispatch) } catch (error) {
       const release = this.sessionLocks.get(threadId); this.sessionLocks.delete(threadId); await release?.(); throw error
     }
-    if (inherited?.goalPending) {
+    if (inherited?.goalPending && !settings.routedSignal?.aborted) {
       try {
         await this.client.request('thread/goal/set', { threadId, status: 'active' })
         await this.contextStore!.saveCodexContext(threadId, inherited.context, false)

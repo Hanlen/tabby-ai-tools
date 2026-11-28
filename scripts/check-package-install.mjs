@@ -55,6 +55,9 @@ try {
   for (const name of ['skills/tabby-mcp/SKILL.md', 'skills/tabby-mcp/references/connection.md', 'dist/index.js', 'dist/pi/sidecar.mjs', 'dist/pi/electron-host.cjs', 'dist/pi/THIRD_PARTY_NOTICES.txt', 'dist/mcp/utility.cjs', 'dist/mcp/electron-host.cjs', 'dist/mcp/THIRD_PARTY_NOTICES.txt']) {
     assert.ok(readFileSync(join(installed, name)).length, `Missing packaged runtime: ${name}`)
   }
+  const renderer = readFileSync(join(installed, 'dist/index.js'), 'utf8')
+  assert.doesNotMatch(renderer, /#routingDebugToggle|<aside[^>]*codex-routing-debug|\[class\.codex-debug-layout\]/,
+    'Production package includes the development-only task routing debugger')
   // Inspect the entire installed production closure, not only root dependencies.
   const inspect = directory => {
     const pkg = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))

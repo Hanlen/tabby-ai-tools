@@ -7,7 +7,7 @@ import { ApiProviderAdapter, ToolDefinition, ModelToolCall, ToolResult } from '.
 import { TAB_TOOLS } from './tab-tools'
 import type { CodexModel, SessionPage } from './codex.service'
 import { sessionContext, portableMessages } from './agent-context'
-import { compactionBoundary, contextHash, projectApiContext } from './api-context'
+import { compactionBoundary, contextHash, estimatedApiInput, projectApiContext } from './api-context'
 import { discoverApiModels } from './api-models'
 import { ApiToolLoopGuard, ToolLoopEvidence } from './api-loop-guard'
 import { TABBY_MUTATIONS } from './tabby-operations'
@@ -15,6 +15,7 @@ import { SCHEDULE_TOOLS, SCHEDULE_INSTRUCTIONS } from './scheduled-task-tools'
 import { INTERACTIVE_AGENT_INSTRUCTIONS } from './terminal-keys'
 import { resolveInstructions, instructionsText } from './agent-instructions'
 import type { NativeSessionSpace } from './session-space'
+import { acceptsModelAttachment, attachmentCaption, messageAttachments, ModelAttachment } from './model-attachments'
 const knowledge: typeof import('./tabby-knowledge.json') = require('./tabby-knowledge.json')
 
 interface RunningTurn {
@@ -253,20 +254,39 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
     } catch (error) { await release(); throw error }
   }
 
-  async startTurn (id: string, text: string, cwd: string, settings: AgentSettings, terminalOutput = ''): Promise<string> {
+  async startTurn (id: string, text: string, cwd: string, settings: AgentSettings, terminalOutput = '', attachments: readonly ModelAttachment[] = []): Promise<string> {
+    settings.checkRoutedDispatch?.()
     if (this.running.has(id)) throw new Error('此会话已有任务运行')
     const session = this.session(id)
     if (session.cwd !== cwd) throw new Error('工作目录与会话不一致')
+    if (attachments.length) {
+      if (attachments.some(file => !acceptsModelAttachment(this.profile, file.kind, settings.routedModel?.model || settings.model || this.profile.model))) {
+        throw new Error('当前连接不支持发送此附件')
+      }
+      const attachmentBytes = (files: readonly ModelAttachment[]) => files.reduce((sum, file) => sum +
+        (file.kind === 'text' ? Buffer.byteLength(file.text) : file.data.length), 0)
+      if (attachmentBytes(attachments) + session.messages.reduce((sum, message) => sum + attachmentBytes(messageAttachments(message)), 0) > 16 * 1024 * 1024) {
+        throw new Error('当前会话的模型附件已达到上限，请新建会话')
+      }
+    }
     const release = this.needsSessionLock ? await this.lockLoadedSession(session) : undefined
-    const turn: ApiTurn = { id: agentId(), status: 'inProgress', items: [{ id: agentId(), type: 'userMessage', content: [{ type: 'text', text }] }] }
+    const turn: ApiTurn = { id: agentId(), status: 'inProgress', items: [{ id: agentId(), type: 'userMessage', content: [{ type: 'text', text },
+      ...(attachments.length ? [{ type: 'text', text: attachmentCaption(attachments) }] : [])] }] }
     const job: RunningTurn = { turn, controller: new AbortController(), queued: [], done: Promise.resolve(), release }
     this.running.set(id, job)
     session.turns.push(turn)
     const adapter = new ApiProviderAdapter(this.profile, '')
     const previousLength = session.messages.length
     if (terminalOutput) session.messages.push(adapter.user(terminalOutput))
-    session.messages.push(adapter.user(text))
-    try { await this.store.save(session) } catch (error) { this.running.delete(id); session.turns.pop(); session.messages.length = previousLength; await release?.(); throw error }
+    session.messages.push(adapter.user(text, attachments))
+    try {
+      await this.store.save(session)
+      settings.checkRoutedDispatch?.()
+    } catch (error) {
+      this.running.delete(id); session.turns.pop(); session.messages.length = previousLength
+      try { if (settings.checkRoutedDispatch) await this.store.save(session) } finally { await release?.() }
+      throw error
+    }
     // Return the handle before running the loop, including failures obtaining a key.
     job.done = Promise.resolve().then(() => this.run(session, job, { ...settings }))
     return turn.id
@@ -355,7 +375,9 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
   }
 
   protected async createAdapter (_session: ApiSession, _settings: AgentSettings, _call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>): Promise<ApiProviderAdapter> {
-    return new ApiProviderAdapter({ ...this.profile }, await this.getKey(), _session.id)
+    const { routedModel } = _settings
+    const profile = routedModel ? { ...this.profile, model: routedModel.model, reasoningEffort: routedModel.reasoningEffort } : this.profile
+    return new ApiProviderAdapter(profile, await this.getKey(), _session.id)
   }
 
   private async run (session: ApiSession, job: RunningTurn, settings: AgentSettings): Promise<void> {
@@ -445,7 +467,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
         }
         await this.store.save(session)
         if (!this.profile.runtime && this.profile.autoCompact && this.profile.contextWindow > 0 &&
-          JSON.stringify(projectApiContext(session)).length / 3 > this.profile.contextWindow * 0.75) await this.compactContext(session, adapter, signal, 'threshold')
+          estimatedApiInput(projectApiContext(session)) > this.profile.contextWindow * 0.75) await this.compactContext(session, adapter, signal, 'threshold')
         if (session.goal?.tokenBudget && session.goal.usedTokens >= session.goal.tokenBudget) throw Object.assign(new Error('已达到目标 token 预算；任务尚未确认完成'), { terminationReason: 'execution_limit' })
         const item = { id: agentId(), type: 'agentMessage', text: '' }
         let itemAdded = false

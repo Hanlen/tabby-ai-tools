@@ -109,12 +109,23 @@ export async function runClaudeProcess (options: ClaudeProcessOptions): Promise<
   }
 }
 
-export async function inspectClaudeCode (configured: string, cwd: string, signal: AbortSignal, env?: NodeJS.ProcessEnv): Promise<string> {
+export async function inspectClaudeCode (configured: string, cwd: string, signal: AbortSignal, env?: NodeJS.ProcessEnv, requiredFlags: string[] = []): Promise<string> {
   const executable = resolveClaudeExecutable(configured)
   const run = (args: string[], authStatus = false) => runClaudeProcess({ executable, args, cwd, env, signal, timeoutMs: 15000, authStatus })
   const help = await run(['--help'])
-  for (const flag of ['--tools', '--strict-mcp-config', '--setting-sources', '--disable-slash-commands', '--append-system-prompt-file', '--include-partial-messages', '--system-prompt-snapshot']) {
-    if (!help.includes(flag)) throw new Error(`Claude Code CLI 缺少 ${flag}；请更新官方 CLI 后重试。`)
+  const hasFlag = (flag: string) => new RegExp(`(?:^|[\\s,])${flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[\\s,=\\[])`).test(help)
+  for (const flag of ['--tools', '--strict-mcp-config', '--setting-sources', '--disable-slash-commands', '--append-system-prompt-file', '--include-partial-messages', '--system-prompt-snapshot', ...requiredFlags]) {
+    if (hasFlag(flag)) continue
+    if (flag === '--append-system-prompt-file') {
+      // Recent official CLI builds omit this value-taking option from --help.
+      // A missing argument stops in the parser before authentication or inference.
+      const supported = await run(['-p', flag]).then(() => false, error => {
+        if (signal.aborted) throw error
+        return /--append-system-prompt-file[^\r\n]*argument missing/i.test(String(error.message))
+      })
+      if (supported) continue
+    }
+    throw new Error(`Claude Code CLI 缺少 ${flag}；请更新官方 CLI 后重试。`)
   }
   let auth: any
   let status: string

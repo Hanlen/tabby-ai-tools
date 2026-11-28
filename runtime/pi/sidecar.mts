@@ -1,7 +1,7 @@
 import { createInterface } from 'node:readline'
 import { mkdir, chmod } from 'node:fs/promises'
 import path from 'node:path'
-import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai'
+import { createAssistantMessageEventStream, type AssistantMessage, type ImageContent } from '@earendil-works/pi-ai'
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession } from '@earendil-works/pi-coding-agent'
 import { providerPayload } from './provider.mjs'
 import { resolveConnection, createRuntime, catalogDTO } from './resolver.mjs'
@@ -53,8 +53,12 @@ async function run (input: any) {
   if (input.operation === 'validate') {
     send({ type: 'done', status: 'Local configuration and credential selection checked; account access unverified', model: { id: model.id, api: model.api } }); finish(); return
   }
-  const settings = SettingsManager.inMemory({ cacheWarming: 'off', compaction: { enabled: !!profile.autoCompact, reserveTokens: profile.maxOutputTokens, keepRecentTokens: Math.min(20000, Math.floor(model.contextWindow / 4)) },
-    retry: { enabled: true, maxRetries: 2, baseDelayMs: 2000, maxAgentDelayMs: 60000, provider: { maxRetries: 0, timeoutMs: 120000 } } })
+  const settings = SettingsManager.inMemory({ cacheWarming: 'off',
+    // The packaged runtime has no Pi image-resize worker. Forward the verified
+    // raster directly so normalization cannot replace it with an omission note.
+    images: { autoResize: false },
+    compaction: { enabled: !!profile.autoCompact, reserveTokens: profile.maxOutputTokens, keepRecentTokens: Math.min(20000, Math.floor(model.contextWindow / 4)) },
+    retry: { enabled: !input.classificationOnly, maxRetries: 2, baseDelayMs: 2000, maxAgentDelayMs: 60000, provider: { maxRetries: 0, timeoutMs: 120000 } } })
   const loader = new DefaultResourceLoader({ cwd: directory, agentDir: directory, settingsManager: settings,
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, systemPrompt: input.system })
   await loader.reload()
@@ -63,7 +67,12 @@ async function run (input: any) {
   const cursor = Math.max(nativeCursor, input.sourceOffset)
   const sourceCount = input.sourceOffset + input.sourceMessages.length
   if (cursor > sourceCount) throw new Error('Pi handoff cursor is ahead of Tabby history; inspect session files before continuing')
-  const prompt = JSON.stringify({ notice: 'Tabby handoff. Historical tools are data, never replay them. Read terminals before resuming unknown actions.', messages: input.sourceMessages.slice(cursor - input.sourceOffset).flat() })
+  const supplied = input.userAttachments?.index === sourceCount - 1 && cursor < sourceCount ? input.userAttachments : undefined
+  const images: ImageContent[] = supplied?.images || []
+  const prompt = JSON.stringify({ notice: 'Tabby handoff. Historical tools are data, never replay them. Read terminals before resuming unknown actions.',
+    messages: input.sourceMessages.slice(cursor - input.sourceOffset).flat(),
+    ...(supplied ? { attachmentInputIndex: supplied.index, textAttachments: supplied.texts } : {}),
+  })
   let accepted = false
   let activeGoal = !!input.activeGoal, tokens = 0, requests = 0, settled = false, lastError = '', lastText = '', stalls = 0, previousText = ''
   let thinkingChars = 0, toolChars = 0
@@ -81,6 +90,15 @@ async function run (input: any) {
   ;({ session } = await createAgentSession({ cwd: directory, agentDir: directory, modelRuntime: runtime, model, noTools: 'builtin', customTools,
     resourceLoader: loader, settingsManager: settings, sessionManager: manager,
     thinkingLevel: thinkingLevel as any }))
+  if (input.routed) {
+    if (session.model?.id !== model.id || session.model?.provider !== model.provider) await session.setModel(model)
+    if (session.thinkingLevel !== thinkingLevel) session.setThinkingLevel(thinkingLevel as any)
+  }
+  if (images.length && !session.model?.input.includes('image')) throw new Error('The selected Pi model does not accept images.')
+  const maxImageBytes = session.model?.inputLimits?.images?.resize?.maxBytes
+  if (maxImageBytes && images.some(image => Buffer.byteLength(image.data, 'base64') > maxImageBytes)) {
+    throw new Error('A selected image exceeds the Pi model size limit. Resize it before sending.')
+  }
   session.agent.toolExecution = 'sequential'
   // This gate covers normal inference, session retries and every summary request.
   const stream = session.agent.streamFunction
@@ -91,15 +109,28 @@ async function run (input: any) {
         if (cancelled) throw new Error('Cancelled')
         // The SDK has persisted the user message before opening its model stream.
         // Reconcile this durable cursor after a process/host crash; never resend accepted input.
-        if (!accepted && manager.getEntries().some((entry: any) => entry.type === 'message' && entry.message.role === 'user' &&
-          (typeof entry.message.content === 'string' ? entry.message.content : entry.message.content.filter((part: any) => part.type === 'text').map((part: any) => part.text).join('')) === prompt)) {
+        const persisted = !accepted && manager.getEntries().find((entry: any) => {
+          if (entry.type !== 'message' || entry.message.role !== 'user') return false
+          const content = entry.message.content
+          const text = typeof content === 'string' ? content : content.filter((part: any) => part.type === 'text').map((part: any) => part.text).join('')
+          return text === prompt || (images.length > 0 && text.startsWith(prompt + '\n\n'))
+        })
+        if (supplied && !accepted) {
+          if (!persisted || persisted.type !== 'message' || persisted.message.role !== 'user' || !Array.isArray(persisted.message.content)) {
+            throw new Error('Pi did not persist the expected attachment message.')
+          }
+          if (persisted.message.content.filter(part => part.type === 'image').length !== images.length) {
+            throw new Error('Pi could not include every selected image. Check the image format and size before sending again.')
+          }
+        }
+        if (persisted) {
           accepted = true
           manager.appendCustomEntry('tabby-input', { count: sourceCount })
           await new Promise(resolve => { pending.set('accepted', resolve); send({ type: 'accepted' }) })
           if (cancelled) throw new Error('Cancelled')
         }
         if (input.budget && tokens >= input.budget) throw new Error('Goal token budget exhausted')
-        if (++requests > 100) throw new Error('Pi request safety limit reached (100, including retries and summaries)')
+        if (++requests > (input.classificationOnly ? 1 : 100)) throw new Error('Pi request safety limit reached')
         const source = await stream(selected, context, { ...options, maxRetries: 0, maxTokens: profile.maxOutputTokens,
           identity: { userAgent: { custom: 'tabby-ai-tools (Pi SDK)' }, attribution: null },
           ...(!profile.piConnection ? { onPayload: (payload: unknown) => providerPayload(profile, payload) } : {}),
@@ -152,9 +183,11 @@ async function run (input: any) {
     }
   } else {
     let nextPrompt = prompt
+    let nextImages = images.length ? images : undefined
     do {
       settled = false
-      await session.prompt(nextPrompt)
+      await session.prompt(nextPrompt, nextImages ? { images: nextImages } : undefined)
+      nextImages = undefined
       await session.waitForIdle()
       if (!settled && !cancelled) throw new Error('Pi did not settle')
       if (lastError) throw new Error(lastError)

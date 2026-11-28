@@ -21,10 +21,377 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 const { CodexPanelComponent } = require('../src/codex-panel.component.ts')
 const { TaskMemory, TaskMemoryStore } = require('../src/task-memory.ts')
 const { isNativeAuthenticationError } = require('../src/cli-auth.ts')
+const { defaultTaskRouting } = require('../src/task-routing.ts')
 Module._load = originalLoad
 require.extensions['.ts'] = originalTsLoader
 const localServer = { type: 'local', profileId: 'local-shell', serverId: 'local-machine', host: 'workstation', ip: '127.0.0.1', port: 0, username: 'test', cwd: '/project' }
 const flush = () => new Promise(resolve => setImmediate(resolve))
+
+function openRoutingDebug (t, panel) {
+  globalThis.TABBY_TASK_ROUTING_DEBUG = true
+  t.after(() => { delete globalThis.TABBY_TASK_ROUTING_DEBUG })
+  panel.toggleRoutingDebug()
+}
+
+test('attachment-only send uses the current connection, consumes the selection once and leaves other cached files local', async t => {
+  const { panel, sent } = await setup(t)
+  const policy = defaultTaskRouting()
+  policy.enabled = true
+  panel.config.store.codexAgent.taskRouting = policy
+  panel.agents.classifyTaskInput = async () => assert.fail('attachments must not reach a classifier')
+  const file = { id: 'selected', mime: 'image/png', name: 'image.png' }
+  const payload = [{ kind: 'image', mime: 'image/png', name: 'image.png', data: 'iVBORw0KGgo=' }]
+  panel.attachmentItems = [file, { id: 'other', mime: 'text/plain', name: 'local.txt' }]
+  panel.attachments = { modelAttachments: async (owner, ids) => {
+    assert.equal(owner, panel.threadId); assert.deepEqual(ids, ['selected']); return payload
+  } }
+  panel.selectModelAttachment(file.id, true)
+  panel.prompt = ''
+  await panel.send()
+  assert.equal(sent.length, 1)
+  assert.ok(sent[0][1])
+  assert.deepEqual(sent[0][5], payload)
+  assert.equal(panel.selectedModelAttachments.length, 0)
+  assert.equal(panel.attachmentItems.length, 2)
+})
+
+test('changing the selected model during a file read retains the draft without sending', async t => {
+  const { panel, sent } = await setup(t)
+  panel.prompt = 'inspect'
+  const file = { id: 'selected', mime: 'text/plain', name: 'note.txt' }
+  panel.attachmentItems = [file]
+  panel.selectModelAttachment(file.id, true)
+  panel.attachments = { modelAttachments: async () => {
+    panel.config.store.codexAgent.model = 'changed-during-read'
+    return [{ kind: 'text', name: 'note.txt', text: 'selected attachment body' }]
+  } }
+  await panel.send()
+  assert.equal(sent.length, 0)
+  assert.equal(panel.prompt, 'inspect')
+  assert.equal(panel.selectedModelAttachments[0], file)
+  assert.ok(panel.attachmentError)
+})
+
+test('unsupported staged files stay unselected for SSH workflows and stale selections are pruned on thread switch', async t => {
+  const { panel, sent } = await setup(t)
+  const stored = []
+  panel.attachments = {
+    stage: async (_owner, name, mime) => {
+      const item = { id: 'att-' + (stored.length + 1), name, mime, size: 16 }
+      stored.push(item)
+      return item
+    },
+    list: owner => owner === 'thread' ? [...stored] : [],
+  }
+  await panel.addAttachmentFiles([
+    { name: 'archive.zip', type: 'application/zip', size: 16, arrayBuffer: async () => new Uint8Array(16).buffer },
+    { name: 'notes.txt', type: 'text/plain', size: 16, arrayBuffer: async () => new Uint8Array(16).buffer },
+  ])
+  assert.deepEqual(panel.selectedModelAttachments.map(item => item.name), ['notes.txt'])
+  panel.selectModelAttachment(stored[1].id, false)
+  panel.prompt = 'upload archive.zip to /tmp'
+  await panel.send()
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0][5], undefined)
+  panel.selectModelAttachment(stored[1].id, true)
+  panel.threadId = 'other-thread'
+  panel.refreshAttachments()
+  assert.equal(panel.selectedAttachmentIds.size, 0)
+})
+
+test('non-routed Codex send falls back cleanly when model/list omits manual model and newConversation clears routingNotice', async t => {
+  const { panel, sent } = await setup(t)
+  panel.config.store.codexAgent.model = 'custom-codex-model'
+  panel.codex.listModels = async () => [{ model: 'other-model', isDefault: true }]
+  panel.taskRoute = {
+    taskId: 'r1', threadId: 'thread', state: 'submitted',
+    classification: { complexity: 'medium' }, classifierTokens: 10, classifierMs: 10,
+    target: { profileId: '', model: 'gpt-6.1-terra', reasoningEffort: 'high' }, requestedEffort: 'high', pinned: false,
+  }
+  panel.prompt = 'ordinary follow-up'
+  await panel.send()
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0][3].model, 'custom-codex-model')
+  panel.routingNotice = '上次提交结果未知，请先核对会话与终端状态'
+  panel.config.store.codexAgent.threads = {}
+  panel.config.save = async () => {}
+  panel.tabTools.controls$ = { value: [] }
+  panel.codex.connect = async () => {}
+  panel.codex.openThread = async () => 'new-thread'
+  panel.codex.interrupt = async () => {}
+  panel.codex.client.request = async () => ({})
+  panel.busy = false
+  panel.turnId = ''
+  await panel.newConversation()
+  assert.equal(panel.threadId, 'new-thread')
+  assert.equal(panel.routingNotice, '')
+  assert.equal(panel.taskRoute, undefined)
+})
+
+test('pre-dispatch attachment failure rolls back goalStatus without writing placeholder prompt, and active routed model governs support', async t => {
+  const { panel, sent } = await setup(t)
+  panel.models = [
+    { model: 'vision-model', inputModalities: ['text', 'image'] },
+    { model: 'text-only-model', inputModalities: ['text'] },
+  ]
+  panel.config.store.codexAgent.model = 'vision-model'
+  panel.goalStatus = 'active'
+  panel.taskRoute = {
+    taskId: 'r2', threadId: 'thread', state: 'submitted',
+    classification: { complexity: 'simple' }, classifierTokens: 5, classifierMs: 5,
+    target: { profileId: '', model: 'text-only-model', reasoningEffort: 'high' }, requestedEffort: 'high', pinned: false,
+  }
+  assert.equal(panel.attachmentSupported({ id: 'img', name: 'a.png', mime: 'image/png' }), false)
+  panel.goalStatus = ''
+  panel.taskRoute = undefined
+  const file = { id: 'sel', mime: 'text/plain', name: 'note.txt' }
+  panel.attachmentItems = [file]
+  panel.selectModelAttachment(file.id, true)
+  panel.attachments = { modelAttachments: async () => [{ kind: 'text', name: 'note.txt', text: 'body' }] }
+  panel.codex.startTurn = async (_id, _text, _cwd, execution) => {
+    panel.config.store.codexAgent.model = 'changed-before-dispatch'
+    execution.checkRoutedDispatch()
+    return 'turn-unreachable'
+  }
+  panel.prompt = ''
+  await panel.send()
+  assert.equal(sent.length, 0)
+  assert.equal(panel.goalStatus, '')
+  assert.equal(panel.prompt, '')
+})
+
+test('stopping classification drops late results and preserves the edited draft', async t => {
+  const { panel, sent, goals } = await setup(t)
+  const policy = defaultTaskRouting()
+  policy.enabled = true
+  panel.config.store.codexAgent.taskRouting = policy
+  let report, finish
+  const classified = new Promise(resolve => { finish = resolve })
+  panel.agents.routingRevision = () => 'original'
+  panel.agents.classifyTaskInput = (_, __, signal) => { report = signal; return classified }
+  panel.prompt = 'first draft'
+  const send = panel.send()
+  await flush()
+  assert.equal(panel.routingTaskActive, true)
+  panel.prompt = 'edited draft'
+  await panel.stop()
+  finish('{"complexity":"hard"}')
+  await send
+  assert.equal(report.aborted, true)
+  assert.equal(panel.routingTaskActive, false)
+  assert.equal(panel.prompt, 'edited draft')
+  assert.deepEqual(sent, [])
+  assert.deepEqual(goals, [])
+})
+
+test('routed Codex execution freezes its chosen model and discards a stale admission', async t => {
+  const { panel, sent } = await setup(t)
+  const policy = defaultTaskRouting()
+  policy.enabled = true
+  Object.assign(panel.config.store.codexAgent, { model: 'manual-model', taskRouting: policy })
+  let revision = 'original'
+  const receipts = []
+  panel.agents.routingRevision = () => revision
+  panel.agents.classifyTaskInput = async () => '{"complexity":"medium"}'
+  panel.agents.resolveRoutingTarget = target => target
+  panel.agents.checkRouteConnection = () => {}
+  panel.agents.saveTaskRoute = async record => { receipts.push(record.state) }
+  panel.agents.lockTaskRoute = async () => async () => {}
+  panel.codex.listModels = async () => [{ model: 'gpt-6.1-terra', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }]
+  openRoutingDebug(t, panel)
+  panel.prompt = 'route me once'
+  const send = panel.codex.startTurn
+  panel.codex.startTurn = async (...args) => {
+    assert.equal(args[3].model, 'gpt-6.1-terra')
+    assert.equal(args[3].reasoningEffort, 'high')
+    revision = 'changed settings'
+    args[3].checkRoutedDispatch()
+    return send(...args)
+  }
+  await panel.send()
+  assert.deepEqual(receipts, ['dispatch_pending', 'cancelled_before_dispatch'])
+  assert.equal(panel.prompt, 'route me once')
+  assert.equal(panel.settings.model, 'manual-model')
+  assert.deepEqual(sent, [])
+  assert.equal(panel.routingDebug.status, '发送失败')
+  assert.match(panel.routingDebug.error, /任务分配设置或会话已变化/)
+})
+
+test('unset execution tiers follow the current native connection and keep configured tiers', async t => {
+  for (const [profileId, complexity, model, reasoningEffort, override] of [
+    ['', 'simple', 'gpt-6-luna', 'high'],
+    ['', 'medium', 'gpt-6.1-terra', 'high'],
+    ['', 'hard', 'gpt-6.2-sol', 'high'],
+    ['claude-code', 'simple', 'haiku', ''],
+    ['claude-code', 'medium', 'sonnet', 'high'],
+    ['claude-code', 'hard', 'opus', 'high'],
+    ['claude-code', 'hard', 'custom-opus', 'low', true],
+  ]) {
+    await t.test(`${profileId || 'codex'} ${complexity} ${model}`, async t => {
+      const { panel, sent } = await setup(t, !!profileId)
+      const policy = defaultTaskRouting()
+      policy.enabled = true
+      Object.assign(panel.config.store.codexAgent, { taskRouting: policy, model: 'manual-codex', claudeModel: 'manual-claude' })
+      if (profileId) {
+        panel.profileId = profileId
+        Object.assign(panel.codex.profile, { id: profileId, runtime: 'claude-code' })
+      }
+      if (override) policy.tiers[complexity] = { profileId, model, reasoningEffort }
+      panel.agents.routingRevision = () => 'current'
+      panel.agents.classifyTaskInput = async () => JSON.stringify({ complexity })
+      panel.agents.resolveRoutingTarget = target => target
+      panel.agents.checkRouteConnection = () => {}
+      panel.agents.saveTaskRoute = async () => {}
+      panel.agents.lockTaskRoute = async () => async () => {}
+      panel.codex.listModels = async () => [{ model, supportedReasoningEfforts: [{ reasoningEffort }] }]
+      panel.prompt = 'Use the active connection'
+      await panel.send()
+      assert.equal(panel.profileId, profileId)
+      assert.equal(sent.length, 1)
+      assert.deepEqual(sent[0][3].routedModel, { profileId, model, reasoningEffort })
+      assert.equal(panel.settings.model, profileId ? 'manual-claude' : 'manual-codex')
+    })
+  }
+})
+
+test('routing debug shows outgoing text, streaming replies and the final grade across a format retry', async t => {
+  const { panel, sent } = await setup(t)
+  panel.config.store.codexAgent.taskRouting = { ...defaultTaskRouting(), enabled: true }
+  panel.agents.routingRevision = () => 'current'
+  panel.agents.resolveRoutingTarget = target => target
+  panel.agents.checkRouteConnection = () => {}
+  panel.agents.lockTaskRoute = async () => async () => {}
+  panel.agents.saveTaskRoute = async () => {}
+  panel.codex.listModels = async () => [{ model: 'gpt-6.1-terra', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }]
+  panel.config.store.codexAgent.model = 'manual-model'
+  const requests = []
+  panel.agents.classifyTaskInput = (_, prompt, __, ___, onText) => new Promise(resolve => { requests.push({ prompt, onText, resolve }) })
+  openRoutingDebug(t, panel)
+  panel.prompt = 'inspect a fixture'
+  const sending = panel.send()
+  await flush()
+  const debug = panel.routingDebug
+  assert.equal(debug.input, 'inspect a fixture')
+  assert.equal(debug.status, '正在判定任务难度…')
+  assert.equal(requests.length, 1)
+  assert.equal(debug.attempts[0].prompt, requests[0].prompt)
+  requests[0].onText('malformed')
+  assert.equal(debug.attempts[0].response, 'malformed')
+  requests[0].resolve('malformed')
+  await flush()
+  assert.equal(debug.attempts[0].status, '判定回复格式无效')
+  assert.equal(requests.length, 2)
+  assert.match(debug.attempts[1].prompt, /^The previous reply did not match/)
+  requests[1].onText('{"complexity":')
+  assert.equal(debug.attempts[1].response, '{"complexity":')
+  requests[1].resolve('{"complexity":"medium","reason":"local checks"}')
+  await sending
+  assert.equal(debug.attempts[1].complexity, 'medium')
+  assert.equal(debug.attempts[1].reason, 'local checks')
+  assert.equal(debug.source.model, 'manual-model')
+  assert.equal(debug.target.model, 'gpt-6.1-terra')
+  assert.equal(debug.status, '回合已提交')
+  assert.equal(sent.length, 1)
+})
+
+test('routing debug shows ordinary input and gives the reason when classification is skipped', async t => {
+  const { panel, sent } = await setup(t, true)
+  panel.agents.classifyTaskInput = async () => assert.fail('classification must stay off')
+  openRoutingDebug(t, panel)
+  panel.prompt = 'use my current model'
+  const start = panel.codex.startTurn
+  panel.codex.startTurn = async (...args) => {
+    assert.equal(panel.routingDebug.status, '正在提交回合…')
+    assert.equal(panel.routingDebug.input, args[1])
+    assert.equal(panel.routingDebug.target.model, args[3].model)
+    return start(...args)
+  }
+  await panel.send()
+  assert.equal(panel.routingDebug.decision, '自动选模已关闭，跳过难度判定')
+  assert.equal(panel.routingDebug.status, '回合已提交')
+  assert.deepEqual(panel.routingDebug.attempts, [])
+
+  panel.config.store.codexAgent.taskRouting = { ...defaultTaskRouting(), enabled: true }
+  const steered = []
+  panel.codex.steer = async (...args) => { steered.push(args) }
+  panel.prompt = 'check the output too'
+  await panel.send()
+  assert.deepEqual(steered, [['thread', 'turn-1', 'check the output too']])
+  assert.equal(panel.routingDebug.input, 'check the output too')
+  assert.equal(panel.routingDebug.decision, '追加指令，沿用当前回合的模型')
+  assert.equal(panel.routingDebug.target, undefined)
+  assert.equal(panel.routingDebug.status, '已排队，将在下一次模型请求时处理')
+  assert.equal(sent.length, 1)
+})
+
+test('routing debug tracks a cross-connection handoff before the single turn submission', async t => {
+  const { panel, sent } = await setup(t)
+  const target = { profileId: 'deepseek', model: 'routed-model', reasoningEffort: 'high' }
+  panel.config.store.codexAgent.taskRouting = { ...defaultTaskRouting(), enabled: true, tiers: { hard: target } }
+  panel.agents.routingRevision = () => 'current'
+  panel.agents.classifyTaskInput = async () => '{"complexity":"hard"}'
+  panel.agents.resolveRoutingTarget = selected => selected
+  panel.agents.checkRouteConnection = () => {}
+  panel.agents.lockTaskRoute = async () => async () => {}
+  panel.agents.saveTaskRoute = async () => {}
+  const handoff = []
+  panel.agents.saveTaskRouteHandoff = async (...args) => { handoff.push(args) }
+  panel.selectConnection = async (id, reload, check) => {
+    assert.equal(panel.routingDebug.status, '正在切换执行连接…')
+    assert.deepEqual(panel.routingDebug.target, target)
+    check()
+    panel.profileId = id
+    panel.threadId = 'routed-thread'
+  }
+  openRoutingDebug(t, panel)
+  panel.prompt = 'route to another connection'
+  await panel.send()
+  assert.equal(panel.routingDebug.source.profileId, '')
+  assert.equal(panel.routingDebug.connectionSwitched, true)
+  assert.deepEqual(panel.routingDebug.target, target)
+  assert.equal(panel.routingDebug.status, '回合已提交')
+  assert.deepEqual(handoff, [['thread', 'routed-thread', 'deepseek']])
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0][0], 'routed-thread')
+  assert.deepEqual(sent[0][3].routedModel, target)
+})
+
+test('closing routing debug clears the payload and ignores late replies without stopping the task', async t => {
+  const { panel, sent } = await setup(t)
+  panel.config.store.codexAgent.taskRouting = { ...defaultTaskRouting(), enabled: true }
+  panel.agents.routingRevision = () => 'current'
+  panel.agents.resolveRoutingTarget = target => target
+  panel.agents.checkRouteConnection = () => {}
+  panel.agents.lockTaskRoute = async () => async () => {}
+  panel.agents.saveTaskRoute = async () => {}
+  panel.codex.listModels = async () => [{ model: 'gpt-6-luna', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }]
+  let callback, finish
+  panel.agents.classifyTaskInput = (_, __, ___, ____, onText) => new Promise(resolve => { callback = onText; finish = resolve })
+  assert.equal(panel.routingDebugOpen, false)
+  openRoutingDebug(t, panel)
+  panel.prompt = 'send while debug is open'
+  const sending = panel.send()
+  await flush()
+  const debug = panel.routingDebug
+  panel.closeRoutingDebug()
+  callback('{"complexity":"simple"}')
+  finish('{"complexity":"simple"}')
+  await sending
+  assert.equal(panel.routingDebug, undefined)
+  assert.equal(debug.input, '')
+  assert.deepEqual(debug.attempts, [])
+  assert.equal(sent.length, 1)
+})
+
+test('routing debug is unavailable when the development build flag is absent', async t => {
+  const { panel, sent } = await setup(t, true)
+  panel.toggleRoutingDebug()
+  assert.equal(panel.routingDebugOpen, false)
+  panel.prompt = 'send without debug'
+  await panel.send()
+  assert.equal(panel.routingDebug, undefined)
+  assert.equal(sent.length, 1)
+})
 
 async function setup (t, api = false) {
   const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tabby-memory-panel-'))

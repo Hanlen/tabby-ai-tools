@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 import { ApiProfile, apiKeySource, apiPath, usesResponsesApi, isKimiProvider, kimiAlwaysThinks } from './agent-types'
 import { apiUrl, streamApi } from './api-transport'
 import { modelReasoningEfforts } from './model-reasoning'
+import { anthropicAttachment, attachmentCaption, attachmentDataUrl, attachmentText, messageAttachments, ModelAttachment } from './model-attachments'
 
 /** Identify this client honestly, including when using Kimi membership endpoints. */
 export function apiHeaders (profile: ApiProfile, key: string): Record<string, string> {
@@ -28,7 +29,26 @@ export interface ModelResult {
 export class ApiProviderAdapter {
   constructor (readonly profile: ApiProfile, private key: string, private cacheKey: string = randomUUID()) {}
 
-  user (text: string): any { return { role: 'user', content: text } }
+  user (text: string, attachments: readonly ModelAttachment[] = []): any {
+    return { role: 'user', content: text, ...(attachments.length ? { tabbyAttachments: attachments } : {}) }
+  }
+
+  private wireMessage (message: any): any {
+    const files = messageAttachments(message)
+    if (!files.length) return message
+    const content = [message.content, attachmentCaption(files)].join('\n')
+    if (usesResponsesApi(this.profile)) return { role: 'user', content: [{ type: 'input_text', text: content }, ...files.map(file => {
+      if (file.kind === 'text') return { type: 'input_text', text: attachmentText(file) }
+      if (file.kind === 'pdf') return { type: 'input_file', filename: file.name, file_data: attachmentDataUrl(file) }
+      return { type: 'input_image', image_url: attachmentDataUrl(file), detail: 'auto' }
+    })] }
+    if (this.profile.provider === 'claude') return { role: 'user', content: [{ type: 'text', text: content }, ...files.map(anthropicAttachment)] }
+    return { role: 'user', content: [{ type: 'text', text: content }, ...files.map(file => {
+      if (file.kind === 'text') return { type: 'text', text: attachmentText(file) }
+      if (file.kind === 'pdf') return { type: 'file', file: { filename: file.name, file_data: attachmentDataUrl(file) } }
+      return { type: 'image_url', image_url: { url: attachmentDataUrl(file) } }
+    })] }
+  }
 
   toolResults (results: ToolResult[]): any[] {
     if (usesResponsesApi(this.profile)) return results.map(result => ({ type: 'function_call_output', call_id: result.id, output: result.result }))
@@ -37,6 +57,7 @@ export class ApiProviderAdapter {
   }
 
   async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (totalTokens: number) => void): Promise<ModelResult> {
+    messages = messages.map(message => this.wireMessage(message))
     const p = this.profile
     const openai = usesResponsesApi(p)
     const claude = p.provider === 'claude'

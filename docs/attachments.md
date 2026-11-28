@@ -1,6 +1,20 @@
 # Files, clipboard images and SSH transfers
 
-Paste a screenshot or copied file directly into the AI Tools composer with **Ctrl+V** (**Cmd+V** on macOS), or drag files into it. Attachments appear inline above the input with their name, size and a remove button; pasted images show thumbnails. Click a thumbnail (or focus it and press Enter/Space) to open a larger image preview, sized to the window. Press Esc, use the close button or click the backdrop to close it and return focus to the thumbnail. Changing conversations or removing the attachment closes its preview. Plain text pastes normally.
+Choose **Add attachments**, paste a screenshot or copied file with **Ctrl+V** (**Cmd+V** on macOS), or drag files into the AI Tools composer. The composer displays names, sizes and image thumbnails. Select a thumbnail to enlarge it. Press Esc, use the close button or click the backdrop to close the preview and return focus to the thumbnail. Plain text pastes normally.
+
+## Send attachments to the sidebar model
+
+**Send with message** selects attachments for the next turn on the current connection. Adding a file in the composer selects it. Files downloaded over SSH and files already in the cache stay unselected until you choose them. You can send attachments by themselves or with a prompt. A message with attachments uses the current connection and skips automatic task classification. The cache retains sent files so you can select them again or transfer them over SSH.
+
+| File | Connections |
+| --- | --- |
+| PNG, JPEG, WebP | Codex and Claude Code, OpenAI and Claude APIs, compatible custom HTTP endpoints, and Pi catalog models marked as image-capable. The chosen model must support images. |
+| UTF-8 text, including code, logs, Markdown and CSV | All sidebar backends. The model receives the file contents with its name. |
+| PDF | OpenAI Responses and Claude Messages, including compatible custom Responses endpoints. Use a model that supports document input. |
+
+The model input limit is 6 MiB per message, with up to 128 KiB per text file and 256 KiB of text files per message. The selected service may impose smaller limits. Files outside the supported formats can still use the SSH transfer workflow. Attachment history is stored with the conversation so the same connection can continue it. Cross-connection handoff carries the names and available conversation text. Removing a cached file does not remove it from messages already submitted to a model.
+
+## Transfer attachments using SSH
 
 For SSH uploads and downloads, ask the assistant to use the attachment tools with the exact connected native SSH terminal and an existing absolute upload parent directory (default `/tmp` on POSIX servers). The plugin creates a unique private subdirectory and never overwrites an existing project file. Downloads require the remote file's absolute path and are stored in the attachment cache. Query transfer status or request cancellation through the assistant; the target tab also shows Tabby's native progress bar. Integrity verification finishes before an operation reports success. Closing the sidebar does not stop a transfer.
 
@@ -18,7 +32,7 @@ Where independent exec is available, SFTP uploads create their private directory
 
 ## Remote Codex and other terminal Agents
 
-Independent SFTP/exec can upload while Codex keeps running. Copy the resulting path and give it to the intended Agent through its supported image/file input. Uploading a picture is not proof that the Agent attached or read it. This release does not automatically press Enter, alter a terminal draft, attach an image to an existing Codex conversation or send it to the sidebar model.
+Independent SFTP/exec can upload while Codex keeps running. Copy the resulting path and give it to the terminal agent through its supported image or file input. A verified upload confirms delivery to the remote filesystem. Use **Send with message** in the sidebar when the intended recipient is the sidebar model.
 
 The target is the **outer SSH host and account**. Nested SSH, containers, switched users and Agent sandboxes may not see that path. Confirm access before reporting delivery. On servers without `/tmp`, choose an appropriate existing parent; exec/PTY fallbacks are POSIX-only.
 
@@ -28,4 +42,4 @@ Cancellation closes this operation's resources, not the shared SSH connection. A
 
 ## Validation scope
 
-Fixtures exercise byte-exact SFTP, real local POSIX exec and Linux PTY round trips, changing files, owner isolation, request deduplication and native progress contention. Local subprocess fixtures are not authenticated SSH network tests. Actual desktop/SSH evidence is recorded separately in `VALIDATION.md` and the release notes; tests make no paid model requests.
+Fixtures check the raw model input for different protocols, same-connection history, attachment ownership and integrity, byte-exact SFTP, local POSIX exec, Linux PTY transfers, and progress contention. Desktop and SSH evidence is recorded separately in `VALIDATION.md` and the release notes. Tests use local fixtures without paid model requests.

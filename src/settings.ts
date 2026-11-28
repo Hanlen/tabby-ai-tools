@@ -23,6 +23,8 @@ import { CodexClient } from './codex-client'
 import { isNativeAuthenticationError } from './cli-auth'
 import { resolveCodexLaunch } from './codex-discovery'
 import { inspectClaudeCode, resolveClaudeExecutable } from './claude-code-client'
+import { COMPLEXITY_LABELS, defaultTaskRouting, nativeTaskRoute, readTaskRouting, TASK_COMPLEXITIES, TaskComplexity, TaskRouteTarget, TaskRoutingPolicy } from './task-routing'
+import { CLAUDE_CODE_ID } from './claude-code-profile'
 import * as path from 'path'
 
 @Component({ host: { class: 'ai-tools-settings-host' }, template: require('./settings.pug'), styles: [require('./settings.css')] })
@@ -32,6 +34,83 @@ export class CodexSettingsComponent implements OnDestroy {
   get direction (): string { return textDirection() }
   get languageCode (): string { return getLanguage() }
   settingsSection: 'connections' | 'tasks' | 'mcp' | 'general' = 'connections'
+  readonly routingRows = [{ id: 'classifier', label: '难度判定模型' }, ...TASK_COMPLEXITIES.map(id => ({ id, label: COMPLEXITY_LABELS[id] }))] as const
+  routingOpen = false
+  routingDraft = defaultTaskRouting()
+  routingNotice = ''
+  routingError = false
+  routingSaving = false
+
+  routingTarget (id: 'classifier' | TaskComplexity): TaskRouteTarget | undefined {
+    return id === 'classifier' ? this.routingDraft.classifier : this.routingDraft.tiers[id]
+  }
+
+  routingConnections (classifier: boolean): (TaskRouteTarget & { name: string })[] {
+    return [
+      ...(!classifier ? [{ profileId: '', name: this.t('Codex（本机登录）'), model: this.settings.model || '', reasoningEffort: this.settings.reasoningEffort || '' }] : []),
+      { profileId: CLAUDE_CODE_ID, name: this.t('Claude Code（本机登录）'), model: this.settings.claudeModel || 'sonnet', reasoningEffort: this.settings.claudeReasoningEffort || '' },
+      ...this.persistedProfiles.map(profile => ({
+        profileId: profile.id, name: profile.name || this.t('未命名连接'), model: profile.model || '', reasoningEffort: profile.reasoningEffort || '',
+      })),
+    ]
+  }
+
+  selectRoutingConnection (row: 'classifier' | TaskComplexity, id: string | null): void {
+    if (id === null) {
+      if (row !== 'classifier') delete this.routingDraft.tiers[row]
+      return
+    }
+    const connection = this.routingConnections(row === 'classifier').find(item => item.profileId === id)
+    if (!connection) return
+    const target = { profileId: id, model: connection.model, reasoningEffort: connection.reasoningEffort }
+    if (row === 'classifier') this.routingDraft.classifier = target
+    else this.routingDraft.tiers[row] = nativeTaskRoute(id, row) || target
+  }
+
+  routingPresetLabel (profileId: string, row: 'classifier' | TaskComplexity): string {
+    const preset = row === 'classifier' ? undefined : nativeTaskRoute(profileId, row)
+    return preset ? `${preset.model} · ${preset.reasoningEffort || this.t('服务商默认')}` : ''
+  }
+
+  openTaskRouting (): void {
+    this.routingOpen = !this.routingOpen
+  }
+
+  resetTaskRouting (): void {
+    try { this.routingDraft = readTaskRouting(this.settings.taskRouting) }
+    catch { this.routingDraft = defaultTaskRouting() }
+    this.routingNotice = ''
+    this.routingError = false
+  }
+
+  async saveTaskRouting (): Promise<void> {
+    if (this.routingSaving) return
+    this.routingSaving = true
+    this.routingNotice = ''
+    this.routingError = false
+    const previous = this.settings.taskRouting
+    let saved: TaskRoutingPolicy | undefined
+    try {
+      saved = readTaskRouting(this.routingDraft)
+      for (const row of this.routingRows) {
+        const target = row.id === 'classifier' ? saved.classifier : saved.tiers[row.id]
+        if (saved.enabled && target && !this.routingConnections(row.id === 'classifier').some(connection => connection.profileId === target.profileId)) throw new Error(this.t('所选连接已移除或不支持任务难度判定'))
+      }
+      this.settings.taskRouting = saved
+      await this.config.save()
+      this.routingDraft = readTaskRouting(saved)
+      this.routingNotice = '任务分配已保存，下一项新任务生效'
+    } catch (error: any) {
+      if (saved && this.settings.taskRouting === saved) this.settings.taskRouting = previous
+      this.routingError = true
+      this.routingNotice = error.message || '保存配置失败，请检查配置目录'
+    } finally {
+      this.zone.run(() => {
+        this.routingSaving = false
+        if (!this.destroyed) this.changeDetector?.detectChanges()
+      })
+    }
+  }
   selectedProfileId = ''
   readonly piCatalog = piCatalog
   readonly piProtocols = piProtocols
@@ -333,6 +412,7 @@ export class CodexSettingsComponent implements OnDestroy {
     return this.drafts.get(profile.id)
   }
   constructor (public config: ConfigService, private secrets: AgentSecretsService, private zone: NgZone, private changeDetector?: ChangeDetectorRef, private memory?: TaskMemoryService, private schedules?: ScheduledTasksService, private platform?: PlatformService) {
+    this.resetTaskRouting()
     let migrated = false
     for (const profile of this.profiles) if (Number(profile.maxIterations) === 20 && !profile.toolRoundLimitConfigured) {
       profile.maxIterations = 0
@@ -359,6 +439,7 @@ export class CodexSettingsComponent implements OnDestroy {
     this.instructionGeneration++; this.instructionNotice = ''; this.instructionPreview = undefined; this.nativeNotice = ''; this.nativeCommand = ''
     this.memoryOpen = false
     this.schedulesOpen = false
+    this.routingOpen = false
     this.scheduleDeleteId = ''
     this.selectedProfileId = id
     this.draftNotice = ''
@@ -368,6 +449,7 @@ export class CodexSettingsComponent implements OnDestroy {
   }
   async openMemory (): Promise<void> {
     this.settingsSection = 'tasks'
+    this.routingOpen = false
     this.schedulesOpen = false
     this.scheduleDeleteId = ''
     this.memoryOpen = true
@@ -376,6 +458,7 @@ export class CodexSettingsComponent implements OnDestroy {
   }
   async openSchedules (): Promise<void> {
     this.settingsSection = 'tasks'
+    this.routingOpen = false
     this.memoryOpen = false
     this.schedulesOpen = true
     this.scheduleDeleteId = ''

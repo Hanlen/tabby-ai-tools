@@ -89,6 +89,32 @@ test('Codex app-server receives one custom layer and uses persisted snapshots on
   assert.equal(calls.length, count, 'foreign sessions must not reach the app-server')
 })
 
+test('Codex app-server receives a real image input and omits attachment bytes from portable history', async t => {
+  const root = await directory(t), service = new CodexService(), config = settings()
+  service.client.waitUntilReady = async () => {}
+  let imageEnabled = false, turnInput
+  service.client.request = async (method, params) => {
+    if (method === 'model/list') return { data: [{ model: 'fixture', isDefault: true, inputModalities: imageEnabled ? ['text', 'image'] : ['text'] }] }
+    if (method === 'turn/start') { turnInput = params.input; return { turn: { id: 'turn' } } }
+    if (method === 'thread/read') return { thread: { id: 'thread', cwd: root, status: { type: 'idle' }, turns: [
+      { id: 'turn', status: 'completed', items: [{ type: 'userMessage', content: turnInput }] },
+    ] } }
+    if (method === 'thread/goal/get') return { goal: null }
+    throw new Error('Unexpected method ' + method)
+  }
+  const files = [{ kind: 'image', name: 'fixture.png', mime: 'image/png', data: 'iVBORw0KGgo=' },
+    { kind: 'text', name: 'log.txt', text: 'private file contents' }]
+  await assert.rejects(service.startTurn('thread', 'Inspect', root, config, '', files), /不支持图片/)
+  assert.equal(turnInput, undefined)
+  imageEnabled = true
+  assert.equal(await service.startTurn('thread', 'Inspect', root, config, '', files), 'turn')
+  assert.deepEqual(turnInput.find(part => part.type === 'image'), { type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' })
+  assert.match(JSON.stringify(turnInput), /private file contents/)
+  const exported = JSON.stringify(await service.exportContext('thread'))
+  assert.match(exported, /fixture\.png/)
+  assert.doesNotMatch(exported, /private file contents|iVBORw0KGgo=/)
+})
+
 test('instruction UI supports drafts, failure rollback, preview and explicit disable without model calls', async t => {
   const root = await directory(t), config = { store: { codexAgent: { ...settings(), apiProfiles: [] } }, save: async () => {} }
   const component = new CodexSettingsComponent(config, {}, { run: fn => fn() })

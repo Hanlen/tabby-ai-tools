@@ -15,7 +15,7 @@ Module._load = function (request, parent, main) {
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, experimentalDecorators: true },
 }).outputText, filename)
-const { PiBackend, PiAdapter, runPiProcess, inspectPiRuntime } = require('../src/pi-agent.ts')
+const { PiBackend, PiAdapter, runPiProcess, inspectPiRuntime, classifyWithPi } = require('../src/pi-agent.ts')
 const { AgentStore, agentId, profileFingerprint } = require('../src/agent-store.ts')
 const { compactionBoundary, contextHash, projectApiContext } = require('../src/api-context.ts')
 const { ApiAgent } = require('../src/api-agent.ts')
@@ -117,6 +117,50 @@ function reply (res, content, calls, finishReason) {
   res.write('data: ' + JSON.stringify({ id: 'chat-fixture', choices: [{ index: 0, delta: {}, finish_reason: finishReason || (calls ? 'tool_calls' : 'stop') }], usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 } }) + '\n\n')
   res.end('data: [DONE]\n\n')
 }
+
+integration('Pi classification uses a fresh native session, one request and zero tools', { timeout: 15000 }, async t => {
+  const f = await fixture(t, (_req, res) => reply(res, '{"complexity":"simple"}'))
+  const usage = []
+  const result = await classifyWithPi(f.profile, async () => '', 'Classify only', '{"task":"fixture"}', new AbortController().signal, tokens => usage.push(tokens))
+  assert.equal(result, '{"complexity":"simple"}')
+  assert.equal(f.requests.length, 1)
+  assert.deepEqual(f.requests[0].body.tools || [], [])
+  assert.deepEqual(usage, [30])
+  assert.deepEqual(await f.store.list(), [])
+})
+
+integration('Pi sends image bytes through the sidecar and retains one native image across follow-up turns', { timeout: 20000 }, async t => {
+  const f = await fixture(t, (_req, res) => reply(res, 'Observed image'), {
+    keySource: 'direct', model: 'qwen/qwen3.6-27b', piConnection: { version: 1, mode: 'native', providerId: 'groq' },
+  })
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
+  const first = finished(f.agent)
+  await f.agent.startTurn(id, 'What is pictured?', process.cwd(), { ...settings, routedModel: { model: f.profile.model, reasoningEffort: '' } }, '',
+    [{ kind: 'image', name: 'tiny.png', mime: 'image/png', data }, { kind: 'text', name: 'note.txt', text: 'matte background' }])
+  const submitted = await first
+  assert.equal(submitted.status, 'completed', submitted.error?.message)
+  const images = body => body.messages.flatMap(message => Array.isArray(message.content) ? message.content.filter(part => part.type === 'image_url') : [])
+  assert.equal(images(f.requests[0].body)[0].image_url.url, `data:image/png;base64,${data}`)
+  assert.match(JSON.stringify(f.requests[0].body.messages), /matte background/)
+  const next = finished(f.agent)
+  await f.agent.startTurn(id, 'Follow up', process.cwd(), settings)
+  assert.equal((await next).status, 'completed')
+  assert.equal(images(f.requests[1].body).length, 1)
+})
+
+integration('Pi routes a model for one task and restores the configured model on a later fixed turn', { timeout: 15000 }, async t => {
+  const f = await fixture(t, (_req, res) => reply(res, 'Observed fixture state.'))
+  const id = await f.agent.openThread(process.cwd(), settings)
+  for (const [text, routedModel] of [['original input', undefined], ['routed input', { model: 'routed-fixture', reasoningEffort: '' }], ['fixed input', undefined]]) {
+    const done = finished(f.agent)
+    await f.agent.startTurn(id, text, process.cwd(), { ...settings, routedModel })
+    const result = await done
+    assert.equal(result.status, 'completed', JSON.stringify(result))
+  }
+  assert.deepEqual(f.requests.map(request => request.body.model), ['fixture', 'routed-fixture', 'fixture'])
+  assert.ok(JSON.stringify(f.requests[2].body.messages).includes('routed input'))
+})
 
 integration('Pi real HTTP: host tools only, sequential policy, native persistence and restart', { timeout: 30000 }, async t => {
   const f = await fixture(t, (_req, res, data, n) => {

@@ -5,6 +5,7 @@ import { AgentContext, ApiProfile, usesResponsesApi } from './agent-types'
 import { piModel, piProvider, piCatalog } from './pi-config'
 import type { ToolLoopState } from './api-loop-guard'
 import { InstructionsSnapshot, validateInstructionsSnapshot } from './agent-instructions'
+import type { TaskRouteHandoff, TaskRouteRecord } from './task-routing'
 
 export function agentId (): string { return 'api-' + randomBytes(16).toString('hex') }
 export function profileFingerprint (p: ApiProfile): string {
@@ -38,6 +39,7 @@ export interface ApiSession {
   lastInputTokens?: number
   claudeSession?: { id: string; messageCount: number }
   piSession?: { file: string; messageCount: number }
+  piRouted?: boolean
   compactions?: { summary: string; firstKeptIndex: number; sourceHash: string; createdAt: number; tokens: number }[]
   actions?: Record<string, { signature: string; status: 'pending' | 'completed'; result?: { id: string; result: string; error?: boolean } }>
   toolLoopState?: ToolLoopState
@@ -144,6 +146,36 @@ export class AgentStore {
   }
   saveCodexContext (threadId: string, context: AgentContext, goalPending = false): Promise<void> {
     return this.write(this.contextFile(threadId), JSON.stringify({ version: 1, threadId, context, goalPending }))
+  }
+  private taskRouteFile (threadId: string): string {
+    return path.join(this.root, 'task-routes', createHash('sha256').update(threadId).digest('hex') + '.json')
+  }
+  async loadTaskRoute (threadId: string): Promise<TaskRouteRecord | undefined> {
+    const file = this.taskRouteFile(threadId)
+    try {
+      if ((await fs.stat(file)).size > 8192) throw new Error('任务分配记录过大')
+      const data = JSON.parse(await fs.readFile(file, 'utf8'))
+      if (data.version !== 1 || data.threadId !== threadId || !data.classification || !data.target) throw new Error('任务分配记录无效')
+      return data
+    } catch (error: any) { if (error.code === 'ENOENT') return undefined; throw error }
+  }
+  saveTaskRoute (record: TaskRouteRecord): Promise<void> {
+    return this.write(this.taskRouteFile(record.threadId), JSON.stringify({ version: 1, ...record }))
+  }
+  private routeHandoffFile (source: string): string {
+    return path.join(this.root, 'task-route-handoffs', createHash('sha256').update(source).digest('hex') + '.json')
+  }
+  async loadTaskRouteHandoff (source: string): Promise<TaskRouteHandoff | undefined> {
+    const file = this.routeHandoffFile(source)
+    try {
+      if ((await fs.stat(file)).size > 4096) throw new Error('任务分配会话交接记录过大')
+      const data = JSON.parse(await fs.readFile(file, 'utf8'))
+      if (data.version !== 1 || data.source !== source || typeof data.profileId !== 'string' || typeof data.threadId !== 'string' || typeof data.scope !== 'string') throw new Error('任务分配会话交接记录无效')
+      return data
+    } catch (error: any) { if (error.code === 'ENOENT') return undefined; throw error }
+  }
+  saveTaskRouteHandoff (source: string, destination: TaskRouteHandoff): Promise<void> {
+    return this.write(this.routeHandoffFile(source), JSON.stringify({ version: 1, source, ...destination }))
   }
   private contextFile (threadId: string): string {
     return path.join(this.root, 'codex-contexts', createHash('sha256').update(threadId).digest('hex') + '.json')

@@ -15,11 +15,12 @@ Module._load = function (request, parent, main) {
   return originalLoad.call(this, request, parent, main)
 }
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, experimentalDecorators: true } }).outputText, filename)
-const { ClaudeCodeAgent, ClaudeCodeAdapter, claudeCodeProfile } = require('../src/claude-code-agent.ts')
+const { ClaudeCodeAgent, ClaudeCodeAdapter, claudeCodeProfile, classifyWithClaudeCode } = require('../src/claude-code-agent.ts')
 const { privateSpaceConfig, resolveSessionSpace } = require('../src/session-space.ts')
 const { resolveClaudeExecutable, inspectClaudeCode, runClaudeProcess } = require('../src/claude-code-client.ts')
 const { createClaudeMcp } = require('../src/claude-code-mcp.ts')
 const { AgentStore } = require('../src/agent-store.ts')
+const { nativeTaskRoute } = require('../src/task-routing.ts')
 const { AgentBackendFactory } = require('../src/agent-backend.service.ts')
 const { CodexPanelComponent } = require('../src/codex-panel.component.ts')
 const { CodexSettingsComponent } = require('../src/settings.ts')
@@ -121,6 +122,62 @@ const waitFor = async predicate => {
   throw new Error('Timed out waiting for fixture')
 }
 
+test('Claude complexity classifier uses an isolated invocation in the selected login space', async t => {
+  const f = await fixture(t, { classify: true })
+  const space = resolveSessionSpace(f.root, 'claude-code', privateSpaceConfig('claude-code'))
+  const usage = []
+  const answer = await classifyWithClaudeCode(f.profile, f.executable, 'classify only', '{"task":"inspect"}', new AbortController().signal, tokens => usage.push(tokens), space)
+  assert.equal(answer, '{"complexity":"hard"}')
+  assert.deepEqual(usage, [15])
+  const { args, input, configDir } = f.capture()
+  const option = name => args[args.indexOf(name) + 1]
+  assert.equal(input, '{"task":"inspect"}')
+  assert.equal(configDir, space.native)
+  assert.equal(option('--tools'), '')
+  assert.equal(option('--disallowedTools'), '*')
+  assert.deepEqual(JSON.parse(option('--mcp-config')), { mcpServers: {} })
+  assert.equal(option('--max-turns'), '1')
+  assert.ok(args.includes('--safe-mode') && args.includes('--no-session-persistence'))
+  assert.ok(!args.includes('--resume'))
+})
+
+test('Claude complexity classifier checks --effort and rejects missing --system-prompt even with --system-prompt-snapshot', async t => {
+  const missingEffort = await fixture(t, { classify: true, missingFlag: '--effort' })
+  const space = resolveSessionSpace(missingEffort.root, 'claude-code', privateSpaceConfig('claude-code'))
+  await assert.rejects(
+    classifyWithClaudeCode({ ...missingEffort.profile, reasoningEffort: 'high' }, missingEffort.executable, 'classify only', '{"task":"inspect"}', new AbortController().signal, () => {}, space),
+    /缺少 --effort/,
+  )
+  const missingSystemPrompt = await fixture(t, { classify: true, missingFlag: '--system-prompt' })
+  await assert.rejects(
+    classifyWithClaudeCode(missingSystemPrompt.profile, missingSystemPrompt.executable, 'classify only', '{"task":"inspect"}', new AbortController().signal, () => {}, space),
+    /缺少 --system-prompt；/,
+  )
+})
+
+test('Claude native execution applies its routed model and effort per turn with the same session', async t => {
+  const f = await fixture(t)
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  let sessionId
+  for (const tier of ['simple', 'medium', 'hard']) {
+    const routedModel = nativeTaskRoute('claude-code', tier)
+    const completion = done(f.agent)
+    await f.agent.startTurn(id, `Fixture ${tier}`, f.root, { ...f.settings, routedModel })
+    assert.equal((await completion).status, 'completed')
+    const { args } = f.capture()
+    const option = name => args[args.indexOf(name) + 1]
+    assert.equal(option('--model'), routedModel.model)
+    if (tier === 'simple') {
+      assert.ok(!args.includes('--effort'))
+      sessionId = option('--session-id')
+    } else {
+      assert.equal(option('--effort'), 'high')
+      assert.equal(option('--resume'), sessionId)
+    }
+  }
+})
+
 function answerTools (agent, callback) {
   agent.on('event', event => {
     if (event.id !== undefined && event.method === 'item/tool/call') {
@@ -161,6 +218,28 @@ test('native Claude streams through authenticated loopback MCP and records tool 
   assert.ok(capture.system.includes('agent_goal_update'))
   await assert.rejects(fs.promises.stat(capture.args[capture.args.indexOf('--mcp-config') + 1]), { code: 'ENOENT' })
   await assert.rejects(fetch(capture.config.url), /fetch failed/)
+})
+
+test('Claude accepts a hidden prompt-file option and sends selected images only in the submitted native turn', async t => {
+  const f = await fixture(t, { hiddenFlag: '--append-system-prompt-file' })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  const before = done(f.agent)
+  await f.agent.startTurn(id, 'Inspect', f.root, f.settings, '', [
+    { kind: 'image', name: 'sample.png', mime: 'image/png', data: 'iVBORw0KGgo=' },
+    { kind: 'text', name: 'note.txt', text: 'verified text payload' },
+  ])
+  assert.equal((await before).status, 'completed')
+  const first = f.capture()
+  assert.equal(first.args[first.args.indexOf('--input-format') + 1], 'stream-json')
+  const input = JSON.parse(first.input)
+  assert.deepEqual(input.message.content[1].source, { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' })
+  assert.match(input.message.content[0].text, /verified text payload/)
+  const after = done(f.agent)
+  await f.agent.startTurn(id, 'Follow up', f.root, f.settings)
+  assert.equal((await after).status, 'completed')
+  assert.ok(f.capture().args.includes('--resume'))
+  assert.doesNotMatch(f.capture().input, /iVBORw0KGgo=|verified text payload/)
 })
 
 test('Claude native history resumes after restart, sends only new input and migrates portable context', async t => {

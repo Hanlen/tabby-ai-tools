@@ -19,14 +19,17 @@ import { AgentBackendFactory } from './agent-backend.service'
 import { AgentBackend, ApiProfile, SessionRecoveryNotice } from './agent-types'
 import { withModelReasoning } from './model-reasoning'
 import { readThreadHistory } from './agent-history'
-import { TaskWorkflow, workflowInstructions, workflowNeedsSudo } from './task-memory'
+import { TaskWorkflow, redactMemory, workflowInstructions, workflowNeedsSudo } from './task-memory'
 import { runWorkflowTool } from './workflow-session'
 import type { ScheduledTask, ScheduledRun } from './scheduled-tasks'
 import { formatDateTime, getLanguage, textDirection, translate } from './i18n'
 import { AttachmentTransferService } from './attachment-transfer.service'
 import { Attachment } from './attachments'
+import { acceptsModelAttachment, attachmentCaption, modelAttachmentKind, ModelAttachment, visibleUserContent } from './model-attachments'
 import { isNativeAuthenticationError } from './cli-auth'
 import { normalizeExecutable } from './codex-executable'
+import { randomUUID } from 'crypto'
+import { ClassificationDebugEvent, CLASSIFICATION_INSTRUCTIONS, classifyTask, COMPLEXITY_LABELS, nativeTaskRoute, readTaskRouting, resolveCodexRoute, TaskComplexity, TaskRouteHandoff, TaskRouteRecord, TaskRouteTarget } from './task-routing'
 
 const INITIAL_OUTPUT_LIMIT = 6000
 
@@ -40,6 +43,21 @@ interface ThreadStatusSnapshot { threadId: string; model: string | null; reasoni
 interface RateLimitWindowSnapshot { usedPercent: number; windowDurationMins: number | null; resetsAt: number | null }
 interface RateLimitSnapshot { primary: RateLimitWindowSnapshot | null; secondary: RateLimitWindowSnapshot | null }
 interface TurnRetryState { turnId: string; rateLimited: boolean; retryAt: number | null; startedAt: number }
+interface RoutingTask { controller: AbortController; dispatchStarted: boolean; release?: () => Promise<void> }
+interface RoutingDebugAttempt { prompt: string; response: string; status: string; complexity?: TaskComplexity; reason?: string }
+interface RoutingDebug {
+  input: string
+  source: TaskRouteTarget
+  status: string
+  decision?: string
+  classifier?: TaskRouteTarget
+  attempts: RoutingDebugAttempt[]
+  target?: TaskRouteTarget
+  connectionSwitched?: boolean
+  error?: string
+}
+const ROUTING_DEBUG_TEXT_LIMIT = 8192
+declare const TABBY_TASK_ROUTING_DEBUG: boolean
 
 @Component({
   selector: 'codex-agent-panel',
@@ -307,7 +325,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   prompt = ''
   attachmentError = ''
   attachmentBusy = false
+  attachmentSending = false
   attachmentItems: Attachment[] = []
+  readonly selectedAttachmentIds = new Set<string>()
   attachmentPreviews = new Map<string, string>()
   previewAttachment?: Attachment
   @ViewChild('attachmentPreviewDialog') private attachmentPreviewDialog?: ElementRef<HTMLDialogElement>
@@ -315,11 +335,45 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   private attachmentPreviewPending = new Set<string>()
   private attachmentsDestroyed = false
 
+  get selectedModelAttachments (): Attachment[] {
+    return this.attachmentItems.filter(file => this.selectedAttachmentIds.has(file.id))
+  }
+
+  attachmentSupported (file: Attachment): boolean {
+    const kind = modelAttachmentKind(file)
+    const routed = this.goalStatus === 'active' && this.taskRoute?.threadId === this.threadId &&
+      this.taskRoute.target.profileId === this.profileId && this.taskRoute.state !== 'cancelled_before_dispatch'
+      ? this.taskRoute.target.model : ''
+    const model = routed || (this.config?.store?.codexAgent ? this.settings.model : '') || this.codex?.getThreadConfiguration?.(this.threadId)?.model || undefined
+    if (!acceptsModelAttachment(this.codex?.profile, kind, model)) return false
+    if (!this.codex?.profile && kind === 'image') {
+      const info = this.models.find(entry => model ? entry.model === model : entry.isDefault)
+      if (info?.inputModalities && !info.inputModalities.includes('image')) return false
+    }
+    return true
+  }
+
+  selectModelAttachment (id: string, selected: boolean): void {
+    if (this.attachmentBusy || this.attachmentSending || this.routingTask) return
+    if (selected) this.selectedAttachmentIds.add(id)
+    else this.selectedAttachmentIds.delete(id)
+    this.attachmentError = ''
+  }
+
+  onAttachmentFilesSelected (input: HTMLInputElement): void {
+    const files = Array.from(input.files || [])
+    input.value = ''
+    void this.addAttachmentFiles(files)
+  }
+
   private refreshAttachments (): void {
     const owner = this.threadId
     try { this.attachmentItems = this.attachments && owner ? this.attachments.list(owner) : [] }
     catch (error: any) { this.attachmentItems = []; this.attachmentError = error.message }
     const ids = new Set(this.attachmentItems.map(item => item.id))
+    for (const id of [...this.selectedAttachmentIds]) {
+      if (!ids.has(id)) this.selectedAttachmentIds.delete(id)
+    }
     if (this.previewAttachment && !ids.has(this.previewAttachment.id)) this.closeAttachmentPreview()
     for (const [id, url] of this.attachmentPreviews) {
       if (!ids.has(id)) { URL.revokeObjectURL(url); this.attachmentPreviews.delete(id) }
@@ -363,7 +417,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async addAttachmentFiles (files: File[]): Promise<void> {
-    if (!this.attachments || !this.threadId || this.attachmentBusy) return
+    if (!files.length || !this.attachments || !this.threadId || this.attachmentBusy || this.attachmentSending || this.routingTask) return
     const owner = this.threadId
     this.attachmentBusy = true; this.attachmentError = ''
     try {
@@ -380,6 +434,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
           } finally { URL.revokeObjectURL(url) }
         }
         const item = await this.attachments.stage(owner, file.name || 'clipboard.png', file.type, new Uint8Array(await file.arrayBuffer()))
+        if (!this.attachmentsDestroyed && this.threadId === owner && this.attachmentSupported(item)) this.selectedAttachmentIds.add(item.id)
         if (file.type.startsWith('image/') && !this.attachmentsDestroyed && this.threadId === owner) {
           const previous = this.attachmentPreviews.get(item.id)
           if (previous) URL.revokeObjectURL(previous)
@@ -394,8 +449,10 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async removeAttachment (id: string): Promise<void> {
+    if (this.attachmentSending || this.routingTask) return
     try {
       await this.attachments?.remove(this.threadId, id)
+      this.selectedAttachmentIds.delete(id)
       const url = this.attachmentPreviews.get(id); if (url) URL.revokeObjectURL(url)
       this.attachmentPreviews.delete(id); this.refreshAttachments()
     } catch (error: any) { this.attachmentError = error.message }
@@ -459,6 +516,121 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   apiEffortDraft = ''
   private modelListSequence = 0
   sendNotice = ''
+  private routingTask?: RoutingTask
+  private taskRoute?: TaskRouteRecord
+  routingNotice = ''
+  pinNextTask = false
+  routingDebugOpen = false
+  routingDebug?: RoutingDebug
+  readonly routingDebugPanelId = 'task-routing-debug-' + randomUUID()
+  readonly routingDebugInstructions = CLASSIFICATION_INSTRUCTIONS
+  readonly routingComplexityLabels = COMPLEXITY_LABELS
+  @ViewChild('routingDebugToggle') private routingDebugToggle?: ElementRef<HTMLButtonElement>
+  private routingDebugRefresh?: ReturnType<typeof setTimeout>
+
+  toggleRoutingDebug (): void {
+    if (typeof TABBY_TASK_ROUTING_DEBUG === 'undefined' || !TABBY_TASK_ROUTING_DEBUG) return
+    if (this.routingDebugOpen) this.closeRoutingDebug()
+    else this.routingDebugOpen = true
+  }
+
+  closeRoutingDebug (): void {
+    this.routingDebugOpen = false
+    this.clearRoutingDebug()
+    this.routingDebugToggle?.nativeElement.focus()
+  }
+
+  private clearRoutingDebug (): void {
+    if (this.routingDebugRefresh !== undefined) clearTimeout(this.routingDebugRefresh)
+    this.routingDebugRefresh = undefined
+    if (this.routingDebug) {
+      this.routingDebug.input = ''
+      this.routingDebug.attempts = []
+    }
+    this.routingDebug = undefined
+  }
+
+  private beginRoutingDebug (text: string): RoutingDebug | undefined {
+    if (typeof TABBY_TASK_ROUTING_DEBUG === 'undefined' || !TABBY_TASK_ROUTING_DEBUG) return
+    if (!this.routingDebugOpen || this.panelDestroyed) return
+    const debug: RoutingDebug = {
+      input: this.limitRoutingDebugText(text), source: this.routingDebugModel(this.settings),
+      status: '已收到任务输入', attempts: [],
+    }
+    this.clearRoutingDebug()
+    this.routingDebug = debug
+    this.refreshRoutingDebug(debug)
+    return debug
+  }
+
+  private routingDebugModel (settings: AgentSettings): TaskRouteTarget {
+    return { profileId: this.profileId, model: settings.model || '', reasoningEffort: settings.reasoningEffort || '' }
+  }
+
+  routingDebugModelLabel (target: TaskRouteTarget): string {
+    let connection = this.agentLabel
+    if (target.profileId !== this.profileId) {
+      if (!target.profileId) connection = 'Codex'
+      else if (target.profileId === CLAUDE_CODE_ID) connection = this.t('Claude Code（本机登录）')
+      else connection = this.apiProfiles.find(profile => profile.id === target.profileId)?.name || target.profileId
+    }
+    return `${connection} · ${target.model || this.t('服务商默认')} · ${target.reasoningEffort || this.t('服务商默认')}`
+  }
+
+  private updateRoutingDebug (debug: RoutingDebug | undefined, update: Partial<RoutingDebug>): void {
+    if (!debug || debug !== this.routingDebug || this.panelDestroyed) return
+    Object.assign(debug, update)
+    this.refreshRoutingDebug(debug)
+  }
+
+  private showRoutingDebugEvent (debug: RoutingDebug, event: ClassificationDebugEvent): void {
+    if (this.routingDebug !== debug || this.panelDestroyed) return
+    if (event.kind === 'request') {
+      debug.attempts[event.attempt] = { prompt: event.text, response: '', status: '等待判定回复…' }
+    } else {
+      const attempt = debug.attempts[event.attempt]
+      if (!attempt) return
+      switch (event.kind) {
+        case 'delta':
+          if (attempt.response.length > ROUTING_DEBUG_TEXT_LIMIT) return
+          attempt.response = this.limitRoutingDebugText(attempt.response + event.text)
+          break
+        case 'response': attempt.response = this.limitRoutingDebugText(event.text); break
+        case 'classified':
+          attempt.status = '已解析任务等级'
+          attempt.complexity = event.result.complexity
+          attempt.reason = event.result.reason
+          break
+        case 'invalid': attempt.status = '判定回复格式无效'; break
+        case 'superseded': attempt.status = '草稿已变更，此回复未采用'; break
+      }
+    }
+    if (event.kind === 'delta') {
+      this.routingDebugRefresh ??= setTimeout(() => this.refreshRoutingDebug(debug), 40)
+    } else this.refreshRoutingDebug(debug)
+  }
+
+  private limitRoutingDebugText (text: string): string {
+    return text.length > ROUTING_DEBUG_TEXT_LIMIT ? text.slice(0, ROUTING_DEBUG_TEXT_LIMIT) + '…' : text
+  }
+
+  private refreshRoutingDebug (debug: RoutingDebug): void {
+    if (debug !== this.routingDebug || this.panelDestroyed) return
+    if (this.routingDebugRefresh !== undefined) clearTimeout(this.routingDebugRefresh)
+    this.routingDebugRefresh = undefined
+    try { this.changeDetector?.detectChanges() } catch { /* Debug refresh is independent of dispatch. */ }
+  }
+  get autoTaskRouting (): boolean { return this.config.store.codexAgent.taskRouting?.enabled === true }
+  get routingTaskActive (): boolean { return !!this.routingTask }
+  get routeSummary (): string {
+    const route = this.taskRoute
+    if (!route || route.threadId !== this.threadId) return ''
+    const effort = route.requestedEffort && route.requestedEffort !== route.target.reasoningEffort
+      ? `${route.requestedEffort} → ${route.target.reasoningEffort || this.t('服务商默认')}` : route.target.reasoningEffort
+    const target = (route.target.model || this.t('服务商默认')) + (effort ? ' · ' + effort : '')
+    return this.t('{0} → {1} · 判定 {2} ms · {3} tokens', [this.t(COMPLEXITY_LABELS[route.classification.complexity]), target, route.classifierMs, route.classifierTokens ?? '—'])
+  }
+  get routeReason (): string { return this.taskRoute?.threadId === this.threadId ? this.taskRoute?.classification.reason || '' : '' }
   private sendAttempt = 0
   models: CodexModel[] = []
   pendingModel?: CodexModel
@@ -939,6 +1111,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async runSlashCommand (command: string): Promise<void> {
+    if (this.routingTask) return
     if (command === '/new' && this.busy && !this.turnId) {
       this.status = '正在启动回合，请稍后创建新会话'
       return
@@ -1055,11 +1228,11 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.codex = agents ? agents.create(this.profileId) : codex
   }
 
-  async selectConnection (id: string, reload = false): Promise<void> {
-    if (!this.agents || this.loading || this.busy || this.request) return
+  async selectConnection (id: string, reload = false, routeCheck?: () => void, handoff?: TaskRouteHandoff): Promise<void> {
+    if (!this.agents || this.loading || this.busy || this.request || this.attachmentSending || (this.routingTask && !routeCheck)) return
     // A failed switch rolls back to the previous backend. Selecting that backend
     // again must dismiss the failed target's diagnostics without reconnecting it.
-    if (!reload && id === this.profileId) {
+    if (!reload && !handoff && id === this.profileId) {
       if (this.connectionSwitchError && this.connectionSwitchError.profileId !== id) {
         if (this.connectionError === this.connectionSwitchError.message) this.connectionError = ''
         this.connectionSwitchError = undefined
@@ -1074,7 +1247,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       historyOpen: this.historyOpen, modelPickerOpen: this.modelPickerOpen, connected: this.connected, busy: this.busy, status: this.status,
       sessionRecoveryNotice: this.sessionRecoveryNotice,
       threadStatus: this.threadStatus, statusRateLimits: this.statusRateLimits, ordinaryUsageAllowed: this.ordinaryUsageAllowed,
-      contextUsedTokens: this.contextUsedTokens, contextWindowTokens: this.contextWindowTokens, sessionTotalTokens: this.sessionTotalTokens }
+      contextUsedTokens: this.contextUsedTokens, contextWindowTokens: this.contextWindowTokens, sessionTotalTokens: this.sessionTotalTokens, taskRoute: this.taskRoute, routingNotice: this.routingNotice }
     this.loading = true
     let backend: AgentBackend | undefined
     let targetThreads: Record<string, string> | undefined
@@ -1083,7 +1256,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     let previousToolId: string | undefined
     let targetCwd = this.cwd
     try {
-      backend = this.agents.create(id)
+      backend = handoff && id === this.profileId ? this.codex : this.agents.create(id)
       targetSettings = this.connectionSettings(id, backend)
       targetCwd = this.cwd || targetSettings.cwd || os.homedir()
       targetThreads = targetSettings.threads
@@ -1097,12 +1270,19 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         await this.reconnect()
         return
       }
-      if (this.threadId && this.codex.exportContext && backend.importContext) {
+      if (handoff) {
+        if (this.agents.routeScope(id) !== handoff.scope) throw new Error('任务分配会话的连接配置或登录空间已变化')
+        await backend.connect(targetSettings)
+        transferredId = await backend.resumeThread(handoff.threadId, targetCwd, targetSettings)
+      } else if (this.threadId && this.codex.exportContext && backend.importContext) {
         const context = await this.codex.exportContext(this.threadId)
+        routeCheck?.()
         // Prepare the new connection before releasing the current conversation.
         await backend.connect(targetSettings)
+        routeCheck?.()
         transferredId = await backend.importContext(context, targetCwd, targetSettings)
-      }
+      } else if (routeCheck && this.threadId) throw new Error('无法将当前会话交接到所选连接')
+      routeCheck?.()
       this.codex.client.off('event', this.onEvent)
       this.codex.client.off('connected', this.onConnected)
       this.codex.client.off('recovered', this.onRecovered)
@@ -1133,6 +1313,11 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.codex.client.on('recoveryFailed', this.onRecoveryFailed)
       this.codex.client.on('disconnected', this.onDisconnect)
       if (await this.reconnect(transferredId || undefined) === false) throw new Error(this.status)
+      routeCheck?.()
+      if (!routeCheck) {
+        this.clearRoutingDebug()
+        if (!handoff) this.routingNotice = ''
+      }
       this.cancelWorkflowOperations()
       this.tabTools.releaseOwner(previous.threadId)
       this.agents?.memory?.activeLibrary?.forgetRun(previous.threadId)
@@ -1169,6 +1354,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       if (backend !== previous.codex && (backend?.profile || backend?.sessionSpace?.native)) backend.client.close()
       this.zone.run(() => { this.connectionError = error.message; this.connectionSwitchError = { profileId: id, message: error.message } })
       this.warnAuthentication(error, backend || this.codex, id)
+      if (routeCheck || handoff) throw error
     } finally { this.zone.run(() => { this.loading = false; this.changeDetector?.detectChanges() }) }
   }
 
@@ -1212,7 +1398,27 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.codex.client.on('recovered', this.onRecovered)
     this.codex.client.on('recoveryFailed', this.onRecoveryFailed)
     this.codex.client.on('disconnected', this.onDisconnect)
-    await this.reconnect()
+    if (await this.reconnect()) await this.restoreTaskRouteHandoff()
+  }
+
+  private async restoreTaskRouteHandoff (): Promise<void> {
+    if (!this.agents?.loadTaskRouteHandoff || this.busy || !this.threadId) return
+    try {
+      const source = this.threadId
+      const backend = this.codex
+      const seen = new Set([source])
+      let destination = await this.agents.loadTaskRouteHandoff(source)
+      let latest: TaskRouteHandoff | undefined
+      while (destination) {
+        if (seen.has(destination.threadId) || seen.size >= 64) throw new Error('任务分配会话交接记录无效')
+        seen.add(destination.threadId)
+        latest = destination
+        destination = await this.agents.loadTaskRouteHandoff(destination.threadId)
+      }
+      if (latest && !this.panelDestroyed && backend === this.codex && source === this.threadId && !this.routingTask && !this.busy) {
+        await this.selectConnection(latest.profileId, false, undefined, latest)
+      }
+    } catch { this.routingNotice = '无法恢复最近的任务分配会话，已保留当前会话' }
   }
 
   private cliConfigurationSubscription?: Subscription
@@ -1226,7 +1432,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private refreshCliConfiguration (): void {
-    if (this.panelDestroyed || this.loading || this.busy || this.request) return
+    if (this.panelDestroyed || this.loading || this.busy || this.request || this.routingTask) return
     const configured = this.currentCliConfiguration
     // Each private panel owns its client; the shared runtime cannot refresh it.
     // Only reconnect at an idle boundary. Never submit a turn to test readiness.
@@ -1272,7 +1478,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  async reconnect (preparedThreadId?: string): Promise<boolean> {
+  async reconnect (preparedThreadId?: string, pendingDebug?: RoutingDebug): Promise<boolean> {
     this.cliConfiguration = this.currentCliConfiguration
     this.statusRequest++
     this.statusLoading = false
@@ -1318,6 +1524,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         throw error
       }
       this.refreshAttachments()
+      if (this.threadId !== previousThreadId) {
+        if (!this.routingTask && (!pendingDebug || pendingDebug !== this.routingDebug)) this.clearRoutingDebug()
+      }
       const upgraded = !!savedId && savedId !== this.threadId
       if (recovery === 'new-session') this.sessionRecoveryNotice = '上一会话的任务阻塞了恢复，已打开新会话。可在历史中查看原会话。'
       else if (recovery === 'interrupted') this.sessionRecoveryNotice = '上次任务已中断，聊天历史已恢复。'
@@ -1355,7 +1564,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       const outcome = restoredOutcome(turn.status, saved[turn.id], turn)
       for (const item of turn.items || []) {
         if (item.type === 'userMessage') {
-          entries.push({ id: item.id, kind: 'user', turnId: turn.id, outcome, text: (item.content || []).filter((x: any) => x.type === 'text').map((x: any) => x.text).join('\n') })
+          entries.push({ id: item.id, kind: 'user', turnId: turn.id, outcome, text: visibleUserContent(item.content || []).map(part => part.text).join('\n') })
         } else if (item.type === 'agentMessage' && item.text) {
           entries.push({ id: item.id, kind: 'agent', text: item.text })
         } else {
@@ -1385,8 +1594,15 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private async loadHistory (resetScroll = false): Promise<void> {
-    const history = await this.readHistory(this.threadId)
+    const id = this.threadId
+    const history = await this.readHistory(id)
+    const route = await this.agents?.loadTaskRoute?.(id).catch(() => undefined)
+    if (id !== this.threadId) return
     this.zone.run(() => this.applyHistory(history, resetScroll))
+    this.taskRoute = route
+    if (!this.routingTask) {
+      this.routingNotice = route && ['dispatch_pending', 'execution_unknown'].includes(route.state) ? '上次提交结果未知，请先核对会话与终端状态' : ''
+    }
   }
 
   async toggleHistory (): Promise<void> {
@@ -1416,7 +1632,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async selectSession (session: SavedSession): Promise<void> {
-    if (this.loading || this.historyLoading) return
+    if (this.loading || this.historyLoading || this.routingTask || this.attachmentSending) return
     if (this.busy || this.request) {
       this.historyError = this.request ? '请先处理当前提问或审批，再恢复会话' : '请先停止当前任务，再恢复会话'
       return
@@ -1452,12 +1668,15 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       }
       this.threadId = restoredId
       this.sessionRecoveryNotice = ''
+      this.clearRoutingDebug()
       this.refreshAttachments()
       this.cancelWorkflowOperations()
       this.tabTools.releaseOwner(oldId)
       this.controlledTabs = this.tabTools.controls$.value.filter(control => control.owner === restoredId)
       this.clearTokenUsage()
       this.applyHistory(history, true)
+      this.taskRoute = await this.agents?.loadTaskRoute?.(restoredId).catch(() => undefined)
+      this.routingNotice = this.taskRoute && ['dispatch_pending', 'execution_unknown'].includes(this.taskRoute.state) ? '上次提交结果未知，请先核对会话与终端状态' : ''
       this.goalStatus = goal?.status || ''
       this.restoreNavigationGoal()
       this.request = undefined
@@ -1485,13 +1704,104 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
   }
 
+  private async prepareTaskRoute (job: RoutingTask, debug?: RoutingDebug): Promise<{ text: string; originalThread: string; record: TaskRouteRecord; check: () => void; admit: () => void }> {
+    const agents = this.agents
+    const policy = readTaskRouting(this.config.store.codexAgent.taskRouting)
+    const pinned = this.pinNextTask
+    const originalProfile = this.profileId
+    const pinnedTarget = { profileId: originalProfile, model: this.settings.model || '', reasoningEffort: this.settings.reasoningEffort || '' }
+    const ids = [originalProfile, policy.classifier.profileId, ...Object.values(policy.tiers).map(target => target.profileId)]
+    const revision = agents.routingRevision(ids)
+    const originalCwd = this.cwd
+    const originalThread = this.threadId
+    let expectedThread = originalThread
+    let expectedBackend = this.codex
+    const input = () => ({ task: this.prompt.trim(), attachments: this.selectedModelAttachments.length,
+      recent: this.entries.filter(entry => entry.kind === 'agent' || entry.kind === 'user').slice(-6).map(entry => ({
+        role: entry.kind === 'user' ? 'user' as const : 'assistant' as const, text: entry.text.slice(-1200),
+      })),
+    })
+    const checkPolicy = () => {
+      if (job.controller.signal.aborted || this.panelDestroyed) throw new Error('任务已停止')
+      if (this.cwd !== originalCwd || agents.routingRevision(ids) !== revision) throw new Error('任务分配设置或会话已变化，请确认草稿后重新发送')
+    }
+    this.routingNotice = '正在判定任务难度…'
+    this.updateRoutingDebug(debug, { status: this.routingNotice, classifier: policy.classifier })
+    this.changeDetector?.detectChanges()
+    const result = await classifyTask(input, (prompt, signal, report, onText) => agents.classifyTaskInput(policy.classifier, prompt, signal, report, onText),
+      job.controller.signal, policy.classifier.profileId === CLAUDE_CODE_ID ? 60000 : 30000, this.settings.goalTokenBudget,
+      debug ? event => this.showRoutingDebugEvent(debug, event) : undefined)
+    const checkInput = () => {
+      checkPolicy()
+      if (this.prompt.trim() !== result.input.task || this.selectedModelAttachments.length !== result.input.attachments || this.pinNextTask !== pinned) throw new Error('判定后任务内容已变化，请确认草稿后重新发送')
+    }
+    checkInput()
+    if (!result.input.task || result.input.task.startsWith('/') || result.input.task === 'new' || originalThread !== this.threadId || this.busy || this.goalStatus === 'active') throw new Error('任务或会话已变化，请确认草稿后重新发送')
+    const tier = result.classification.complexity
+    const explicitTarget = pinned ? pinnedTarget : policy.tiers[tier]
+    const requested = explicitTarget || nativeTaskRoute(originalProfile, tier) || pinnedTarget
+    let target = agents.resolveRoutingTarget(requested)
+    this.routingNotice = '正在准备选定模型…'
+    this.updateRoutingDebug(debug, { status: this.routingNotice, input: this.limitRoutingDebugText(result.input.task),
+      decision: pinned ? '本次固定模型' : undefined })
+    this.changeDetector?.detectChanges()
+    if (target.profileId !== originalProfile) {
+      if (result.input.attachments > 0) throw new Error('带附件的任务暂不能自动切换连接，请固定当前模型')
+      this.updateRoutingDebug(debug, { status: '正在切换执行连接…', target })
+      await this.selectConnection(target.profileId, false, checkInput)
+      if (this.profileId !== target.profileId || !this.connected || this.busy || this.goalStatus === 'active') throw new Error('选定连接或会话当前不可用')
+      this.updateRoutingDebug(debug, { connectionSwitched: true })
+      expectedThread = this.threadId
+      expectedBackend = this.codex
+    }
+    if (!target.profileId) target = resolveCodexRoute(target, await this.codex.listModels(), !explicitTarget)
+    const check = () => {
+      checkPolicy()
+      if (expectedThread !== this.threadId || expectedBackend !== this.codex || !this.connected) throw new Error('任务会话已变化，请确认草稿后重新发送')
+      agents.checkRouteConnection(target.profileId, this.codex)
+    }
+    checkInput()
+    check()
+    this.updateRoutingDebug(debug, { status: '正在准备选定模型…', target })
+    if (result.classification.reason) result.classification.reason = redactMemory(result.classification.reason, 160)
+    const admit = () => {
+      try { check() } catch (error) { throw Object.assign(error as Error, { beforeDispatch: true }) }
+    }
+    return { text: result.input.task, originalThread, check: () => { checkInput(); check() }, admit, record: { taskId: randomUUID(), threadId: this.threadId, state: 'dispatch_pending',
+      classification: result.classification, classifierTokens: result.tokens, classifierMs: result.ms, target, requestedEffort: requested.reasoningEffort, pinned } }
+  }
+
+  private async fixedExecutionSettings (): Promise<AgentSettings> {
+    const saved = this.settings
+    if (this.profileId || this.taskRoute?.threadId !== this.threadId || this.taskRoute.state === 'cancelled_before_dispatch' || saved.model && saved.reasoningEffort) return saved
+    // Codex turn overrides can remain sticky. Reapply its advertised default
+    // when a routed goal ended and the user's manual configuration is blank.
+    try {
+      const target = resolveCodexRoute({ profileId: '', model: saved.model || '', reasoningEffort: saved.reasoningEffort || '' }, await this.codex.listModels(), !saved.model)
+      return { ...saved, threads: saved.threads, tabToolThreads: saved.tabToolThreads, model: target.model, reasoningEffort: target.reasoningEffort }
+    } catch {
+      return saved
+    }
+  }
+
+  private executionSettings (route?: TaskRouteRecord, job?: RoutingTask, admit?: () => void): AgentSettings {
+    if (!route || route.threadId !== this.threadId || route.target.profileId !== this.profileId) return this.settings
+    const base = this.settings
+    return { ...base, threads: base.threads, tabToolThreads: base.tabToolThreads, model: route.target.model,
+      reasoningEffort: route.target.reasoningEffort, routedModel: route.target, routedSignal: job?.controller.signal, checkRoutedDispatch: admit }
+  }
+
   async send (): Promise<void> {
     let text = this.prompt.trim()
     let remember = false
     let selectedWorkflow: TaskWorkflow | undefined
-    if (!text || this.loading || this.request) return
+    const selected = this.selectedModelAttachments
+    if ((!text && !selected.length) || this.loading || this.request || this.routingTask || this.attachmentBusy || this.attachmentSending) return
+    const emptyPrompt = !text
+    if (!text) text = this.t('请分析所附文件。')
     if (this.apiMode && !this.claudeCodeMode && !this.apiProfiles.some(profile => profile.id === this.profileId)) {
       this.status = '此 API 连接已移除，请选择其他连接'
+      this.updateRoutingDebug(this.beginRoutingDebug(text), { error: this.t(this.status) })
       return
     }
     if (text.startsWith('/')) {
@@ -1529,17 +1839,101 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       await this.runSlashCommand('/new')
       return
     }
+    const debug = this.beginRoutingDebug(text)
     if (this.privateCodexLogin && !this.codexSignedIn && !this.busy) {
       this.warnAuthentication(new Error('Codex is not logged in to ChatGPT.'))
+      this.updateRoutingDebug(debug, { error: this.t('请先登录 ChatGPT') })
       return
     }
-    if (this.retryState) return
+    if (this.retryState) {
+      this.updateRoutingDebug(debug, { status: '正在等待模型重试…' })
+      return
+    }
     this.sendNotice = ''
     this.sendAttempt++
-    if (this.busy && !this.turnId) { this.status = '正在启动回合，请稍后追加指令'; return }
-    if (!this.threadId && (!await this.reconnect() || !this.threadId)) return
+    if (this.busy && !this.turnId) {
+      this.status = '正在启动回合，请稍后追加指令'
+      this.updateRoutingDebug(debug, { status: this.status })
+      return
+    }
+    const routing: RoutingTask | undefined = this.autoTaskRouting && !selected.length && !this.busy && this.goalStatus !== 'active' && !remember && !selectedWorkflow
+      ? { controller: new AbortController(), dispatchStarted: false } : undefined
+    if (routing) this.routingTask = routing
+    try {
+      if (selected.length) {
+        await this.sendWithAttachments(text, remember, selectedWorkflow, selected, debug, emptyPrompt)
+      } else await this.submitTask(text, remember, selectedWorkflow, routing, debug)
+    } finally {
+      if (routing && this.routingTask === routing) {
+        await routing.release?.().catch(() => undefined)
+        this.zone.run(() => {
+          this.routingTask = undefined
+          if (!this.panelDestroyed) this.changeDetector?.detectChanges()
+        })
+      }
+    }
+  }
+
+  private async sendWithAttachments (text: string, remember: boolean, workflow: TaskWorkflow | undefined, files: Attachment[], debug?: RoutingDebug, emptyPrompt = false): Promise<void> {
+    const owner = this.threadId, backend = this.codex, cwd = this.cwd
+    if (this.busy) { this.attachmentError = this.t('请等当前回合结束后发送附件'); return }
+    if (!owner || !this.attachments) return
+    const unsupported = files.find(file => !this.attachmentSupported(file))
+    if (unsupported) { this.attachmentError = this.t('当前连接无法发送附件：{0}', [unsupported.name]); return }
+    this.attachmentSending = true
+    this.attachmentError = ''
+    const model = this.settings.model
+    const check = () => {
+      if (this.panelDestroyed || this.threadId !== owner || this.codex !== backend || this.cwd !== cwd ||
+        this.settings.model !== model || files.some(file => !this.selectedAttachmentIds.has(file.id))) {
+        throw Object.assign(new Error(this.t('会话、模型或附件已变化，请重新发送')), { beforeDispatch: true })
+      }
+    }
+    try {
+      const payload = await this.attachments.modelAttachments(owner, files.map(file => file.id))
+      check()
+      await this.submitTask(text, remember, workflow, undefined, debug, {
+        payload, check, emptyPrompt, accepted: () => { for (const file of files) this.selectedAttachmentIds.delete(file.id) },
+      })
+    } catch (error: any) {
+      this.attachmentError = error.message
+    } finally {
+      this.attachmentSending = false
+      if (!this.panelDestroyed) this.changeDetector?.detectChanges()
+    }
+  }
+
+  private async submitTask (text: string, remember: boolean, selectedWorkflow: TaskWorkflow | undefined, routing?: RoutingTask, debug?: RoutingDebug,
+    attached?: { payload: ModelAttachment[]; check: () => void; accepted: () => void; emptyPrompt?: boolean }): Promise<void> {
+    if (!this.threadId) {
+      this.updateRoutingDebug(debug, { status: '正在恢复会话…' })
+      if (!await this.reconnect(undefined, debug) || !this.threadId) {
+        this.updateRoutingDebug(debug, { error: redactMemory(this.status, 500) })
+        return
+      }
+    }
     // Finish a completed recording before a follow-up goal can discard its run.
     if (!this.busy && this.goalStatus !== 'active' && this.latestTurnStatus === 'completed' && this.agents?.memory?.activeLibrary?.token(this.threadId)) await this.refreshGoal()
+    let prepared: Awaited<ReturnType<CodexPanelComponent['prepareTaskRoute']>> | undefined
+    if (routing && !this.busy && this.goalStatus !== 'active') {
+      try {
+        prepared = await this.prepareTaskRoute(routing, debug)
+        text = prepared.text
+      } catch (error: any) {
+        this.routingNotice = routing.controller.signal.aborted ? '已停止任务分配，草稿已保留' : this.t('任务分配失败：{0}', [redactMemory(String(error.message || error), 500)])
+        this.updateRoutingDebug(debug, routing.controller.signal.aborted ? { status: this.routingNotice }
+          : { status: '发送失败', error: this.routingNotice })
+        return
+      }
+    } else if (debug) {
+      const decision = this.busy ? '追加指令，沿用当前回合的模型'
+        : attached ? '附件发送到当前连接'
+          : this.goalStatus === 'active' ? '继续当前目标，跳过难度判定'
+          : remember || selectedWorkflow ? '流程任务沿用当前连接，跳过难度判定'
+            : '自动选模已关闭，跳过难度判定'
+      this.updateRoutingDebug(debug, { decision })
+    }
+    const record = prepared?.record
     if (this.goalStatus !== 'active') {
       this.sudoWorkflow = !!selectedWorkflow && workflowNeedsSudo(selectedWorkflow)
       if (remember || selectedWorkflow) this.pendingWorkflow = undefined
@@ -1549,15 +1943,19 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       }
     }
     this.resetPromptHistory()
-    this.prompt = ''
-    const navigationEntry: ChatEntry = { id: `user-${Date.now()}-${this.sendAttempt}`, kind: 'user', text, turnId: this.busy ? this.turnId : undefined, outcome: 'running' }
+    if (!record) this.prompt = ''
+    const displayText = attached ? [text, attachmentCaption(attached.payload)].join('\n') : text
+    const navigationEntry: ChatEntry = { id: `user-${Date.now()}-${this.sendAttempt}`, kind: 'user', text: displayText, turnId: this.busy ? this.turnId : undefined, outcome: 'running' }
     this.entries.push(navigationEntry)
     const steering = this.busy && !!this.turnId
     try {
       await this.ensureSource()
+      attached?.check()
       if (this.busy && this.turnId) {
+        if (attached) throw new Error(this.t('请等当前回合结束后发送附件'))
         await this.codex.steer(this.threadId, this.turnId, text)
         this.status = this.claudeCodeMode ? '已排队，将在当前 Claude Code 执行结束后处理' : this.codex.profile?.runtime === 'pi' ? '已排队，将在当前 Pi 执行结束后处理' : this.apiMode ? '已排队，将在下一次模型请求时处理' : '已追加到当前任务'
+        this.updateRoutingDebug(debug, { status: this.status })
         return
       }
       this.busy = true
@@ -1567,6 +1965,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       const output = this.readOutput(INITIAL_OUTPUT_LIMIT)
       const previousCursor = this.outputCursor
       this.outputCursor = output.cursor
+      const priorGoalActive = this.goalStatus === 'active'
       try {
         let memoryContext = ''
         let matchedWorkflow: TaskWorkflow | undefined
@@ -1593,22 +1992,71 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         } else {
           memory?.activeLibrary?.forgetRun(this.threadId)
         }
-        if (this.goalStatus !== 'active') await this.codex.setGoal(this.threadId, text, this.settings.goalTokenBudget)
+        const budget = this.settings.goalTokenBudget
+        if (record && routing) {
+          prepared!.check()
+          routing.release = await this.agents.lockTaskRoute(record.threadId)
+          prepared!.check()
+          await this.agents.saveTaskRoute(record)
+          this.taskRoute = record
+          prepared!.check()
+        }
+        attached?.check()
+        const activeRoute = record || (priorGoalActive && this.taskRoute?.state !== 'cancelled_before_dispatch' ? this.taskRoute : undefined)
+        let execution = activeRoute ? this.executionSettings(activeRoute, routing, prepared?.admit) : await this.fixedExecutionSettings()
+        if (attached) execution = { ...execution, checkRoutedDispatch: attached.check }
+        attached?.check()
+        if (!priorGoalActive) await this.codex.setGoal(this.threadId, text, budget > 0 && record ? budget - (record.classifierTokens ?? 0) : budget)
+        prepared?.check()
+        if (record && routing && prepared!.originalThread !== record.threadId) {
+          await this.agents.saveTaskRouteHandoff(prepared!.originalThread, record.threadId, record.target.profileId)
+          prepared!.check()
+        }
         this.goalStatus = 'active'
-        const startedTurnId = await this.codex.startTurn(this.threadId, text, this.cwd, this.settings, [output.message, memoryContext].filter(Boolean).join('\n\n'))
+        if (record && routing) {
+          this.prompt = ''
+          this.pinNextTask = false
+          routing.dispatchStarted = true
+          this.routingNotice = ''
+        }
+        if (debug) this.updateRoutingDebug(debug, { status: '正在提交回合…', target: this.routingDebugModel(execution) })
+        const context = [output.message, memoryContext].filter(Boolean).join('\n\n')
+        const startedTurnId = attached
+          ? await this.codex.startTurn(this.threadId, text, this.cwd, execution, context, attached.payload)
+          : await this.codex.startTurn(this.threadId, text, this.cwd, execution, context)
+        attached?.accepted()
+        this.updateRoutingDebug(debug, { status: '回合已提交' })
+        if (record) {
+          record.turnId = startedTurnId
+          record.state = 'submitted'
+          await this.agents.saveTaskRoute(record).catch(() => { this.routingNotice = '无法更新任务分配回执，请在继续前核对当前回合' })
+        }
         if (matchedWorkflow) void memory?.library.used(matchedWorkflow.id).catch(() => undefined)
         if (this.busy) this.turnId = startedTurnId
         navigationEntry.turnId = startedTurnId
-      } catch (error) { this.outputCursor = previousCursor; throw error }
+        if (routing?.controller.signal.aborted && this.busy && this.turnId === startedTurnId) await this.stopRunningTurn()
+      } catch (error: any) {
+        if (error?.beforeDispatch && !record && !priorGoalActive && this.goalStatus === 'active') this.goalStatus = ''
+        this.outputCursor = previousCursor; throw error
+      }
     } catch (error: any) {
       navigationEntry.outcome = 'unknown'
+      if (record && this.taskRoute === record) {
+        record.state = routing?.dispatchStarted && !error.beforeDispatch ? 'execution_unknown' : 'cancelled_before_dispatch'
+        if (record.state === 'cancelled_before_dispatch') this.goalStatus = ''
+        await this.agents.saveTaskRoute(record).catch(() => undefined)
+      }
+      if (record?.state === 'execution_unknown') this.routingNotice = '上次提交结果未知，请先核对会话与终端状态'
+      else if (routing?.controller.signal.aborted) this.routingNotice = '已停止任务分配，草稿已保留'
+      this.updateRoutingDebug(debug, { error: redactMemory(String(error.message || error), 500),
+        status: record?.state === 'execution_unknown' ? this.routingNotice : '发送失败' })
       this.showSendError(error, '发送失败', this.turnId, false, !steering)
-      if (!this.prompt) this.prompt = text
+      if (!this.prompt && record?.state !== 'execution_unknown' && !attached?.emptyPrompt) this.prompt = text
     }
   }
 
   async continueTask (): Promise<void> {
-    if (!this.threadId || this.busy) return
+    if (!this.threadId || this.busy || this.routingTask || this.attachmentSending) return
     if (this.privateCodexLogin && !this.codexSignedIn) {
       this.warnAuthentication(new Error('Codex is not logged in to ChatGPT.'))
       return
@@ -1620,6 +2068,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     if (this.retryState) return
     this.sendNotice = ''
     this.sendAttempt++
+    const text = '继续当前目标。先检查实际结果与原始要求；未完成就继续工作并验证。仅在有证据时将目标标记为完成。'
+    const debug = this.beginRoutingDebug(text)
+    this.updateRoutingDebug(debug, { decision: '继续当前目标，跳过难度判定' })
     try {
       await this.ensureSource()
       this.busy = true
@@ -1630,16 +2081,21 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       const previousCursor = this.outputCursor
       this.outputCursor = output.cursor
       try {
-        const startedTurnId = await this.codex.startTurn(this.threadId, '继续当前目标。先检查实际结果与原始要求；未完成就继续工作并验证。仅在有证据时将目标标记为完成。', this.cwd, this.settings, [output.message, this.agents?.memory?.enabled ? this.agents.memory.activeLibrary?.executionContext(this.threadId) : ''].filter(Boolean).join('\n\n'))
+        const route = this.taskRoute && ['submitted', 'execution_unknown', 'dispatch_pending'].includes(this.taskRoute.state) ? this.taskRoute : undefined
+        const execution = this.executionSettings(route)
+        if (debug) this.updateRoutingDebug(debug, { status: '正在提交回合…', target: this.routingDebugModel(execution) })
+        const startedTurnId = await this.codex.startTurn(this.threadId, text, this.cwd, execution, [output.message, this.agents?.memory?.enabled ? this.agents.memory.activeLibrary?.executionContext(this.threadId) : ''].filter(Boolean).join('\n\n'))
+        this.updateRoutingDebug(debug, { status: '回合已提交' })
         if (this.busy) this.turnId = startedTurnId
       } catch (error) { this.outputCursor = previousCursor; throw error }
     } catch (error: any) {
+      this.updateRoutingDebug(debug, { status: '继续失败', error: redactMemory(String(error.message || error), 500) })
       this.showSendError(error, '继续失败')
     }
   }
 
   async newConversation (): Promise<void> {
-    if (this.request || (this.busy && !this.turnId)) return
+    if (this.request || this.routingTask || this.attachmentSending || (this.busy && !this.turnId)) return
     const oldId = this.threadId
     const oldConnected = this.connected
     try {
@@ -1681,6 +2137,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.sessionRecoveryNotice = ''
       this.latestTurnStatus = ''
       this.threadId = newId
+      this.taskRoute = undefined
+      this.routingNotice = ''
+      this.clearRoutingDebug()
       this.refreshAttachments()
       this.cancelWorkflowOperations()
       this.tabTools.releaseOwner(oldId)
@@ -1706,6 +2165,15 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async stop (): Promise<void> {
+    if (this.routingTask) {
+      this.routingTask.controller.abort()
+      this.routingNotice = this.routingTask.dispatchStarted ? '正在停止；请核对任务是否已提交' : '正在停止任务分配…'
+      if (!this.turnId) return
+    }
+    await this.stopRunningTurn()
+  }
+
+  private async stopRunningTurn (): Promise<void> {
     if (!this.turnId || !this.busy) return
     this.cancelWorkflowOperations()
     const backend = this.codex
@@ -2301,6 +2769,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
 
   ngOnDestroy (): void {
     this.panelDestroyed = true
+    this.clearRoutingDebug()
+    this.routingTask?.controller.abort()
     this.removeAuthMenuListeners?.()
     this.cancelCodexLogin()
     this.cliConfigurationSubscription?.unsubscribe()

@@ -108,6 +108,21 @@
 .codex-session-meta{font-size:.8em;opacity:.65}
 .codex-output-note{font-size:.85em;opacity:.7;overflow-wrap:anywhere;flex:none;min-width:0}
 .codex-feed-container{position:relative;flex:1;min-height:0;min-width:0}
+.codex-header-action.codex-debug-toggle{width:auto;min-width:44px;padding-inline:5px;font-size:11px}
+.codex-workspace{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:1;min-height:0;min-width:0}
+.codex-debug-layout{grid-template-columns:minmax(0,1fr) minmax(190px,44%);gap:6px}
+.codex-routing-debug{display:flex;flex-direction:column;min-width:0;min-height:0;border:1px solid var(--theme-fg-more,#777);border-radius:6px;background:var(--theme-bg-more,transparent);color:var(--theme-fg,currentColor);font-size:12px;user-select:text;-webkit-app-region:no-drag}
+.codex-debug-heading{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:4px 6px;border-bottom:1px solid rgba(127,127,127,.3)}
+.codex-debug-heading h2{margin:0;font-size:12px;font-weight:600;overflow-wrap:anywhere}
+.codex-debug-heading button{flex:none;width:32px;height:28px;font-size:16px}
+.codex-debug-scroll{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:6px;overflow-wrap:anywhere}
+.codex-debug-scroll p{margin:0 0 6px}
+.codex-debug-attempt{padding-block:6px;border-block-start:1px solid rgba(127,127,127,.3)}
+.codex-debug-attempt small{display:block;margin-block-start:2px}
+.codex-debug-scroll details{margin-block:4px}
+.codex-debug-scroll summary{padding-block:4px;cursor:pointer}
+.codex-debug-scroll pre{margin:0;max-height:11em;overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:4px;padding:6px;background:var(--theme-bg,transparent);color:inherit;font:12px/1.5 monospace}
+@container (max-width:399px){.codex-debug-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr)}}
 .codex-feed{height:100%;overflow:auto;overflow-anchor:none;scroll-behavior:auto;min-height:0}
 /* Focus isolates terminal hotkeys; the message container needs no visual frame. */
 .codex-agent .codex-feed:focus{outline:none;box-shadow:none}
@@ -185,8 +200,19 @@
 .codex-attachment-card { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px; border: 1px solid var(--theme-fg-more, #777); border-radius: 6px; }
 .codex-attachment-info { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 .codex-attachment-info small { margin: 0; }
+.codex-attachment-select { display: flex; align-items: center; gap: 4px; margin: 0; overflow-wrap: anywhere; }
+.codex-attachment-select input { flex-shrink: 0; }
+.codex-attachment-select span { min-width: 0; }
 .codex-attachment-card img { flex: 0 0 64px; width: 64px; height: 64px; object-fit: contain; border-radius: 4px; }
 .codex-attachment-card button { flex-shrink: 0; min-width: 32px; min-height: 32px; }
+@container (max-width: 380px) {
+  .codex-attachment-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px; }
+  .codex-attachment-card .codex-attachment-thumbnail { grid-column: 1; grid-row: 1 / 3; }
+  .codex-attachment-card img { width: 40px; height: 40px; }
+  .codex-attachment-info { grid-column: 2; grid-row: 1; }
+  .codex-attachment-select { grid-column: 2; grid-row: 2; }
+  .codex-attachment-remove { grid-column: 3; grid-row: 1 / 3; }
+}
 .codex-attachment-thumbnail { padding: 0; border: 0; border-radius: 4px; background: transparent; cursor: zoom-in; }
 .codex-attachment-thumbnail:focus-visible, .codex-image-preview button:focus-visible { outline: 2px solid var(--theme-fg, currentColor); outline-offset: 3px; }
 .codex-image-preview { box-sizing: border-box; width: max-content; max-width: 90vw; max-height: 90vh; padding: 12px; border: 1px solid var(--theme-fg-more, #777); border-radius: 8px; background: var(--theme-bg, #222); color: var(--theme-fg, #eee); overflow: auto; }

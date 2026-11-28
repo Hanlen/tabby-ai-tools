@@ -3,6 +3,7 @@ import type { AgentSettings } from './config'
 import type { CodexModel, SavedSession, SessionPage, ThreadConfiguration } from './codex.service'
 import type { AgentInstructions } from './agent-instructions'
 import type { NativeSessionSpace } from './session-space'
+import type { ModelAttachment } from './model-attachments'
 
 export type ApiProvider = 'openai' | 'deepseek' | 'glm' | 'kimi' | 'kimi-coding' | 'bailian-coding' | 'claude' | 'custom'
 export type ApiKeySource = 'direct' | 'environment' | 'vault' | 'none'
@@ -91,7 +92,7 @@ export interface AgentBackend {
   setGoal(threadId: string, objective: string, budget: number): Promise<void>
   getGoal(threadId: string): Promise<any>
   accountUsage?(threadId: string, tokens: number): Promise<void>
-  startTurn(threadId: string, text: string, cwd: string, settings: AgentSettings, terminalOutput?: string): Promise<string>
+  startTurn(threadId: string, text: string, cwd: string, settings: AgentSettings, terminalOutput?: string, attachments?: readonly ModelAttachment[]): Promise<string>
   steer(threadId: string, turnId: string, text: string): Promise<void>
   interrupt(threadId: string, turnId: string): Promise<void>
 }
