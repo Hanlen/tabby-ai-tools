@@ -70,7 +70,7 @@
 | --- | --- |
 | **ChatGPT 订阅 → Codex CLI** | 安装 Codex CLI，运行 `codex login`，用有 Codex 权限的 ChatGPT 账号登录，然后选择 **Codex（本机登录）**。此模式使用 ChatGPT 账号权益。 [Codex 登录说明](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT 套餐权益](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code 本机登录** | 安装 Claude Code。使用独立会话空间时，在 AI Tools 生成该空间的登录命令，在本地终端完成登录，再检查并重连。 [Claude Code 配置](docs/claude-code.md) |
-| **Antigravity 本机登录** | 安装 Google Antigravity CLI，在本机运行 `agy acp --login` 后选择 **Antigravity（本机登录）**。模型和推理强度留空时沿用 CLI 默认值。 [Antigravity 配置](docs/antigravity.md) |
+| **Antigravity 本机登录** | 安装 Google Antigravity CLI，在本机运行 `agy acp --login` 后选择 **Antigravity（本机登录）**。模型和推理强度留空时沿用 CLI 默认值。模型列表缓存 30 分钟，到期后台刷新，下次打开时显示新列表。 [Antigravity 配置](docs/antigravity.md) |
 | **OpenAI、DeepSeek、GLM、Claude API** | 在 AI Tools 添加对应供应商，填写 API Key 和模型 ID。 |
 | **Kimi、阿里云 Coding Plan 或自定义服务** | 选择供应商预设，或填写自定义服务地址和模型。 [Coding Plan 配置](docs/coding-plans.md) · [Pi 和自定义连接](docs/pi.md) |
 

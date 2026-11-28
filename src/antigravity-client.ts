@@ -176,15 +176,15 @@ export class AntigravityAcpClient {
   }
 }
 
-export async function inspectAntigravity (configured: string, cwd: string, signal: AbortSignal, check: 'initialize' | 'authentication' | 'models' = 'initialize'): Promise<{ executable: string; info: AcpInitializeResult; session?: AcpSessionResult }> {
-  if (signal.aborted) throw new Error('请求已停止')
+export async function inspectAntigravity (configured: string, cwd: string, signal: AbortSignal | undefined, check: 'initialize' | 'authentication' | 'models' = 'initialize'): Promise<{ executable: string; info: AcpInitializeResult; session?: AcpSessionResult }> {
+  if (signal?.aborted) throw new Error('请求已停止')
   const executable = resolveAntigravityExecutable(configured, { cwd })
   const client = new AntigravityAcpClient({ executable, cwd })
   const abort = () => { void client.close() }
-  signal.addEventListener('abort', abort, { once: true })
+  signal?.addEventListener('abort', abort, { once: true })
   try {
     const info = await client.initialize()
-    if (signal.aborted) throw new Error('请求已停止')
+    if (signal?.aborted) throw new Error('请求已停止')
     if (check === 'initialize') return { executable, info }
     // The handshake also succeeds when logged out. Authenticated sessions
     // provide the catalog without sending a prompt or registering tools.
@@ -201,7 +201,7 @@ export async function inspectAntigravity (configured: string, cwd: string, signa
     }
     return { executable, info, session }
   } finally {
-    signal.removeEventListener('abort', abort)
+    signal?.removeEventListener('abort', abort)
     await client.close()
   }
 }

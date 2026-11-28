@@ -151,3 +151,41 @@ test('Antigravity rejects an incompatible ACP protocol before accessing sessions
   assert.equal(f.agent.isConnected, false)
   assert.deepEqual(f.capture().calls.map(call => call.method), ['initialize'])
 })
+
+test('Antigravity reuses the previous catalog across connections and refreshes it once in the background after 30 minutes', async t => {
+  const f = await fixture(t)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const modelIds = models => models.map(model => model.model)
+  const catalogReads = () => fs.readFileSync(path.join(f.root, 'catalog-reads.log'), 'utf8').trim().split('\n').length
+  const original = ['gemini-default', 'gemini-3-pro']
+  await f.agent.connect(f.settings)
+  const first = await f.agent.listModels()
+  assert.deepEqual(modelIds(first), original)
+
+  const reopened = new AntigravityAgent(antigravityProfile(f.settings), f.store, f.executable)
+  t.after(() => reopened.close())
+  await reopened.connect(f.settings)
+  now += 30 * 60 * 1000 - 1
+  assert.deepEqual(modelIds(await reopened.listModels()), original)
+  assert.equal(catalogReads(), 1)
+
+  await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ extraModel: 'new-model', delayCatalog: true }))
+  now += 1
+  assert.deepEqual(modelIds(await reopened.listModels()), original)
+  reopened.close()
+  assert.deepEqual(modelIds(await f.agent.listModels()), original)
+  const deadline = process.hrtime.bigint() + 5_000_000_000n
+  let refreshed = original
+  while (!refreshed.includes('new-model') && process.hrtime.bigint() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 20))
+    refreshed = modelIds(await f.agent.listModels())
+  }
+  assert.deepEqual(refreshed, [...original, 'new-model'])
+  assert.deepEqual(modelIds(first), original)
+  assert.equal(catalogReads(), 2)
+
+  await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ loggedIn: false }))
+  await assert.rejects(reopened.connect(f.settings), /Authentication required/)
+  await assert.rejects(f.agent.listModels(), /Authentication required/)
+})

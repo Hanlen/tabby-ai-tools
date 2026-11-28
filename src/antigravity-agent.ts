@@ -6,7 +6,9 @@ import { AgentStore, ApiSession } from './agent-store'
 import { portableMessages } from './agent-context'
 import { ApiProviderAdapter, ModelResult, ModelToolCall, ToolResult, ToolDefinition, StreamProgress } from './api-provider'
 import { createClaudeMcp } from './claude-code-mcp'
-import { AcpSessionResult, acpSelectOption, acpSelectValues, AntigravityAcpClient, inspectAntigravity } from './antigravity-client'
+import { AcpSessionResult, acpSelectOption, acpSelectValues, AntigravityAcpClient, inspectAntigravity, resolveAntigravityExecutable } from './antigravity-client'
+import { isNativeAuthenticationError } from './cli-auth'
+import { withAbort } from './api-transport'
 import type { CodexModel } from './codex.service'
 import { normalizeExecutable } from './codex-executable'
 import { attachmentText, messageAttachments } from './model-attachments'
@@ -14,6 +16,16 @@ import { attachmentText, messageAttachments } from './model-attachments'
 export { ANTIGRAVITY_ID, antigravityProfile } from './antigravity-profile'
 
 const modelEffortSuffix = /-(none|minimal|low|medium|high|xhigh|max)$/
+const catalogFreshnessMs = 30 * 60 * 1000
+const catalogRetryMs = 60 * 1000
+const maxCachedCatalogs = 32
+interface AntigravityCatalog {
+  models?: CodexModel[]
+  refreshAfter: number
+  pending?: Promise<CodexModel[]>
+}
+const catalogs = new Map<string, AntigravityCatalog>()
+const catalogKey = (executable: string, cwd: string): string => JSON.stringify([executable, cwd])
 
 function antigravityModels (session: AcpSessionResult): CodexModel[] {
   const available = session.models?.availableModels || []
@@ -35,6 +47,34 @@ function antigravityModels (session: AcpSessionResult): CodexModel[] {
       supportedReasoningEfforts: levels.map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })),
     }
   })
+}
+
+async function loadAntigravityModels (executable: string, cwd: string): Promise<CodexModel[]> {
+  const key = catalogKey(executable, cwd)
+  let entry = catalogs.get(key)
+  if (!entry) {
+    entry = { refreshAfter: 0 }
+    if (catalogs.size >= maxCachedCatalogs) catalogs.delete(catalogs.keys().next().value!)
+    catalogs.set(key, entry)
+  }
+  const cached = entry
+  if (!cached.pending && Date.now() >= cached.refreshAfter) {
+    // This bounded discovery belongs to the shared catalog, so a panel switch
+    // does not discard the refresh or restart it in the next panel.
+    cached.pending = inspectAntigravity(executable, cwd, undefined, 'models').then(({ session }) => {
+      const models = session ? antigravityModels(session) : []
+      cached.models = models
+      cached.refreshAfter = Date.now() + catalogFreshnessMs
+      return models
+    }).catch(error => {
+      if (!cached.models || isNativeAuthenticationError(error)) {
+        if (catalogs.get(key) === cached) catalogs.delete(key)
+      } else cached.refreshAfter = Date.now() + catalogRetryMs
+      throw error
+    }).finally(() => { cached.pending = undefined })
+    void cached.pending.catch(() => undefined)
+  }
+  return cached.models ?? cached.pending!
 }
 
 async function applyAntigravityModel (client: AntigravityAcpClient, sessionId: string, session: AcpSessionResult, model: string, effort: string): Promise<void> {
@@ -206,14 +246,19 @@ export class AntigravityAgent extends ApiAgent {
     this.discovery?.abort()
     const controller = new AbortController()
     this.discovery = controller
+    let resolved = ''
     try {
-      const { executable: resolved, info } = await inspectAntigravity(executable, cwd, controller.signal, 'authentication')
+      resolved = resolveAntigravityExecutable(executable, { cwd })
+      const { info } = await inspectAntigravity(resolved, cwd, controller.signal, 'authentication')
       if (controller.signal.aborted) throw new Error('请求已停止')
       this.executable = resolved
       this.selectedExecutable = executable
       this.selectedCwd = cwd
       this.runtimeInfo = `Antigravity ACP${info.agentInfo?.version ? ` ${info.agentInfo.version}` : ''}`
       this.markConnected()
+    } catch (error) {
+      if (resolved && isNativeAuthenticationError(error)) catalogs.delete(catalogKey(resolved, cwd))
+      throw error
     } finally {
       if (this.discovery === controller) this.discovery = undefined
     }
@@ -221,8 +266,9 @@ export class AntigravityAgent extends ApiAgent {
 
   async listModels (): Promise<CodexModel[]> {
     return this.discoverModels(async signal => {
-      const { session } = await inspectAntigravity(this.selectedExecutable || this.configuredExecutable, this.selectedCwd || os.homedir(), signal, 'models')
-      return session ? antigravityModels(session) : []
+      const cwd = this.selectedCwd || os.homedir()
+      const executable = resolveAntigravityExecutable(this.selectedExecutable || this.configuredExecutable, { cwd })
+      return withAbort(loadAntigravityModels(executable, cwd), signal)
     })
   }
 

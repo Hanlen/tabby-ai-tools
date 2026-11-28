@@ -6,6 +6,7 @@ const readline = require('node:readline')
 const scenarioFile = path.join(__dirname, 'scenario.json')
 const scenario = fs.existsSync(scenarioFile) ? JSON.parse(fs.readFileSync(scenarioFile, 'utf8')) : {}
 const captureFile = path.join(__dirname, 'capture.json')
+const catalogReads = path.join(__dirname, 'catalog-reads.log')
 const captured = { calls: [], prompts: [], cancelled: [], clientReplies: [] }
 const save = () => fs.writeFileSync(captureFile, JSON.stringify(captured, null, 2))
 const send = msg => process.stdout.write(JSON.stringify(msg) + '\n')
@@ -23,7 +24,7 @@ const sessionOptions = () => ({
     ],
   },
   configOptions: [
-    { id: 'model', type: 'select', category: 'model', currentValue: currentModel, options: [{ value: 'gemini-default', name: 'Default' }, { value: 'gemini-3-pro', name: 'Gemini 3 Pro' }] },
+    { id: 'model', type: 'select', category: 'model', currentValue: currentModel, options: [{ value: 'gemini-default', name: 'Default' }, { value: 'gemini-3-pro', name: 'Gemini 3 Pro' }, ...(scenario.extraModel ? [{ value: scenario.extraModel, name: scenario.extraModel }] : [])] },
     { id: 'thought_level', type: 'select', category: 'thought_level', currentValue: currentEffort, options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
   ],
 })
@@ -58,6 +59,10 @@ rl.on('line', async line => {
   } else if (msg.method === 'session/list') {
     send({ jsonrpc: '2.0', id: msg.id, result: { sessions: [] } })
   } else if (msg.method === 'session/new') {
+    if (!msg.params.mcpServers.length) {
+      fs.appendFileSync(catalogReads, 'new\n')
+      if (scenario.delayCatalog) await new Promise(resolve => setTimeout(resolve, 400))
+    }
     const sessionId = 'agy-session-' + (++sessionCounter)
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId, ...sessionOptions() } })
   } else if (msg.method === 'session/load') {
