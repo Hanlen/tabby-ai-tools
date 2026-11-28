@@ -18,6 +18,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 const { AntigravityAgent, antigravityProfile } = require('../src/antigravity-agent.ts')
 const { resolveAntigravityExecutable, inspectAntigravity } = require('../src/antigravity-client.ts')
 const { AgentStore } = require('../src/agent-store.ts')
+const { CodexConfigProvider } = require('../src/config.ts')
 Module._load = originalLoad
 require.extensions['.ts'] = originalTsLoader
 
@@ -42,6 +43,14 @@ async function fixture (t, scenario = {}, overrides = {}) {
 const done = agent => new Promise(resolve => {
   const onEvent = event => { if (event.method === 'turn/completed') { agent.off('event', onEvent); resolve(event.params.turn) } }
   agent.on('event', onEvent)
+})
+
+test('Tabby config exposes the Antigravity CLI, model, reasoning and persistent thread fields', () => {
+  const settings = new CodexConfigProvider().defaults.codexAgent
+  assert.equal(settings.antigravityExecutable, '')
+  assert.equal(settings.antigravityModel, '')
+  assert.equal(settings.antigravityReasoningEffort, '')
+  assert.deepEqual(settings.antigravityThreads, { __nonStructural: true })
 })
 
 test('resolveAntigravityExecutable discovers agy from PATH and rejects missing binaries', async t => {
