@@ -12,7 +12,7 @@ v0.4.1 已优先加入 `provider: custom`：可选 `apiFormat: chat-completions 
 
 ## Antigravity ACP 与侧栏连接
 
-`test/antigravity.test.js` 通过本地 ACP 子进程覆盖认证探测、模型列表、默认及显式选模、附件、会话续接、协议版本拒绝、原生审批取消和 30 分钟模型目录缓存。缓存夹具覆盖切换连接复用、到期后后台去重、旧选项快照及认证失效。`test/user-input.test.js` 验证连接失败时的草稿／会话保留及旧模型列表隔离。`test/task-memory-panel.test.js` 验证顶部新会话入口和重复点击保护。真实账号、桌面与自动化夹具证据分别记录。 [配置说明](antigravity.md)
+`test/antigravity.test.js` 通过本地 ACP 子进程覆盖认证探测、模型列表、默认及显式选模、附件、会话续接、协议版本拒绝、会话内 Tabby MCP 工具的 `allow_once` 放行与 Tabby 审批策略兜底、原生及其他审批取消，以及 30 分钟模型目录缓存。缓存夹具覆盖切换连接复用、到期后后台去重、旧选项快照及认证失效。`test/user-input.test.js` 验证连接失败时的草稿／会话保留及旧模型列表隔离。`test/task-memory-panel.test.js` 验证顶部新会话入口和重复点击保护。真实账号、桌面与自动化夹具证据分别记录。 [配置说明](antigravity.md)
 
 ## Claude 独立空间认证
 

@@ -112,6 +112,30 @@ async function applyAntigravityModel (client: AntigravityAcpClient, sessionId: s
   }
 }
 
+function tabbyMcpToolName (toolCall: any): string | undefined {
+  if (!toolCall || typeof toolCall !== 'object') return undefined
+  const name = typeof toolCall.name === 'string' ? toolCall.name.trim() : ''
+  if (name) {
+    for (const prefix of ['mcp_tabby_', 'mcp__tabby__', 'tabby/', 'tabby:']) {
+      if (name.startsWith(prefix)) return name.slice(prefix.length) || undefined
+    }
+    return undefined
+  }
+  if (toolCall.kind !== undefined && toolCall.kind !== 'other') return undefined
+  const title = typeof toolCall.title === 'string' ? toolCall.title.trim() : ''
+  const match = title.match(/^(?:Run )?(?:mcp_tabby_|mcp__tabby__)([A-Za-z0-9_-]+)$/)
+  return match?.[1]
+}
+
+function selectTabbyPermissionOption (params: any, expectedSessionId: string, allowedTools: ReadonlySet<string>): string | undefined {
+  if (!expectedSessionId || !allowedTools.size || params?.sessionId !== expectedSessionId) return undefined
+  const toolName = tabbyMcpToolName(params?.toolCall)
+  if (!toolName || !allowedTools.has(toolName)) return undefined
+  const options = Array.isArray(params?.options) ? params.options : []
+  const allow = options.find((option: any) => option?.kind === 'allow_once' && typeof option?.optionId === 'string' && option.optionId)
+  return allow?.optionId
+}
+
 /** Runs Antigravity turns over `agy acp --stdio`, exposing Tabby tools through the loopback MCP bridge. */
 export class AntigravityAdapter extends ApiProviderAdapter {
   constructor (
@@ -161,9 +185,11 @@ export class AntigravityAdapter extends ApiProviderAdapter {
         url: tabbyServer.url,
         headers: Object.entries(tabbyServer.headers || {}).map(([name, value]) => ({ name, value })),
       }]
+      const allowedTools = new Set(tools.map(tool => tool.name))
       acp = new AntigravityAcpClient({
         executable,
         cwd: this.sessionState.cwd,
+        onPermissionRequest: params => submitted ? selectTabbyPermissionOption(params, sessionId, allowedTools) : undefined,
         onNotification: (method, params) => {
           if (method !== 'session/update') return
           const update = params?.update || params

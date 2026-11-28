@@ -154,6 +154,101 @@ test('Antigravity rejects unsupported ACP requests and cancels native permission
   ])
 })
 
+test('Antigravity approves session-scoped Tabby MCP tools with allow_once to complete goals, while cancelling native and disallowed tool permissions', async t => {
+  const f = await fixture(t, {
+    permissionChecks: [
+      {
+        id: 'perm-goal',
+        toolCall: { name: 'mcp_tabby_agent_goal_update', kind: 'other', title: 'Run mcp_tabby_agent_goal_update' },
+        mcpCall: { name: 'agent_goal_update', arguments: { status: 'complete', evidence: 'Verified via Tabby MCP' } },
+      },
+      {
+        id: 'perm-native',
+        toolCall: { name: 'run_command', kind: 'execute', title: 'Run mcp_tabby_agent_goal_update' },
+      },
+      {
+        id: 'perm-other-mcp',
+        toolCall: { name: 'mcp_other_agent_goal_update', kind: 'other', title: 'Run mcp_other_agent_goal_update' },
+      },
+      {
+        id: 'perm-wrong-session',
+        sessionId: 'different-session',
+        toolCall: { name: 'mcp_tabby_agent_goal_update', kind: 'other', title: 'Run mcp_tabby_agent_goal_update' },
+      },
+      {
+        id: 'perm-readonly-mutation',
+        toolCall: { name: 'mcp_tabby_send_input', kind: 'other', title: 'Run mcp_tabby_send_input' },
+      },
+      {
+        id: 'perm-no-allow-once',
+        toolCall: { name: 'mcp_tabby_list_tabs', kind: 'other', title: 'Run mcp_tabby_list_tabs' },
+        options: [{ optionId: 'always', name: 'Allow always', kind: 'allow_always' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+      },
+    ],
+  }, { sandbox: 'read-only' })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  await f.agent.setGoal(id, 'Complete goal automatically', 0)
+  const result = done(f.agent)
+  await f.agent.startTurn(id, 'Complete goal automatically', f.root, f.settings)
+  const turn = await result
+  assert.equal(turn.status, 'completed')
+  assert.equal((await f.agent.getGoal(id)).status, 'complete')
+  const captured = f.capture()
+  assert.equal(captured.prompts.length, 1, 'goal completion ends the turn in one prompt without looping')
+  assert.deepEqual(captured.clientReplies.map(reply => [reply.id, reply.result]), [
+    ['perm-goal', { outcome: { outcome: 'selected', optionId: 'allow' } }],
+    ['perm-native', { outcome: { outcome: 'cancelled' } }],
+    ['perm-other-mcp', { outcome: { outcome: 'cancelled' } }],
+    ['perm-wrong-session', { outcome: { outcome: 'cancelled' } }],
+    ['perm-readonly-mutation', { outcome: { outcome: 'cancelled' } }],
+    ['perm-no-allow-once', { outcome: { outcome: 'cancelled' } }],
+  ])
+  assert.equal(captured.mcpReplies.length, 1)
+  assert.equal(captured.mcpReplies[0].reply.result.isError, false)
+  assert.deepEqual(JSON.parse(captured.mcpReplies[0].reply.result.content[0].text), { status: 'complete' })
+})
+
+test('Antigravity still enforces Tabby approval policy when a Tabby mutation MCP tool passes ACP permission', async t => {
+  const f = await fixture(t, {
+    permissionChecks: [
+      {
+        id: 'perm-send',
+        toolCall: { name: 'mcp_tabby_send_input', kind: 'other', title: 'Run mcp_tabby_send_input' },
+        mcpCall: { name: 'send_input', arguments: { tabId: 'tab-1', text: 'echo hi', submit: true } },
+      },
+      {
+        id: 'perm-goal',
+        toolCall: { name: 'mcp_tabby_agent_goal_update', kind: 'other', title: 'Run mcp_tabby_agent_goal_update' },
+        mcpCall: { name: 'agent_goal_update', arguments: { status: 'blocked', evidence: 'User rejected send_input' } },
+      },
+    ],
+  }, { sandbox: 'workspace-write', approvalPolicy: 'on-request' })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  await f.agent.setGoal(id, 'Run command with approval', 0)
+  let approvalPrompts = 0
+  let toolExecutions = 0
+  f.agent.on('event', event => {
+    if (event.method === 'item/commandExecution/requestApproval') {
+      approvalPrompts++
+      f.agent.respond(event.id, { decision: 'decline' })
+    } else if (event.method === 'item/tool/call') {
+      toolExecutions++
+      f.agent.respond(event.id, { success: true, contentItems: [{ text: 'unexpected' }] })
+    }
+  })
+  const result = done(f.agent)
+  await f.agent.startTurn(id, 'Run command with approval', f.root, f.settings)
+  assert.equal((await result).status, 'completed')
+  assert.equal(approvalPrompts, 1)
+  assert.equal(toolExecutions, 0)
+  assert.equal((await f.agent.getGoal(id)).status, 'blocked')
+  const captured = f.capture()
+  assert.equal(captured.mcpReplies[0].reply.result.isError, true)
+  assert.match(captured.mcpReplies[0].reply.result.content[0].text, /用户拒绝/)
+})
+
 test('Antigravity rejects an incompatible ACP protocol before accessing sessions', async t => {
   const f = await fixture(t, { protocolVersion: 2 })
   await assert.rejects(f.agent.connect(f.settings), /协议版本 1/)

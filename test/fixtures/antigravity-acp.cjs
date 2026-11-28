@@ -14,6 +14,7 @@ const send = msg => process.stdout.write(JSON.stringify(msg) + '\n')
 let sessionCounter = 0
 let currentModel = 'gemini-default'
 let currentEffort = 'medium'
+let tabbyMcp = null
 const sessionOptions = () => ({
   models: {
     currentModelId: currentModel + '-' + currentEffort,
@@ -30,6 +31,16 @@ const sessionOptions = () => ({
 })
 const rl = readline.createInterface({ input: process.stdin })
 let promptId
+let pendingPermissions = 0
+async function callTabbyMcp (name, args) {
+  const headers = { 'Content-Type': 'application/json', ...Object.fromEntries((tabbyMcp.headers || []).map(h => [h.name, h.value])) }
+  const response = await fetch(tabbyMcp.url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  })
+  return response.json()
+}
 rl.on('line', async line => {
   if (!line.trim()) return
   const msg = JSON.parse(line)
@@ -37,6 +48,20 @@ rl.on('line', async line => {
     captured.clientReplies.push(msg)
     save()
     if (msg.id === 'permission') send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } })
+    if (scenario.permissionChecks && typeof msg.id === 'string' && msg.id.startsWith('perm-')) {
+      const check = scenario.permissionChecks.find(item => item.id === msg.id)
+      if (check?.mcpCall && msg.result?.outcome?.outcome === 'selected') {
+        const mcpReply = await callTabbyMcp(check.mcpCall.name, check.mcpCall.arguments)
+        captured.mcpReplies = captured.mcpReplies || []
+        captured.mcpReplies.push({ id: msg.id, reply: mcpReply })
+        save()
+      }
+      pendingPermissions--
+      if (pendingPermissions === 0) {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: check?.sessionId || 'agy-session-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: scenario.reply || 'Permission flow done.' } } } })
+        send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { totalTokens: 42 } } })
+      }
+    }
     return
   }
   captured.calls.push({ method: msg.method, params: msg.params })
@@ -59,6 +84,7 @@ rl.on('line', async line => {
   } else if (msg.method === 'session/list') {
     send({ jsonrpc: '2.0', id: msg.id, result: { sessions: [] } })
   } else if (msg.method === 'session/new') {
+    tabbyMcp = (msg.params.mcpServers || []).find(server => server.name === 'tabby') || null
     if (!msg.params.mcpServers.length) {
       fs.appendFileSync(catalogReads, 'new\n')
       if (scenario.delayCatalog) await new Promise(resolve => setTimeout(resolve, 400))
@@ -66,6 +92,7 @@ rl.on('line', async line => {
     const sessionId = 'agy-session-' + (++sessionCounter)
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId, ...sessionOptions() } })
   } else if (msg.method === 'session/load') {
+    tabbyMcp = (msg.params.mcpServers || []).find(server => server.name === 'tabby') || null
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId, ...sessionOptions() } })
   } else if (msg.method === 'session/set_config_option') {
     if (msg.params.configId === 'model') {
@@ -78,6 +105,26 @@ rl.on('line', async line => {
   } else if (msg.method === 'session/prompt') {
     captured.prompts.push(msg.params)
     save()
+    if (scenario.permissionChecks) {
+      promptId = msg.id
+      pendingPermissions = scenario.permissionChecks.length
+      for (const check of scenario.permissionChecks) {
+        send({
+          jsonrpc: '2.0',
+          id: check.id,
+          method: 'session/request_permission',
+          params: {
+            sessionId: check.sessionId ?? msg.params.sessionId,
+            toolCall: check.toolCall,
+            options: check.options ?? [
+              { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+              { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+            ],
+          },
+        })
+      }
+      return
+    }
     if (scenario.requestPermission) {
       promptId = msg.id
       send({ jsonrpc: '2.0', id: 'filesystem', method: 'fs/read_text_file', params: {} })

@@ -76,6 +76,7 @@ export interface AcpClientOptions {
   env?: NodeJS.ProcessEnv
   args?: string[]
   onNotification?: (method: string, params: any) => void
+  onPermissionRequest?: (params: any) => string | null | undefined
 }
 
 /** Minimal JSON-RPC 2.0 stdio client for `agy acp --stdio`. */
@@ -133,9 +134,20 @@ export class AntigravityAcpClient {
       return
     }
     if (message.method && message.id !== undefined) {
-      // Tabby tool approvals go through the host's MCP tool handlers.
+      // Only session-scoped Tabby MCP tools pass through ACP permission checks;
+      // Tabby's own MCP tool handlers enforce sandbox and user approval policy.
       if (message.method === 'session/request_permission') {
-        this.send({ jsonrpc: '2.0', id: message.id, result: { outcome: { outcome: 'cancelled' } } })
+        let optionId: string | null | undefined
+        try { optionId = this.options.onPermissionRequest?.(message.params) } catch { optionId = undefined }
+        this.send({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: {
+            outcome: typeof optionId === 'string' && optionId
+              ? { outcome: 'selected', optionId }
+              : { outcome: 'cancelled' },
+          },
+        })
       } else {
         this.send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not supported' } })
       }
