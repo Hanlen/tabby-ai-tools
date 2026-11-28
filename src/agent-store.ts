@@ -38,6 +38,7 @@ export interface ApiSession {
   totalTokens: number
   lastInputTokens?: number
   claudeSession?: { id: string; messageCount: number }
+  antigravitySession?: { id: string; messageCount: number }
   piSession?: { file: string; messageCount: number }
   piRouted?: boolean
   compactions?: { summary: string; firstKeptIndex: number; sourceHash: string; createdAt: number; tokens: number }[]

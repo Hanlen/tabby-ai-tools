@@ -1185,5 +1185,12 @@
   "请等当前回合结束后发送附件": "Wait for the current turn to finish before sending attachments",
   "请分析所附文件。": "Please analyze the attached files.",
   "当前连接无法发送附件：{0}": "This connection cannot send the attachment: {0}",
-  "会话、模型或附件已变化，请重新发送": "The conversation, model, or attachments changed. Send again."
+  "会话、模型或附件已变化，请重新发送": "The conversation, model, or attachments changed. Send again.",
+  "Antigravity 注册、重新加载与验证": "Antigravity registration, reload, and verification",
+  "将配置合并到 ~/.gemini/config/mcp_config.json，保留其他条目。同名条目冲突时选择新名称。": "Merge the configuration into ~/.gemini/config/mcp_config.json while preserving existing entries. Choose another name if tabby is already in use.",
+  "也可在终端运行以下命令注册免令牌连接：": "Or run the following command in a terminal to register the token-free connection:",
+  "保存后重新加载 MCP 服务器或打开新的 Antigravity 会话。无需重启 Tabby；本机连接自动覆盖当前终端。": "After saving, reload MCP servers or open a new Antigravity session. No Tabby restart is needed; the local connection automatically covers current terminals.",
+  "先用 agy mcp list 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。": "Confirm the entry with agy mcp list, then verify the MCP handshake and tool discovery, calling get_capabilities, read_skill, list_tabs, and reading an authorized terminal.",
+  "Antigravity（本机登录）": "Antigravity (local login)",
+  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Antigravity CLI path (optional, auto-discovers agy by default)"
 }

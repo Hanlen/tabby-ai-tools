@@ -94,6 +94,20 @@ test('switching providers restores independent inputs and never carries a key in
   assert.equal(c.selectedProfile.apiKey, '')
 })
 
+test('a new custom API provider does not inherit a model ID or catalog from OpenAI', () => {
+  const { component: c } = fixture()
+  const p = { ...c.selectedProfile, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'codex-fixture' }
+  c.modelLists[p.id] = { models: [{ model: p.model }] }
+  c.changeProvider(p, 'custom')
+  assert.equal(p.model, '')
+  assert.equal(c.modelLists[p.id], undefined)
+  p.model = 'custom-fixture'
+  c.changeProvider(p, 'openai')
+  assert.equal(p.model, 'codex-fixture')
+  c.changeProvider(p, 'custom')
+  assert.equal(p.model, 'custom-fixture')
+})
+
 test('saving a connection draft preserves thread references created by another sidebar', async () => {
   const { component: c, config } = fixture()
   c.selectedProfile.name = 'new name'

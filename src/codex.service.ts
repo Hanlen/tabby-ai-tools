@@ -247,10 +247,27 @@ export class CodexService {
   }
 
   async listModels (): Promise<CodexModel[]> {
+    // The app-server can return its bundled model catalog before login.
+    await this.client.waitUntilReady()
+    const generation = this.client.generation
+    const checkConnection = () => {
+      if (this.client.generation !== generation) throw new Error('Codex connection changed while reading models')
+    }
+    const status = await this.client.request('account/read', { refreshToken: false }, checkConnection)
+    checkConnection()
+    const accountType = status?.account?.type
+    if (status?.account === null ? typeof status.requiresOpenaiAuth !== 'boolean' : typeof accountType !== 'string' || !accountType) {
+      throw new Error('Codex account status returned an unsupported response')
+    }
+    if (this.sessionSpace?.native ? accountType !== 'chatgpt' : !accountType && status.requiresOpenaiAuth !== false) {
+      throw new Error(this.sessionSpace?.native ? 'Codex is not logged in to ChatGPT.' : 'Codex is not logged in. Run codex login and reconnect.')
+    }
     const models: CodexModel[] = []
     let cursor: string | null = null
     do {
-      const page: { data: CodexModel[]; nextCursor: string | null } = await this.client.request('model/list', { cursor })
+      checkConnection()
+      const page: { data: CodexModel[]; nextCursor: string | null } = await this.client.request('model/list', { cursor }, checkConnection)
+      checkConnection()
       models.push(...(page.data || []).filter(model => !model.hidden && model.model))
       cursor = page.nextCursor || null
     } while (cursor)

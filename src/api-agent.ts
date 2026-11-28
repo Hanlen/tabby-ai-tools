@@ -65,6 +65,10 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
 
   async connect (_settings: AgentSettings): Promise<void> {
     if (!this.profile.model.trim()) throw new Error('请先在 AI Tools 设置中填写模型 ID')
+    this.markConnected()
+  }
+
+  protected markConnected (): void {
     if (!this.connected) { this.connected = true; this.emit('connected') }
   }
 
@@ -149,10 +153,18 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
   }
 
   async listModels (): Promise<CodexModel[]> {
+    return this.discoverModels(signal => discoverApiModels(this.profile, this.getKey, signal))
+  }
+
+  protected async discoverModels (load: (signal: AbortSignal) => Promise<CodexModel[]>): Promise<CodexModel[]> {
     this.modelRequest?.abort()
     const controller = new AbortController()
     this.modelRequest = controller
-    try { return await discoverApiModels(this.profile, this.getKey, controller.signal) }
+    try {
+      const models = await load(controller.signal)
+      if (controller.signal.aborted) throw new Error('请求已停止')
+      return models
+    }
     finally { if (this.modelRequest === controller) this.modelRequest = undefined }
   }
   async exportContext (id: string): Promise<AgentContext> {

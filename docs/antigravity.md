@@ -1,0 +1,9 @@
+# Antigravity local login
+
+1. Install Google's Antigravity CLI (`agy`) and run `agy acp --login` in a local terminal. [Official Antigravity setup](https://antigravity.google/docs/cli/acp)
+2. Select **Antigravity (local login)** in the AI Tools sidebar. AI Tools looks for `agy` when the CLI path is blank. You can set an explicit path in **Settings → AI Tools → Connections and models → Antigravity**.
+3. Leave the model and reasoning level blank to use the CLI defaults. Open the sidebar model picker for the catalog reported by your local CLI.
+
+AI Tools connects over ACP v1. It checks login and lists models without sending a model prompt. A supported ACP turn can receive text and image attachments. Native history resumes through ACP, while `/resume` lists Tabby conversations. **New session** opens a fresh conversation when the sidebar is idle.
+
+Tabby terminal tools use the local MCP bridge and Tabby's own permission checks. AI Tools cancels native permission prompts sent by the CLI through ACP. The CLI still applies its own configuration to native tools. Review its execution and permissions settings in Antigravity. [Official CLI permissions](https://antigravity.google/docs/cli/permissions)

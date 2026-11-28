@@ -696,6 +696,7 @@ test('model picker ignores results from an older connection and retains manual m
   let release
   const original = { client: {}, listModels: () => new Promise(resolve => { release = resolve }) }
   const panel = new CodexPanelComponent({ store: { codexAgent: { model: 'test', reasoningEffort: 'custom' } }, save: async () => {} }, original, zone, {}, panelTools)
+  panel.loading = false
   const first = panel.openModelPicker()
   panel.codex = { client: {}, profile: { model: 'other' }, listModels: async () => { throw new Error('404 手动填写') } }
   await panel.openModelPicker()

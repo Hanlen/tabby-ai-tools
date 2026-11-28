@@ -1,6 +1,7 @@
 import { conversationOutcome, restoredOutcome, ConversationOutcome } from './agent-conversation-state'
 import { isRateLimitError, retryDeadline, retryDuration } from './turn-retry'
 import { CLAUDE_CODE_ID } from './claude-code-profile'
+import { ANTIGRAVITY_ID } from './antigravity-profile'
 import { AfterViewInit, ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, NgZone, OnDestroy, Output, ViewChild } from '@angular/core'
 import { ConfigService, PlatformService } from 'tabby-core'
 import { CodexModel, CodexService, SavedSession } from './codex.service'
@@ -71,6 +72,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   get languageCode (): string { return getLanguage() }
   private codex: AgentBackend
   profileId = ''
+  private connectingProfileId?: string
   private connectionSwitchError?: { profileId: string; message: string }
   connectionError = ''
   authWarning = false
@@ -119,7 +121,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   get authAgentLabel (): string {
-    return (this.authBackend || this.codex).profile?.runtime === 'claude-code' ? 'Claude Code' : 'Codex'
+    const runtime = (this.authBackend || this.codex).profile?.runtime
+    return runtime === 'claude-code' ? 'Claude Code' : runtime === 'antigravity' ? 'Antigravity' : 'Codex'
   }
 
   get canRecoverNativeAuth (): boolean {
@@ -229,6 +232,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.loading = true
     try {
       await this.codex.signOut()
+      this.resetModelPicker()
       this.codexSignedIn = false
       this.connected = false
       this.clearAuthWarning()
@@ -238,7 +242,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private warnAuthentication (error: any, backend = this.codex, profileId = this.profileId): boolean {
-    if (backend.profile && backend.profile.runtime !== 'claude-code' || !isNativeAuthenticationError(error)) return false
+    if (backend.profile && backend.profile.runtime !== 'claude-code' && backend.profile.runtime !== 'antigravity' || !isNativeAuthenticationError(error)) return false
+    if (backend === this.codex && (this.models.length || this.pendingModel)) this.resetModelPicker()
     if (backend === this.codex && this.privateCodexLogin) this.codexSignedIn = false
     if (!this.authWarning) {
       this.authWarningVersion++
@@ -515,6 +520,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   apiModelDraft = ''
   apiEffortDraft = ''
   private modelListSequence = 0
+  private modelLoginRequired = false
   sendNotice = ''
   private routingTask?: RoutingTask
   private taskRoute?: TaskRouteRecord
@@ -689,6 +695,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.entries.push({ id: `installation-failed-${Date.now()}`, kind: 'system', text: this.status })
   })
   private readonly onDisconnect = (error: Error) => this.zone.run(() => {
+    this.resetModelPicker()
     this.statusRequest++
     this.statusLoading = false
     this.threadStatus = undefined
@@ -759,9 +766,20 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
   decideScheduledApproval (accept: boolean): void { this.scheduledApproval?.decide(accept) }
   get claudeCodeMode (): boolean { return this.codex.profile?.runtime === 'claude-code' }
+  get antigravityMode (): boolean { return this.codex.profile?.runtime === 'antigravity' }
   get apiMode (): boolean { return !!this.codex.profile }
   get runtimeInfo (): string { return this.codex.runtimeInfo || '' }
-  get agentLabel (): string { return this.claudeCodeMode ? this.t('Claude Code（本机登录）') : this.codex.profile?.name || 'Codex' }
+  get agentLabel (): string { return this.claudeCodeMode ? this.t('Claude Code（本机登录）') : this.antigravityMode ? this.t('Antigravity（本机登录）') : this.codex.profile?.name || 'Codex' }
+  get selectedConnectionId (): string { return this.connectingProfileId ?? this.connectionSwitchError?.profileId ?? this.profileId }
+  get connectionSelectionPending (): boolean { return this.selectedConnectionId !== this.profileId }
+  get selectedConnectionError (): string { return this.connectionSelectionPending ? this.connectionSwitchError?.message || '' : this.connectionError }
+  get selectedConnectionLabel (): string {
+    if (!this.connectionSelectionPending) return this.agentLabel
+    const id = this.selectedConnectionId
+    if (id === CLAUDE_CODE_ID) return this.t('Claude Code（本机登录）')
+    if (id === ANTIGRAVITY_ID) return this.t('Antigravity（本机登录）')
+    return this.apiProfiles.find(profile => profile.id === id)?.name || id || 'Codex'
+  }
   get settings (): AgentSettings {
     return this.connectionSettings(this.profileId, this.codex)
   }
@@ -778,6 +796,18 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         set: (target, key: keyof AgentSettings, value) => {
           if (key === 'model') target.claudeModel = value
           else if (key === 'reasoningEffort') target.claudeReasoningEffort = value
+          else (target as any)[key] = value
+          return true
+        },
+      })
+    }
+    if (id === ANTIGRAVITY_ID) {
+      if (!base.antigravityThreads) base.antigravityThreads = {}
+      return new Proxy(base, {
+        get: (target, key: keyof AgentSettings) => key === 'model' ? target.antigravityModel || '' : key === 'reasoningEffort' ? target.antigravityReasoningEffort || '' : key === 'threads' || key === 'tabToolThreads' ? target.antigravityThreads : target[key],
+        set: (target, key: keyof AgentSettings, value) => {
+          if (key === 'model') target.antigravityModel = value
+          else if (key === 'reasoningEffort') target.antigravityReasoningEffort = value
           else (target as any)[key] = value
           return true
         },
@@ -802,7 +832,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   async setApiThinking (thinking: ApiProfile['thinking'], effort: string): Promise<void> {
     const configured = this.apiProfiles.find(p => p.id === this.profileId)
     const runtime = this.codex.profile
-    if (!configured || !runtime || this.loading || this.busy || this.request || this.modelSaving) return
+    if (!configured || !runtime || this.connectionSelectionPending || this.loading || this.busy || this.request || this.modelSaving) return
     const previous = { thinking: configured.thinking, reasoningEffort: configured.reasoningEffort }
     this.modelSaving = true
     configured.thinking = thinking
@@ -834,6 +864,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
   get defaultModel (): CodexModel | undefined { return this.models.find(model => model.isDefault) }
   get otherModels (): CodexModel[] { return this.models.filter(model => !model.isDefault) }
+  get canEnterModelId (): boolean { return this.apiMode && !this.modelLoginRequired }
   get currentModel (): string {
     if (this.codex.profile) return this.codex.profile.model
     const runtime = this.codex.getThreadConfiguration?.(this.threadId)
@@ -847,8 +878,10 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     return (this.busy ? reported || this.settings.reasoningEffort : this.settings.reasoningEffort || reported) || '默认'
   }
   get modelLabel (): string {
+    if (this.connectionSelectionPending) return this.t(this.loading ? '正在连接' : '未连接')
+    if (this.codex.profile) return this.currentModel || this.t('服务商默认')
     const reported = this.codex.getThreadConfiguration?.(this.threadId)?.model || (this.threadStatus?.threadId === this.threadId && this.threadStatus.model)
-    return this.codex.profile || this.settings.model || reported ? this.currentModel : this.t(this.currentModel)
+    return this.settings.model || reported ? this.currentModel : this.t(this.currentModel)
   }
   get reasoningLabel (): string {
     if (this.codex.profile) return this.codex.profile.reasoningEffort || this.t('服务商默认')
@@ -969,7 +1002,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     const path = this.cwd.replace(/[\\/]+$/, '')
     return path.split(/[\\/]/).pop() || this.cwd || '未设置目录'
   }
-  get connectionLabel (): string { return this.loading ? '连接中' : this.connected ? (this.apiMode ? '已就绪' : '已连接') : '未连接' }
+  get connectionLabel (): string { return this.loading ? '连接中' : this.connected && !this.connectionSelectionPending ? (this.apiMode ? '已就绪' : '已连接') : '未连接' }
   get turnLabel (): string { return !this.connected ? '不可用' : this.request ? '等待确认' : this.busy ? '执行中' : '空闲' }
   get goalLabel (): string {
     return ({ active: '进行中', complete: '已完成', paused: '已暂停', blocked: '受阻', usageLimited: '用量受限', budgetLimited: '预算受限' } as Record<string, string>)[this.goalStatus] || (this.goalStatus || '无')
@@ -1018,28 +1051,45 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
   }
 
+  private resetModelPicker (): void {
+    this.modelListSequence++
+    this.modelPickerOpen = false
+    this.modelLoading = false
+    this.modelError = ''
+    this.modelLoginRequired = false
+    this.models = []
+    this.pendingModel = undefined
+    this.apiModelDraft = ''
+    this.apiEffortDraft = ''
+  }
+
   async openModelPicker (): Promise<void> {
+    if (this.connectionSelectionPending || this.loading) return
     const backend = this.codex
     const sequence = ++this.modelListSequence
     const current = () => sequence === this.modelListSequence && this.codex === backend
     this.modelPickerOpen = true
     this.modelLoading = true
     this.modelError = ''
+    this.modelLoginRequired = false
     this.pendingModel = undefined
     this.models = []
-    this.apiModelDraft = this.apiMode ? this.settings.model : ''
+    this.apiModelDraft = this.apiMode ? this.settings.model || '' : ''
     try {
       const models = await backend.listModels()
       if (current()) this.zone.run(() => { this.models = models; this.changeDetector?.detectChanges() })
     } catch (error: any) {
-      if (current()) this.zone.run(() => { this.modelError = `读取模型失败：${error.message}` })
+      if (current()) this.zone.run(() => {
+        this.modelError = this.t('读取模型失败：{0}', [this.t(error.message)])
+        this.modelLoginRequired = this.warnAuthentication(error, backend)
+      })
     } finally {
       if (current()) this.zone.run(() => { this.modelLoading = false; this.changeDetector?.detectChanges() })
     }
   }
 
   async selectModel (model: string): Promise<void> {
-    if (this.modelLoading || this.modelSaving || this.permissionsSaving || (this.apiMode && (this.busy || !!this.request))) return
+    if (this.connectionSelectionPending || this.modelLoginRequired || this.modelLoading || this.modelSaving || this.permissionsSaving || (this.apiMode && (this.busy || !!this.request))) return
     model = model.trim()
     let selected = model ? this.models.find(item => item.model === model) : this.defaultModel
     this.modelError = ''
@@ -1058,7 +1108,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async chooseModel (model: string, effort?: string, manualEffort = false): Promise<void> {
-    if (this.modelLoading || this.modelSaving || this.permissionsSaving || (this.apiMode && (this.busy || !!this.request))) return
+    if (this.connectionSelectionPending || this.modelLoginRequired || this.modelLoading || this.modelSaving || this.permissionsSaving || (this.apiMode && (this.busy || !!this.request))) return
     model = model.trim()
     if (!model) {
       const defaultModel = this.defaultModel
@@ -1111,7 +1161,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async runSlashCommand (command: string): Promise<void> {
-    if (this.routingTask) return
+    if (this.routingTask || this.connectionSelectionPending) return
     if (command === '/new' && this.busy && !this.turnId) {
       this.status = '正在启动回合，请稍后创建新会话'
       return
@@ -1242,12 +1292,15 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
     this.connectionSwitchError = undefined
     this.connectionError = ''
+    if (this.authWarning && this.authProfileId !== id) this.clearAuthWarning()
     const previous = { codex: this.codex, profileId: this.profileId, codexSignedIn: this.codexSignedIn, cliConfiguration: this.cliConfiguration, cwd: this.cwd, threadId: this.threadId, turnId: this.turnId,
-      entries: this.entries, goalStatus: this.goalStatus, latestTurnStatus: this.latestTurnStatus, sessions: this.sessions, models: this.models,
-      historyOpen: this.historyOpen, modelPickerOpen: this.modelPickerOpen, connected: this.connected, busy: this.busy, status: this.status,
+      entries: this.entries, goalStatus: this.goalStatus, latestTurnStatus: this.latestTurnStatus, sessions: this.sessions,
+      historyOpen: this.historyOpen, connected: this.connected, busy: this.busy, status: this.status,
       sessionRecoveryNotice: this.sessionRecoveryNotice,
       threadStatus: this.threadStatus, statusRateLimits: this.statusRateLimits, ordinaryUsageAllowed: this.ordinaryUsageAllowed,
       contextUsedTokens: this.contextUsedTokens, contextWindowTokens: this.contextWindowTokens, sessionTotalTokens: this.sessionTotalTokens, taskRoute: this.taskRoute, routingNotice: this.routingNotice }
+    if (!routeCheck && !handoff) this.connectingProfileId = id
+    this.resetModelPicker()
     this.loading = true
     let backend: AgentBackend | undefined
     let targetThreads: Record<string, string> | undefined
@@ -1301,11 +1354,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.goalStatus = ''
       this.latestTurnStatus = ''
       this.sessions = []
-      this.models = []
       this.sessionRecoveryNotice = ''
-      this.modelLoading = false
       this.historyOpen = false
-      this.modelPickerOpen = false
       this.clearTokenUsage()
       this.codex.client.on('event', this.onEvent)
       this.codex.client.on('connected', this.onConnected)
@@ -1352,14 +1402,17 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         await this.config.save().catch(() => undefined)
       } else if (indexesChanged) await this.config.save().catch(() => undefined)
       if (backend !== previous.codex && (backend?.profile || backend?.sessionSpace?.native)) backend.client.close()
-      this.zone.run(() => { this.connectionError = error.message; this.connectionSwitchError = { profileId: id, message: error.message } })
+      this.zone.run(() => {
+        this.connectionError = error.message
+        if (!routeCheck && !handoff) this.connectionSwitchError = { profileId: id, message: error.message }
+      })
       this.warnAuthentication(error, backend || this.codex, id)
       if (routeCheck || handoff) throw error
-    } finally { this.zone.run(() => { this.loading = false; this.changeDetector?.detectChanges() }) }
+    } finally { this.zone.run(() => { this.connectingProfileId = undefined; this.loading = false; this.changeDetector?.detectChanges() }) }
   }
 
   async reconnectAgent (): Promise<void> {
-    if (this.agents) await this.selectConnection(this.profileId, true)
+    if (this.agents) await this.selectConnection(this.selectedConnectionId, true)
     else await this.reconnect()
   }
 
@@ -1479,6 +1532,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async reconnect (preparedThreadId?: string, pendingDebug?: RoutingDebug): Promise<boolean> {
+    this.resetModelPicker()
     this.cliConfiguration = this.currentCliConfiguration
     this.statusRequest++
     this.statusLoading = false
@@ -1796,10 +1850,10 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     let remember = false
     let selectedWorkflow: TaskWorkflow | undefined
     const selected = this.selectedModelAttachments
-    if ((!text && !selected.length) || this.loading || this.request || this.routingTask || this.attachmentBusy || this.attachmentSending) return
+    if ((!text && !selected.length) || this.connectionSelectionPending || this.loading || this.request || this.routingTask || this.attachmentBusy || this.attachmentSending) return
     const emptyPrompt = !text
     if (!text) text = this.t('请分析所附文件。')
-    if (this.apiMode && !this.claudeCodeMode && !this.apiProfiles.some(profile => profile.id === this.profileId)) {
+    if (this.apiMode && !this.claudeCodeMode && !this.antigravityMode && !this.apiProfiles.some(profile => profile.id === this.profileId)) {
       this.status = '此 API 连接已移除，请选择其他连接'
       this.updateRoutingDebug(this.beginRoutingDebug(text), { error: this.t(this.status) })
       return
@@ -1816,7 +1870,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         this.resetPromptHistory()
         this.prompt = ''
         await this.openModelPicker()
-        if (!this.modelError || this.apiMode) await this.selectModel(args.join(' '))
+        if (!this.modelError || this.canEnterModelId) await this.selectModel(args.join(' '))
         return
       }
       if (['/model', '/new', '/resume', '/status', '/compact', '/workflows', '/schedules', '/remember', '/help'].includes(command.toLowerCase()) && !args.length) {
@@ -2056,12 +2110,12 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async continueTask (): Promise<void> {
-    if (!this.threadId || this.busy || this.routingTask || this.attachmentSending) return
+    if (!this.threadId || this.connectionSelectionPending || this.busy || this.routingTask || this.attachmentSending) return
     if (this.privateCodexLogin && !this.codexSignedIn) {
       this.warnAuthentication(new Error('Codex is not logged in to ChatGPT.'))
       return
     }
-    if (this.apiMode && !this.claudeCodeMode && !this.apiProfiles.some(profile => profile.id === this.profileId)) {
+    if (this.apiMode && !this.claudeCodeMode && !this.antigravityMode && !this.apiProfiles.some(profile => profile.id === this.profileId)) {
       this.status = '此 API 连接已移除，请选择其他连接'
       return
     }
@@ -2092,6 +2146,19 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.updateRoutingDebug(debug, { status: '继续失败', error: redactMemory(String(error.message || error), 500) })
       this.showSendError(error, '继续失败')
     }
+  }
+
+  get canStartNewSession (): boolean {
+    return !(this.loading || this.busy || this.routingTask || this.connectionSelectionPending ||
+      this.request || this.modelSaving || this.permissionsSaving || this.authRecovering ||
+      this.attachmentBusy || this.attachmentSending)
+  }
+
+  async startNewSession (): Promise<void> {
+    if (!this.canStartNewSession) return
+    this.closeAuthMenu()
+    this.slashMenuOpen = false
+    await this.newConversation()
   }
 
   async newConversation (): Promise<void> {

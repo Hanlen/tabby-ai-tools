@@ -22,6 +22,10 @@ export interface AgentSettings {
   claudeModel?: string
   claudeReasoningEffort?: string
   claudeThreads?: Record<string, string>
+  antigravityExecutable?: string
+  antigravityModel?: string
+  antigravityReasoningEffort?: string
+  antigravityThreads?: Record<string, string>
   executable: string
   cwd: string
   model: string

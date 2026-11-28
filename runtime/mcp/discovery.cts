@@ -23,6 +23,7 @@ export class McpDiscovery {
   installSkill (): { path: string; status: 'installed' | 'present' | 'conflict' | 'error' }[] {
     const roots = [join(this.home, '.agents', 'skills')]
     for (const client of ['.claude']) if (existsSync(join(this.home, client))) roots.push(join(this.home, client, 'skills'))
+    if (existsSync(join(this.home, '.gemini'))) roots.push(join(this.home, '.gemini', 'config', 'skills'))
     const files: Record<string, string> = {
       'SKILL.md': readFileSync(join(this.skillSource, 'SKILL.md'), 'utf8'),
       'references/connection.md': readFileSync(join(this.skillSource, 'references/connection.md'), 'utf8'),

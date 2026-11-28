@@ -293,6 +293,7 @@ test('model list includes visible models across pages and chosen model reaches t
   const calls = []
   service.client.request = async (method, params) => {
     calls.push({ method, params })
+    if (method === 'account/read') return { account: { type: 'chatgpt' }, requiresOpenaiAuth: true }
     if (method === 'model/list') return params.cursor
       ? { data: [{ model: 'model-b', displayName: 'B', hidden: false }], nextCursor: null }
       : { data: [{ model: 'model-a', displayName: 'A', hidden: false }, { model: 'hidden', hidden: true }], nextCursor: 'page-2' }
@@ -301,6 +302,28 @@ test('model list includes visible models across pages and chosen model reaches t
   assert.deepEqual((await service.listModels()).map(model => model.model), ['model-a', 'model-b'])
   await service.startTurn('thread-1', 'Do a task', '/project', { sandbox: 'workspace-write', approvalPolicy: 'on-request', model: 'model-b' })
   assert.equal(calls.at(-1).params.model, 'model-b')
+})
+
+test('Codex model discovery rejects a logged-out account before requesting the bundled catalog', async () => {
+  const service = new CodexService()
+  const calls = []
+  let status = { account: null, requiresOpenaiAuth: true }
+  service.client.request = async (method, params, beforeSend) => {
+    beforeSend?.()
+    calls.push(method)
+    return method === 'account/read' ? status : { data: [{ model: 'fixture' }] }
+  }
+  await assert.rejects(service.listModels(), /not logged in/)
+  assert.deepEqual(calls, ['account/read'])
+  status = { unexpected: true }
+  await assert.rejects(service.listModels(), /unsupported response/)
+  assert.equal(calls.includes('model/list'), false)
+  status = { account: null, requiresOpenaiAuth: false }
+  assert.equal((await service.listModels())[0].model, 'fixture', 'a configured provider may explicitly require no OpenAI account')
+  service.sessionSpace = { key: 'private:codex', engine: 'codex', native: '/private' }
+  await assert.rejects(service.listModels(), /not logged in to ChatGPT/)
+  status = { account: { type: 'apiKey' }, requiresOpenaiAuth: true }
+  await assert.rejects(service.listModels(), /not logged in to ChatGPT/)
 })
 
 test('resuming a pre-capabilities thread preserves context and upgrades tools without inference', async () => {

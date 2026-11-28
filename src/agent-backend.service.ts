@@ -13,6 +13,7 @@ import { ApiProviderAdapter } from './api-provider'
 import { apiUrl, withAbort } from './api-transport'
 import { classifyWithPi, PiBackend, probePiModel } from './pi-agent'
 import { ClaudeCodeAgent, CLAUDE_CODE_ID, claudeCodeProfile, classifyWithClaudeCode, probeClaudeCodeModel } from './claude-code-agent'
+import { AntigravityAgent, ANTIGRAVITY_ID, antigravityProfile } from './antigravity-agent'
 import { TaskMemoryService } from './task-memory.service'
 import type { ScheduledTasksService } from './scheduled-tasks.service'
 import type { AgentSettings } from './config'
@@ -41,6 +42,7 @@ export class AgentBackendFactory {
     const settings = this.config.store.codexAgent as AgentSettings
     return [{ profileId: '', name: 'Codex（本机登录）', provider: 'codex', model: settings.model || '', reasoningEffort: settings.reasoningEffort || '' },
       { profileId: CLAUDE_CODE_ID, name: 'Claude Code（本机登录）', provider: 'claude-code', model: settings.claudeModel || 'sonnet', reasoningEffort: settings.claudeReasoningEffort || '' },
+      { profileId: ANTIGRAVITY_ID, name: 'Antigravity（本机登录）', provider: 'antigravity', model: settings.antigravityModel || '', reasoningEffort: settings.antigravityReasoningEffort || '' },
       ...(settings.apiProfiles || []).map(profile => ({ profileId: profile.id, name: profile.name, provider: profile.piConnection?.mode === 'native' ? profile.piConnection.providerId : profile.piConnection ? 'pi-custom' : profile.provider, model: profile.model || '', reasoningEffort: profile.reasoningEffort || '' }))]
   }
 
@@ -166,6 +168,10 @@ export class AgentBackendFactory {
       const backend = new ClaudeCodeAgent({ ...claudeCodeProfile(this.config.store.codexAgent), ...override }, scoped, this.config.store.codexAgent.claudeExecutable || 'claude', space)
       backend.sessionThreads = spaceThreads(this.config.store.codexAgent, 'claude-code', space)
       return backend
+    }
+    if (id === ANTIGRAVITY_ID) {
+      if (!store) throw new Error('无法定位 Tabby 配置目录，Antigravity 会话需要持久化存储')
+      return new AntigravityAgent({ ...antigravityProfile(this.config.store.codexAgent), ...override }, store, this.config.store.codexAgent.antigravityExecutable || 'agy')
     }
     const configured = (this.config.store.codexAgent.apiProfiles as ApiProfile[] || []).find(profile => profile.id === id)
     if (!configured) throw new Error('找不到所选 API 连接，请重新选择')

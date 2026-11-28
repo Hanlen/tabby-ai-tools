@@ -94,6 +94,7 @@ test('Codex app-server receives a real image input and omits attachment bytes fr
   service.client.waitUntilReady = async () => {}
   let imageEnabled = false, turnInput
   service.client.request = async (method, params) => {
+    if (method === 'account/read') return { account: { type: 'chatgpt' }, requiresOpenaiAuth: true }
     if (method === 'model/list') return { data: [{ model: 'fixture', isDefault: true, inputModalities: imageEnabled ? ['text', 'image'] : ['text'] }] }
     if (method === 'turn/start') { turnInput = params.input; return { turn: { id: 'turn' } } }
     if (method === 'thread/read') return { thread: { id: 'thread', cwd: root, status: { type: 'idle' }, turns: [

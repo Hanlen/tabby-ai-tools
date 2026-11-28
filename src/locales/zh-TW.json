@@ -1185,5 +1185,12 @@
   "请等当前回合结束后发送附件": "請等候目前回合結束再傳送附件",
   "请分析所附文件。": "請分析所附檔案。",
   "当前连接无法发送附件：{0}": "目前連線無法傳送附件：{0}",
-  "会话、模型或附件已变化，请重新发送": "對話、模型或附件已變更，請重新傳送"
+  "会话、模型或附件已变化，请重新发送": "對話、模型或附件已變更，請重新傳送",
+  "Antigravity 注册、重新加载与验证": "Antigravity 註冊、重新載入與驗證",
+  "将配置合并到 ~/.gemini/config/mcp_config.json，保留其他条目。同名条目冲突时选择新名称。": "將設定合併至 ~/.gemini/config/mcp_config.json，保留其他項目。同名項目衝突時請選擇新名稱。",
+  "也可在终端运行以下命令注册免令牌连接：": "也可在終端執行以下命令註冊免權杖連線：",
+  "保存后重新加载 MCP 服务器或打开新的 Antigravity 会话。无需重启 Tabby；本机连接自动覆盖当前终端。": "儲存後重新載入 MCP 伺服器或開啟新的 Antigravity 工作階段。無需重啟 Tabby；本機連線會自動涵蓋目前終端。",
+  "先用 agy mcp list 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。": "先用 agy mcp list 確認項目，再驗證 MCP 交握與工具探索，呼叫 get_capabilities、read_skill、list_tabs 並讀取已授權終端。",
+  "Antigravity（本机登录）": "Antigravity（本機登入）",
+  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Antigravity CLI 路徑（選填，預設自動尋找 agy）"
 }

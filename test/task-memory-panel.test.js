@@ -128,6 +128,47 @@ test('non-routed Codex send falls back cleanly when model/list omits manual mode
   assert.equal(panel.taskRoute, undefined)
 })
 
+test('header new session waits for idle, prevents duplicate creation and preserves the unsent draft', async t => {
+  const { panel, sent } = await setup(t)
+  panel.prompt = 'unsent draft'
+  panel.entries = [{ kind: 'agent', text: 'previous conversation' }]
+  panel.config.store.codexAgent.threads = { [panel.cwd]: panel.threadId }
+  panel.config.save = async () => {}
+  panel.tabTools.controls$ = { value: [] }
+  let finishOpening
+  const opening = new Promise(resolve => { finishOpening = resolve })
+  const openThreadCalls = []
+  const requests = []
+  panel.codex.connect = async () => {}
+  panel.codex.openThread = cwd => { openThreadCalls.push(cwd); return opening }
+  panel.codex.interrupt = async () => assert.fail('the header must not interrupt a turn')
+  panel.codex.client.request = async (...args) => { requests.push(args) }
+  panel.turnId = 'running-turn'
+  panel.busy = true
+  assert.equal(panel.canStartNewSession, false)
+  await panel.startNewSession()
+  assert.equal(panel.threadId, 'thread')
+  assert.equal(openThreadCalls.length, 0)
+
+  panel.busy = false
+  panel.turnId = ''
+  assert.equal(panel.canStartNewSession, true)
+  const pending = panel.startNewSession()
+  assert.equal(panel.canStartNewSession, false)
+  await panel.startNewSession()
+  finishOpening('new-thread')
+  await pending
+
+  assert.deepEqual(openThreadCalls, ['/project'])
+  assert.equal(panel.threadId, 'new-thread')
+  assert.equal(panel.config.store.codexAgent.threads[panel.cwd], 'new-thread')
+  assert.deepEqual(requests, [['thread/unsubscribe', { threadId: 'thread' }]])
+  assert.deepEqual(panel.entries, [])
+  assert.equal(panel.prompt, 'unsent draft')
+  assert.equal(sent.length, 0)
+  assert.equal(panel.canStartNewSession, true)
+})
+
 test('pre-dispatch attachment failure rolls back goalStatus without writing placeholder prompt, and active routed model governs support', async t => {
   const { panel, sent } = await setup(t)
   panel.models = [

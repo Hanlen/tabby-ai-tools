@@ -22,6 +22,7 @@
 - **Interact with running programs.** Send text and keystrokes to supported foreground programs, including a terminal-based AI agent. Choose read-only access or an approval policy, stop the AI turn, or release terminal input. [Terminal controls](docs/guide.md#标签访问与终端控制)
 - **Transfer files using a connected SSH session.** Paste or drag files and screenshots into the sidebar to upload them, or ask the assistant to download a remote file. The target tab shows progress, and the plugin verifies the transfer with SHA-256. [File transfers](docs/attachments.md)
 - **Send screenshots and files to a model.** Add, paste or drop a file in the sidebar, then select which attachments to send with the message. File support depends on the active connection and model. [Model attachments](docs/attachments.md#send-attachments-to-the-sidebar-model)
+- **Choose a model by task complexity.** Optionally use a separate classifier to route new tasks to simple, medium, or hard execution tiers. Choose the connections and models for each tier. [Task routing](docs/guide.md#按任务难度自动选模)
 - **Record and reuse workflows.** Start with `/remember` to record commands and verification steps, then run the saved workflow with an alias such as `/check-app`. Workflows can use checks and AI decisions. [Workflows](docs/task-workflows.md)
 - **Schedule AI tasks.** Describe what to check, when to run it, and what to do if the check fails. Set up a one-time, interval, or daily task, then use `/schedules` to see results or pause it. Tasks run while Tabby is open. [Scheduled tasks](docs/scheduled-tasks.md)
 - **Review and resume work.** Expand tool calls to see what ran, use `/resume` to reopen a conversation for the current directory, and optionally save searchable terminal logs for tasks. [Session history](docs/guide.md#工作目录与线程) · [Task logs](docs/terminal-logs.md)
@@ -59,6 +60,7 @@ Open an SSH tab in Tabby, then open **AI Tools**. Send a request like this, usin
 1. In [Tabby](https://github.com/Eugeny/tabby), open **Settings → Plugins**, install `tabby-ai-tools`, and restart Tabby.
 2. Open **AI Tools** from the robot icon. Choose a connection or add one under **Settings → AI Tools → Connections and models**.
 3. Open the terminals you want to use. Describe the task in the sidebar and send with **Ctrl+Enter** or **Cmd+Enter**.
+4. When the sidebar is idle, click **New session** in its header to start a fresh conversation. Use `/resume` to return to a previous one.
 
 ## Model connections
 
@@ -66,9 +68,10 @@ Switch connections in the sidebar. Use `/model` to select a model and its suppor
 
 | Connection | Setup |
 | --- | --- |
-| **ChatGPT via Codex CLI** | Install Codex CLI, run `codex login` with a ChatGPT account that has Codex access, and select **Codex (local login)**. This mode uses your ChatGPT entitlement. [Codex sign-in](https://learn.chatgpt.com/docs/auth#codex-cli) |
+| **ChatGPT via Codex CLI** | Install Codex CLI, run `codex login` with a ChatGPT account that has Codex access, and select **Codex (local login)**. This mode uses your ChatGPT entitlement. [Codex sign-in](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT plan access](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code local login** | Install Claude Code. For a private session space, generate its login command in AI Tools, run it in a local terminal, then check and reconnect. [Claude Code setup](docs/claude-code.md) |
+| **Antigravity local login** | Install Google’s Antigravity CLI, run `agy acp --login` locally, and select **Antigravity (local login)**. Leaving model and reasoning blank uses the CLI defaults. [Antigravity setup](docs/antigravity.md) |
 | **OpenAI, DeepSeek, GLM, or Claude API** | Add the provider in AI Tools and enter its API key and model ID. |
 | **Kimi, Alibaba Cloud Coding Plan, or a custom endpoint** | Choose a provider preset or configure an endpoint and model. [Coding plans](docs/coding-plans.md) · [Pi and custom connections](docs/pi.md) |
 
-[Development](docs/development.md)
+[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png) · [Development](docs/development.md)

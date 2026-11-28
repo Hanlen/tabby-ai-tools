@@ -959,6 +959,7 @@ test('selecting Codex default saves its concrete model for an existing session',
   const panel = new CodexPanelComponent({ store: { codexAgent: settings }, save: async () => {} }, {
     client: {}, listModels: async () => [{ model: 'new-default', displayName: 'Default', isDefault: true }],
   }, { run: callback => callback() }, {}, fakeTabTools)
+  panel.loading = false
   await panel.openModelPicker()
   await panel.chooseModel('')
   assert.equal(settings.model, 'new-default')
@@ -974,6 +975,7 @@ test('selecting a model waits for its supported thinking level before saving bot
   const panel = new CodexPanelComponent({ store: { codexAgent: settings }, save: async () => { saved++ } }, {
     client: {}, listModels: async () => [model],
   }, { run: callback => callback() }, {}, fakeTabTools)
+  panel.loading = false
   await panel.openModelPicker()
   await panel.selectModel('new-model')
   assert.equal(panel.pendingModel, model)
@@ -1241,10 +1243,13 @@ test('returning to Codex after a missing Claude CLI dismisses only the failed sw
   const entries = panel.entries
   await panel.selectConnection('claude-code')
   assert.match(panel.connectionError, /Claude Code CLI not found/)
+  assert.equal(panel.selectedConnectionId, 'claude-code')
+  assert.equal(panel.modelLabel, panel.t('未连接'))
   assert.equal(panel.profileId, '')
   assert.equal(panel.codex, original)
   await panel.selectConnection('')
   assert.equal(panel.connectionError, '')
+  assert.equal(panel.selectedConnectionId, '')
   assert.equal(panel.threadId, 'codex-session')
   assert.equal(panel.entries, entries)
   assert.equal(panel.connected, true)
@@ -1258,6 +1263,58 @@ test('returning to Codex after a missing Claude CLI dismisses only the failed sw
   panel.connectionError = 'Current Codex connection failed'
   await panel.selectConnection('')
   assert.equal(panel.connectionError, 'Current Codex connection failed', 'do not dismiss errors belonging to the active backend')
+})
+
+test('an unauthenticated provider stays selected, discards late models from Codex, and retries the same target without replay', async () => {
+  const { EventEmitter } = require('node:events')
+  let finishList
+  let loggedIn = false, imports = 0, sends = 0, listCalls = 0
+  const context = { messages: [{ role: 'user', content: 'Keep my work' }] }
+  const original = {
+    client: new EventEmitter(),
+    listModels: () => { listCalls++; return new Promise(resolve => { finishList = resolve }) },
+    exportContext: async () => context,
+    startTurn: async () => { sends++ },
+  }
+  const antigravity = {
+    profile: { id: 'antigravity', runtime: 'antigravity', model: '', threads: {} },
+    client: Object.assign(new EventEmitter(), { close () {} }),
+    connect: async () => { if (!loggedIn) throw new Error('Authentication required') },
+    importContext: async value => { assert.equal(value, context); imports++; return 'new-thread' },
+    listModels: async () => [{ model: 'gemini-model' }],
+  }
+  const factory = { defaultProfileId: '', create: id => id === 'antigravity' ? antigravity : original }
+  const panel = new CodexPanelComponent({ store: { codexAgent: { threads: {}, model: 'codex-model' } } },
+    original, { run: fn => fn() }, {}, fakeTabTools, factory)
+  Object.assign(panel, { loading: false, connected: true, cwd: '/project', threadId: 'codex-session', prompt: 'Draft' })
+  panel.reconnect = async id => { panel.threadId = id; return true }
+  const oldList = panel.openModelPicker()
+  const switching = panel.selectConnection('antigravity')
+  assert.equal(panel.selectedConnectionId, 'antigravity')
+  assert.equal(panel.modelLabel, panel.t('正在连接'))
+  await switching
+  assert.equal(panel.modelLabel, panel.t('未连接'))
+  assert.equal(panel.authAgentLabel, 'Antigravity')
+  assert.equal(panel.threadId, 'codex-session')
+  finishList([{ model: 'codex-model' }])
+  await oldList
+  await panel.openModelPicker()
+  await panel.send()
+  assert.equal(listCalls, 1)
+  assert.equal(panel.modelPickerOpen, false)
+  assert.equal(panel.modelLoading, false)
+  assert.deepEqual(panel.models, [])
+  assert.equal(panel.prompt, 'Draft')
+  assert.equal(sends, 0)
+  assert.equal(imports, 0)
+  loggedIn = true
+  await panel.reconnectAgent()
+  assert.equal(panel.profileId, 'antigravity')
+  assert.equal(panel.modelLabel, panel.t('服务商默认'))
+  assert.equal(imports, 1)
+  assert.equal(sends, 0)
+  await panel.openModelPicker()
+  assert.deepEqual(panel.models, [{ model: 'gemini-model' }])
 })
 
 function navigationPanel (getGoal = async () => null) {

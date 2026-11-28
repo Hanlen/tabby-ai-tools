@@ -1,3 +1,11 @@
+# 1.2.0 release validation
+
+This release adds the sidebar New session action, Antigravity local login, attachment messages, optional task routing, connection-aware model selection and MCP transport improvements. Review corrected the settings template scope for saved API connections and Antigravity's automatic approval of native ACP permission requests. The ACP client also checks the negotiated protocol version before accessing sessions.
+
+The test suite exercises the genuine application code with local CLI and HTTP fixtures. The header test covers idle gating, duplicate clicks, preservation of unsent text and zero model requests. The Antigravity process tests cover login checks, default and explicit model selection, attachment content, native session resumption without replay, incompatible protocol versions and native permission cancellation. Both README files were rendered and their links checked against the source tree. The synchronized SVG and PNG were reviewed at 1800 × 2600, and the animated robot and reduced-motion fallback were inspected.
+
+Codex default discovery and process fixtures cover empty and bare selectors, helper version checks, removal during launch, bounded idle recovery, tool RPC, stop and no replay. Claude local independently tests original-selector resolution, native and npm launchers, model-list authentication, MCP tool round trips, stop and session retention. Fixture results do not establish actual account entitlements or end-to-end behavior. Any Linux Electron, three-platform CI, package installation and registry results are reported separately on the GitHub Release. Real Windows/macOS desktop, user-account model execution and user SSH acceptance are outside this release's automated checks.
+
 # Claude private-space authentication — 2026-11-15 (unreleased)
 
 Claude Code now owns login and token refresh in the selected `CLAUDE_CONFIG_DIR`; Tabby no longer reads, imports or overwrites its system OAuth cache. The authentication warning generates a selectable/copyable official login command for the failed connection, followed by a login check and reconnect. Active turns and pending interactions block recovery. History, native session references and drafts are retained without inference or tool replay. Generating a command never executes it.

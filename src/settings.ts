@@ -615,7 +615,9 @@ export class CodexSettingsComponent implements OnDestroy {
     profile.apiKeyEnv = PROVIDER_ENV[provider]
     profile.apiFormat = 'chat-completions'
     if (provider !== 'custom' && apiKeySource(profile) === 'none') profile.keySource = 'direct'
-    profile.model = provider === 'custom' ? profile.model : provider === 'kimi' ? 'kimi-k3.1-pro' : provider === 'kimi-coding' ? 'kimi-for-coding' : provider === 'bailian-coding' ? 'qwen3.7-plus' : ''
+    if (provider !== 'custom' || !customUrl) {
+      profile.model = provider === 'kimi' ? 'kimi-k3.1-pro' : provider === 'kimi-coding' ? 'kimi-for-coding' : provider === 'bailian-coding' ? 'qwen3.7-plus' : ''
+    }
     if (this.providerRegions[provider]) profile.maxOutputTokens = 32768
     profile.thinking = 'default'
     profile.reasoningEffort = ''

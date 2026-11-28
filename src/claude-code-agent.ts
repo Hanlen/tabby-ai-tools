@@ -140,6 +140,7 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
 export class ClaudeCodeAgent extends ApiAgent {
   private executable = ''
   private selectedExecutable = ''
+  private selectedCwd = ''
   private discovery?: AbortController
   private connecting?: { key: string; ready: Promise<void> }
   private hostWindow?: Window
@@ -168,6 +169,7 @@ export class ClaudeCodeAgent extends ApiAgent {
         if (controller.signal.aborted) throw new Error('请求已停止')
         this.executable = resolved
         this.selectedExecutable = executable
+        this.selectedCwd = cwd
         await super.connect(settings)
       } finally {
         if (this.discovery === controller) { this.discovery = undefined; this.connecting = undefined }
@@ -191,11 +193,15 @@ export class ClaudeCodeAgent extends ApiAgent {
     await this.connect(settings)
   }
   async listModels (): Promise<CodexModel[]> {
-    // Official aliases, not a claim that an account is entitled to every model.
-    return [...new Set([this.profile.model, 'sonnet', 'opus', 'haiku'])].map(model => ({ model, displayName: model,
-      description: 'Claude Code model alias; availability follows your account. Custom model IDs can be entered manually.',
-      isDefault: model === this.profile.model, defaultReasoningEffort: '',
-      supportedReasoningEfforts: modelReasoningEfforts(this.profile, model).map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })) }))
+    return this.discoverModels(async signal => {
+      if (this.sessionSpace) await prepareSessionSpace(this.sessionSpace)
+      await inspectClaudeCode(this.selectedExecutable || this.configuredExecutable, this.selectedCwd || os.homedir(), signal, sessionEnvironment(this.sessionSpace, process.env))
+      // Official aliases are candidate IDs. Account entitlements are checked on use.
+      return [...new Set([this.profile.model, 'sonnet', 'opus', 'haiku'])].map(model => ({ model, displayName: model,
+        description: 'Claude Code model alias; availability follows your account. Custom model IDs can be entered manually.',
+        isDefault: model === this.profile.model, defaultReasoningEffort: '',
+        supportedReasoningEfforts: modelReasoningEfforts(this.profile, model).map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })) }))
+    })
   }
   protected async createAdapter (session: ApiSession, _settings: AgentSettings, call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>): Promise<ApiProviderAdapter> {
     if (!this.executable || this.windowUnloaded) throw new Error('Claude Code 尚未连接，请重新连接')

@@ -68,6 +68,7 @@
           option(value='codex') Codex CLI · config.toml
           option(value='cursor') Cursor · mcp.json
           option(value='claude') Claude Code · JSON
+          option(value='antigravity') Google Antigravity · mcp_config.json
         p.mcp-muted(*ngIf='localConnection') {{t("将地址配置合并到客户端的个人配置。已有旧配置时，移除该连接的 Authorization 或令牌环境变量设置。")}}
         p.mcp-muted {{t("生成或复制配置不会自动注册客户端，也不代表 MCP 握手成功。")}}
         p.mcp-muted(*ngIf='!localConnection') {{t("凭据仅在此处临时显示。请将片段手动合并到所选客户端的个人配置；保留其他条目，名称冲突时使用新名称。插件不会改写客户端文件。")}}
@@ -85,6 +86,16 @@
                 code codex mcp add tabby --url {{state.endpoint}}
             li {{t("保存后重新加载 MCP 客户端或在当前任务结束后打开新的 Codex 会话。无需重启 Tabby；本机连接自动覆盖当前终端，令牌客户端重启后需重新授权。")}}
             li {{t("先用 codex mcp list --json 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。HTTP 响应或最近请求时间不能代替这些验证。")}}
+        details(*ngIf='kind === "antigravity"')
+          summary {{t("Antigravity 注册、重新加载与验证")}}
+          ol.mcp-muted
+            li
+              span {{t("将配置合并到 ~/.gemini/config/mcp_config.json，保留其他条目。同名条目冲突时选择新名称。")}}
+              ng-container(*ngIf='localConnection')
+                p {{t("也可在终端运行以下命令注册免令牌连接：")}}
+                code agy mcp add tabby {{state.endpoint}}
+            li {{t("保存后重新加载 MCP 服务器或打开新的 Antigravity 会话。无需重启 Tabby；本机连接自动覆盖当前终端。")}}
+            li {{t("先用 agy mcp list 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。")}}
       p.mcp-muted(*ngIf='!localConnection && !configuration') {{t("如需再次复制配置，请轮换凭据；旧凭据会立即失效。")}}
     details.mcp-legacy
       summary {{t("独立令牌客户端（可选）")}}

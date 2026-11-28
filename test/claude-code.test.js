@@ -797,6 +797,7 @@ test('Claude login recovery rejects active turns and preserves native session on
   f.agent.sessionSpace = { engine: 'claude-code', key: 'private', root: path.join(f.root, 'private'), native: path.join(f.root, 'private', 'native') }
   await f.agent.connect(f.settings)
   const id = await f.agent.openThread(f.root, f.settings)
+  assert.ok((await f.agent.listModels()).some(model => model.model === 'sonnet'))
   const finished = done(f.agent)
   const turn = await f.agent.startTurn(id, 'do not replay', f.root, f.settings)
   await waitFor(() => fs.existsSync(path.join(f.root, 'capture.json')))
@@ -810,6 +811,7 @@ test('Claude login recovery rejects active turns and preserves native session on
   await f.agent.resumeThread(id, f.root, f.settings)
   await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ loggedIn: false }))
   const capture = fs.readFileSync(path.join(f.root, 'capture.json'), 'utf8')
+  await assert.rejects(f.agent.listModels(), /not logged in/)
   await assert.rejects(f.agent.refreshAuthentication(f.settings), /not logged in/)
   assert.deepEqual((await f.store.load(id)).claudeSession, before.claudeSession)
   assert.equal(fs.readFileSync(path.join(f.root, 'capture.json'), 'utf8'), capture)

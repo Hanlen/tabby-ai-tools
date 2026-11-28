@@ -8,8 +8,9 @@ Node installation or proxy process for the user to manage.
 
 ## Connect a client
 
-The unreleased source adds **local connections without a token**. Published
-v1.0.0 packages use the optional named-client credential flow described below.
+**Local connections without a token** are available since v1.1.0. v1.2.0 adds an
+Antigravity configuration format, native SSH execution and confirmed SFTP
+transfers. The v1.0.0 package uses the named-client credential flow.
 
 1. Open **Settings → AI Tools → External AI connections (MCP)**. The service is
    disabled by default. Enable it and wait for **Service running** and an endpoint.
@@ -111,6 +112,7 @@ Use the actual configuration space for the client you intend to connect:
 | Codex CLI | TOML `mcp_servers.tabby` with `url`; optional bearer connections also use `http_headers`. Normally `~/.codex/config.toml`, or the selected custom `CODEX_HOME/config.toml`. [Official configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli). |
 | Cursor | JSON `mcpServers.tabby` with `url`; optional bearer connections also use `headers`. Normally `~/.cursor/mcp.json`. [Official configuration](https://cursor.com/docs/mcp). |
 | Claude Code | JSON `mcpServers.tabby` with `type: "http"` and `url`; optional bearer connections also use `headers`. Merge into user-scope configuration in `~/.claude.json`, respecting the client's configured location. [Official scopes and configuration](https://code.claude.com/docs/en/mcp). |
+| Google Antigravity | JSON `mcpServers.tabby` with `url`; optional bearer connections also use `headers`. Merge into `~/.gemini/config/mcp_config.json`, or run `agy mcp add tabby http://127.0.0.1:PORT/mcp` (verify with `agy mcp list`). Global skills install to `~/.gemini/config/skills/tabby-mcp`. [Official MCP configuration](https://antigravity.google/docs/mcp). |
 
 Do not replace an existing configuration file with a snippet or commit a credential
 into project configuration. Automatic merge, backups and recovery helpers are

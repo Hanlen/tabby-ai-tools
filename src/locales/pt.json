@@ -1185,5 +1185,12 @@
   "请等当前回合结束后发送附件": "Aguarde o fim do turno atual para enviar anexos",
   "请分析所附文件。": "Analise os arquivos anexados.",
   "当前连接无法发送附件：{0}": "Esta conexão não pode enviar o anexo: {0}",
-  "会话、模型或附件已变化，请重新发送": "A conversa, o modelo ou os anexos mudaram. Envie novamente."
+  "会话、模型或附件已变化，请重新发送": "A conversa, o modelo ou os anexos mudaram. Envie novamente.",
+  "Antigravity 注册、重新加载与验证": "Registro, recarregamento e verificação no Antigravity",
+  "将配置合并到 ~/.gemini/config/mcp_config.json，保留其他条目。同名条目冲突时选择新名称。": "Mescle a configuração em ~/.gemini/config/mcp_config.json mantendo as entradas existentes. Escolha outro nome se houver conflito.",
+  "也可在终端运行以下命令注册免令牌连接：": "Ou execute o comando a seguir no terminal para registrar a conexão sem token:",
+  "保存后重新加载 MCP 服务器或打开新的 Antigravity 会话。无需重启 Tabby；本机连接自动覆盖当前终端。": "Após salvar, recarregue os servidores MCP ou abra uma nova sessão do Antigravity. Não é necessário reiniciar o Tabby; a conexão local cobre automaticamente os terminais atuais.",
+  "先用 agy mcp list 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。": "Confirme a entrada com agy mcp list, depois verifique o handshake MCP e a descoberta de ferramentas chamando get_capabilities, read_skill, list_tabs e lendo um terminal autorizado.",
+  "Antigravity（本机登录）": "Antigravity (login local)",
+  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Caminho do Antigravity CLI (opcional, detecta agy automaticamente por padrão)"
 }

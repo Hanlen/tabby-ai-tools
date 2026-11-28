@@ -342,7 +342,7 @@ test('copy-only client configs preserve credentials as headers and reject non-lo
   const token = 'a'.repeat(43), url = 'http://127.0.0.1:34567/mcp'
   const toml = mcpClientConfig('codex', url, token)
   assert.match(toml, /http_headers/); assert.ok(!toml.includes('command ='))
-  for (const kind of ['cursor', 'claude']) {
+  for (const kind of ['cursor', 'claude', 'antigravity']) {
     const item = JSON.parse(mcpClientConfig(kind, url, token)).mcpServers.tabby
     assert.equal(item.url, url); assert.equal(item.headers.Authorization, 'Bearer ' + token)
     assert.equal(item.type, kind === 'claude' ? 'http' : undefined)
@@ -353,7 +353,7 @@ test('copy-only client configs preserve credentials as headers and reject non-lo
 test('token-free client configs need only the local URL and reject malformed supplied tokens', () => {
   const url = 'http://127.0.0.1:34567/mcp'
   assert.equal(mcpClientConfig('codex', url), `[mcp_servers.tabby]\nurl = "${url}"\n`)
-  for (const kind of ['cursor', 'claude']) {
+  for (const kind of ['cursor', 'claude', 'antigravity']) {
     const entry = JSON.parse(mcpClientConfig(kind, url)).mcpServers.tabby
     assert.equal(entry.url, url); assert.equal(entry.headers, undefined)
   }

@@ -22,6 +22,7 @@
 - **与正在运行的程序交互。** 向支持的前台程序发送文本和按键，包括终端中运行的 AI Agent。可以设置只读或操作审批，点击「停止」中断 AI 回合，点击「释放」取回终端输入权。 [终端控制](docs/guide.md#标签访问与终端控制)
 - **通过已有 SSH 会话传文件。** 粘贴或拖入文件、截图后可让 AI 上传，也可以让它从远端下载文件。目标标签页显示进度，插件用 SHA-256 校验传输结果。 [文件传输](docs/attachments.md)
 - **把截图和文件发给模型。** 在侧栏添加、粘贴或拖入文件，勾选要随消息发送的附件。可发送的格式取决于当前连接和模型。 [模型附件](docs/attachments.md#send-attachments-to-the-sidebar-model)
+- **按任务难度自动选模。** 可选用独立模型判断新任务难度，再交给简单、中等或困难档对应的连接和模型执行。 [任务分配](docs/guide.md#按任务难度自动选模)
 - **录制并复用工作流。** 用 `/remember` 开始录制命令和验证步骤，完成后设置别名，下次直接发送 `/check-app` 之类的命令。流程可执行预设检查，也能在需要时交给 AI 判断。 [工作流](docs/task-workflows.md)
 - **设置定时 AI 任务。** 在对话中说明执行时间、检查目标和异常处理规则，支持单次、按间隔或每日执行。用 `/schedules` 查看记录或暂停。任务在 Tabby 打开时运行。 [定时任务](docs/scheduled-tasks.md)
 - **查看记录并恢复会话。** 展开工具调用查看执行过程，用 `/resume` 恢复当前目录的历史会话，也可开启任务终端日志，供以后查看和搜索。 [会话历史](docs/guide.md#工作目录与线程) · [终端日志](docs/terminal-logs.md)
@@ -59,6 +60,7 @@
 1. 在 [Tabby](https://github.com/Eugeny/tabby) 打开 **设置 → 插件**，安装 `tabby-ai-tools` 后重启。
 2. 点击机器人图标打开 **AI Tools**。选择已有连接，或在 **设置 → AI Tools → 连接与模型** 中添加。
 3. 打开需要使用的终端，在侧栏描述任务，按 **Ctrl+Enter** 或 **Cmd+Enter** 发送。
+4. 侧栏空闲时，点击顶部的 **新会话** 开始新对话。输入 `/resume` 可回到之前的会话。
 
 ## 模型连接
 
@@ -66,9 +68,10 @@
 
 | 连接方式 | 配置 |
 | --- | --- |
-| **ChatGPT 订阅 → Codex CLI** | 安装 Codex CLI，运行 `codex login`，用有 Codex 权限的 ChatGPT 账号登录，然后选择 **Codex（本机登录）**。此模式使用 ChatGPT 账号权益。 [Codex 登录说明](https://learn.chatgpt.com/docs/auth#codex-cli) |
+| **ChatGPT 订阅 → Codex CLI** | 安装 Codex CLI，运行 `codex login`，用有 Codex 权限的 ChatGPT 账号登录，然后选择 **Codex（本机登录）**。此模式使用 ChatGPT 账号权益。 [Codex 登录说明](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT 套餐权益](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code 本机登录** | 安装 Claude Code。使用独立会话空间时，在 AI Tools 生成该空间的登录命令，在本地终端完成登录，再检查并重连。 [Claude Code 配置](docs/claude-code.md) |
+| **Antigravity 本机登录** | 安装 Google Antigravity CLI，在本机运行 `agy acp --login` 后选择 **Antigravity（本机登录）**。模型和推理强度留空时沿用 CLI 默认值。 [Antigravity 配置](docs/antigravity.md) |
 | **OpenAI、DeepSeek、GLM、Claude API** | 在 AI Tools 添加对应供应商，填写 API Key 和模型 ID。 |
 | **Kimi、阿里云 Coding Plan 或自定义服务** | 选择供应商预设，或填写自定义服务地址和模型。 [Coding Plan 配置](docs/coding-plans.md) · [Pi 和自定义连接](docs/pi.md) |
 
-[开发说明](docs/development.md)
+[界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png) · [开发说明](docs/development.md)
