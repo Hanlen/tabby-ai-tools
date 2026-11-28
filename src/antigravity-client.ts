@@ -1,14 +1,9 @@
-import { spawn, ChildProcessWithoutNullStreams } from 'child_process'
-import { spawn as spawnWindowsLauncher } from 'cross-spawn'
 import * as os from 'os'
 import * as path from 'path'
-import * as readline from 'readline'
 import { executableFile, environmentValue, normalizeExecutable, ExecutableContext } from './codex-executable'
-import { terminateCodexProcess } from './codex-process'
-import { redactMemory } from './task-memory'
+import { AcpClient, AcpClientOptions, AcpInitializeResult, AcpSessionResult } from './acp-client'
 
-const protocolVersion = 1
-const clientInfo = { name: 'tabby-ai-tools', version: require('../package.json').version as string }
+export { AcpSessionResult, acpSelectOption, acpSelectValues } from './acp-client'
 
 /** Resolve the user's own Antigravity CLI (`agy`); never download a binary or read credentials. */
 export function resolveAntigravityExecutable (configured = '', context: ExecutableContext = {}): string {
@@ -38,153 +33,13 @@ export function resolveAntigravityExecutable (configured = '', context: Executab
   throw new Error('找不到 Antigravity CLI（agy）；请先安装官方 CLI，或在 Settings → AI Tools → Antigravity 中填写有效的可执行文件路径。')
 }
 
-export interface AcpInitializeResult {
-  protocolVersion: number
-  agentInfo?: { name?: string; version?: string }
-  agentCapabilities?: Record<string, any>
-}
-
-interface AcpSelectValue { value: string; name: string; description?: string }
-interface AcpSelectOption {
-  id: string
-  category?: string
-  type: 'select'
-  currentValue: string
-  options: (AcpSelectValue | { options: AcpSelectValue[] })[]
-}
-
-export interface AcpSessionResult {
-  sessionId?: string
-  configOptions?: AcpSelectOption[]
-  models?: {
-    currentModelId?: string
-    availableModels: { modelId: string; name: string; description?: string }[]
-  }
-}
-
-export function acpSelectOption (session: AcpSessionResult, category: 'model' | 'thought_level'): AcpSelectOption | undefined {
-  return session?.configOptions?.find(option => option.type === 'select' && (option.category === category || option.id === category))
-}
-
-export function acpSelectValues (option?: AcpSelectOption): AcpSelectValue[] {
-  return (option?.options || []).flatMap(value => 'options' in value ? value.options : [value])
-}
-
-export interface AcpClientOptions {
-  executable: string
-  cwd: string
-  env?: NodeJS.ProcessEnv
-  args?: string[]
-  onNotification?: (method: string, params: any) => void
-  onPermissionRequest?: (params: any) => string | null | undefined
-}
-
-/** Minimal JSON-RPC 2.0 stdio client for `agy acp --stdio`. */
-export class AntigravityAcpClient {
-  private child: ChildProcessWithoutNullStreams
-  private lines: readline.Interface
-  private nextId = 0
-  private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
-  private closed = false
-  private stopping?: Promise<void>
-  private stderr = ''
-
-  constructor (private options: AcpClientOptions) {
-    const launch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(options.executable) ? spawnWindowsLauncher : spawn
-    this.child = launch(options.executable, ['acp', '--stdio', ...(options.args || [])], {
-      cwd: options.cwd,
-      env: options.env || process.env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-    }) as ChildProcessWithoutNullStreams
-    this.child.stderr.on('data', chunk => { this.stderr = (this.stderr + chunk.toString('utf8')).slice(-8000) })
-    this.child.stdin.on('error', (error: NodeJS.ErrnoException) => { if (!this.closed && error.code !== 'EPIPE') this.failAll(error) })
-    this.child.on('error', error => this.failAll(error))
-    this.child.once('close', (code, signal) => {
-      this.closed = true
-      this.failAll(new Error(`Antigravity ACP 退出（${code ?? signal}）${this.stderr.trim() ? `：${redactMemory(this.stderr.trim(), 1000)}` : ''}`))
-    })
-    this.lines = readline.createInterface({ input: this.child.stdout })
-    this.lines.on('line', line => this.receive(line))
-  }
-
-  private failAll (error: Error): void {
-    for (const entry of this.pending.values()) { clearTimeout(entry.timer); entry.reject(error) }
-    this.pending.clear()
-  }
-
-  private send (message: object): void {
-    if (this.closed || !this.child.stdin.writable) return
-    this.child.stdin.write(JSON.stringify(message) + '\n')
-  }
-
-  private receive (line: string): void {
-    if (!line.trim()) return
-    let message: any
-    try { message = JSON.parse(line) } catch { return }
-    if (message.id !== undefined && !message.method) {
-      const pending = this.pending.get(message.id)
-      if (!pending) return
-      this.pending.delete(message.id)
-      clearTimeout(pending.timer)
-      if (message.error) pending.reject(new Error(redactMemory(String(message.error.message || 'Antigravity ACP error'), 2000)))
-      else pending.resolve(message.result)
-      return
-    }
-    if (message.method && message.id !== undefined) {
-      // Only session-scoped Tabby MCP tools pass through ACP permission checks;
-      // Tabby's own MCP tool handlers enforce sandbox and user approval policy.
-      if (message.method === 'session/request_permission') {
-        let optionId: string | null | undefined
-        try { optionId = this.options.onPermissionRequest?.(message.params) } catch { optionId = undefined }
-        this.send({
-          jsonrpc: '2.0',
-          id: message.id,
-          result: {
-            outcome: typeof optionId === 'string' && optionId
-              ? { outcome: 'selected', optionId }
-              : { outcome: 'cancelled' },
-          },
-        })
-      } else {
-        this.send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not supported' } })
-      }
-      return
-    }
-    if (message.method) this.options.onNotification?.(message.method, message.params)
-  }
-
-  async initialize (): Promise<AcpInitializeResult> {
-    const info = await this.request('initialize', { protocolVersion, clientInfo, clientCapabilities: {} }, 15000)
-    if (info?.protocolVersion !== protocolVersion) throw new Error('Antigravity ACP 需要协议版本 1')
-    return info
-  }
-
-  request (method: string, params: any = {}, timeoutMs = 120000): Promise<any> {
-    if (this.closed || !this.child.stdin.writable) return Promise.reject(new Error('Antigravity ACP 进程不可用'))
-    const id = ++this.nextId
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(new Error(`Antigravity ACP 请求超时（${method}）`))
-      }, timeoutMs)
-      this.pending.set(id, { resolve, reject, timer })
-      this.send({ jsonrpc: '2.0', id, method, params })
-    })
-  }
-
-  notify (method: string, params: any = {}): void {
-    this.send({ jsonrpc: '2.0', method, params })
+export class AntigravityAcpClient extends AcpClient {
+  constructor (options: Omit<AcpClientOptions, 'name' | 'args' | 'includeRemoteDiagnostics'> & { args?: string[] }) {
+    super({ ...options, name: 'Antigravity', args: ['acp', '--stdio', ...(options.args || [])], includeRemoteDiagnostics: true })
   }
 
   close (): Promise<void> {
-    if (this.stopping) return this.stopping
-    this.lines.close()
-    this.failAll(new Error('Antigravity ACP 已关闭'))
-    this.stopping = terminateCodexProcess(this.child, { closed: this.closed }).catch(() => undefined)
-    return this.stopping
+    return super.close().catch(() => undefined)
   }
 }
 
