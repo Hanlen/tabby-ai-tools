@@ -215,6 +215,9 @@
 }
 .codex-attachment-thumbnail { padding: 0; border: 0; border-radius: 4px; background: transparent; cursor: zoom-in; }
 .codex-attachment-thumbnail:focus-visible, .codex-image-preview button:focus-visible { outline: 2px solid var(--theme-fg, currentColor); outline-offset: 3px; }
+.codex-message-images { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+.codex-message-image { display:inline-flex; align-items:center; gap:6px; max-width:100%; min-height:32px; text-align:start; }
+.codex-message-image span { min-width:0; overflow-wrap:anywhere; }
 .codex-image-preview { box-sizing: border-box; width: max-content; max-width: 90vw; max-height: 90vh; padding: 12px; border: 1px solid var(--theme-fg-more, #777); border-radius: 8px; background: var(--theme-bg, #222); color: var(--theme-fg, #eee); overflow: auto; }
 .codex-image-preview::backdrop { background: rgba(0, 0, 0, .7); }
 .codex-image-preview-content { display: flex; flex-direction: column; gap: 12px; min-width: 0; }

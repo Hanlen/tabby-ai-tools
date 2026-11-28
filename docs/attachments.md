@@ -4,7 +4,7 @@ Choose **Add attachments**, paste a screenshot or copied file with **Ctrl+V** (*
 
 ## Send attachments to the sidebar model
 
-**Send with message** selects attachments for the next turn on the current connection. Adding a file in the composer selects it. Files downloaded over SSH and files already in the cache stay unselected until you choose them. You can send attachments by themselves or with a prompt. A message with attachments uses the current connection and skips automatic task classification. The cache retains sent files so you can select them again or transfer them over SSH.
+**Send with message** selects attachments for the next turn on the current connection. Adding a file in the composer selects it. Files downloaded over SSH and files already in the cache stay unselected until you choose them. You can send attachments by themselves or with a prompt. A message with attachments uses the current connection and skips automatic task classification. A submitted image moves to its message and frees a slot in the composer. Click the image name in that message to open it, including after reopening the conversation. Other cached files remain available for the next message or an SSH transfer.
 
 | File | Connections |
 | --- | --- |
@@ -12,7 +12,7 @@ Choose **Add attachments**, paste a screenshot or copied file with **Ctrl+V** (*
 | UTF-8 text, including code, logs, Markdown and CSV | All sidebar backends. The model receives the file contents with its name. |
 | PDF | OpenAI Responses and Claude Messages, including compatible custom Responses endpoints. Use a model that supports document input. |
 
-The model input limit is 6 MiB per message, with up to 128 KiB per text file and 256 KiB of text files per message. The selected service may impose smaller limits. Files outside the supported formats can still use the SSH transfer workflow. Attachment history is stored with the conversation so the same connection can continue it. Cross-connection handoff carries the names and available conversation text. Removing a cached file does not remove it from messages already submitted to a model.
+The model input limit is 6 MiB per message, with up to 128 KiB per text file and 256 KiB of text files per message. The selected service may impose smaller limits. Files outside the supported formats can still use the SSH transfer workflow. Tabby keeps a local reference to each submitted image by conversation and turn. The preview stays available after restoring or switching connections while that local image exists. Supported image data still present in older API or Codex histories can also be opened. Older records with only a filename keep their text. Cross-connection handoff sends the new model filenames and conversation text. Removing a staged file does not change messages already submitted to a model.
 
 ## Transfer attachments using SSH
 
@@ -28,7 +28,7 @@ An upload accepts an attachment ID from the current conversation. Its optional `
 
 Transport order is the existing connection's SFTP, independent SSH exec with raw byte streams, independent exec with base64, then framed base64 in a positively identified idle Shell. Only a missing capability permits fallback. Permission errors, full disks, checksum failures and ambiguous results do not bypass those checks by trying another transport. Independent channels reuse SSH authentication and jump-host handling, without X11, a separate login, a file panel or a remote Agent installation.
 
-Where independent exec is available, SFTP uploads create their private directory with `umask 077` on that connection, avoiding a directory SETSTAT incompatibility in the host's russh 0.1.38. File contents still use SFTP. SFTP verifies uploads by streaming them back and comparing SHA-256. Downloads reread the source and compare metadata and digest before publishing the local cache entry. Exec and PTY modes require an existing POSIX Shell, `base64` where used, and `sha256sum` or `shasum`; no runtime is installed. Limits are 100 MiB per file, 20 MiB / 40 million pixels per composer image, and eight attachments / 200 MiB per conversation. Transfers have a two-minute timeout. Payload capture is separate from ordinary screen snapshots.
+Where independent exec is available, SFTP uploads create their private directory with `umask 077` on that connection, avoiding a directory SETSTAT incompatibility in the host's russh 0.1.38. File contents still use SFTP. SFTP verifies uploads by streaming them back and comparing SHA-256. Downloads reread the source and compare metadata and digest before publishing the local cache entry. Exec and PTY modes require an existing POSIX Shell, `base64` where used, and `sha256sum` or `shasum`; no runtime is installed. Limits are 100 MiB per file, 20 MiB / 40 million pixels per composer image, and eight staged attachments / 200 MiB per conversation. Transfers have a two-minute timeout. Payload capture is separate from ordinary screen snapshots.
 
 ## Remote Codex and other terminal Agents
 

@@ -15,7 +15,7 @@ import { CodexTerminalOutputService } from './terminal-output.service'
 import { ControlledTab, TabbyTabToolsService } from './tab-tools'
 import { UserQuestion, answersComplete, formatAnswers, isUserInputMethod } from './user-input'
 import { ChatScroll } from './chat-scroll'
-import { ChatEntry, activityEntry, thinkingText } from './chat-activity'
+import { ChatEntry, ChatImage, activityEntry, thinkingText } from './chat-activity'
 import { AgentBackendFactory } from './agent-backend.service'
 import { AgentBackend, ApiProfile, SessionRecoveryNotice } from './agent-types'
 import { withModelReasoning } from './model-reasoning'
@@ -26,7 +26,7 @@ import type { ScheduledTask, ScheduledRun } from './scheduled-tasks'
 import { formatDateTime, getLanguage, textDirection, translate } from './i18n'
 import { AttachmentTransferService } from './attachment-transfer.service'
 import { Attachment } from './attachments'
-import { acceptsModelAttachment, attachmentCaption, modelAttachmentKind, ModelAttachment, visibleUserContent } from './model-attachments'
+import { acceptsModelAttachment, attachmentCaption, attachmentDataUrl, modelAttachmentKind, ModelAttachment, storedModelImageUrl, visibleUserContent } from './model-attachments'
 import { isNativeAuthenticationError } from './cli-auth'
 import { normalizeExecutable } from './codex-executable'
 import { randomUUID } from 'crypto'
@@ -334,7 +334,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   attachmentItems: Attachment[] = []
   readonly selectedAttachmentIds = new Set<string>()
   attachmentPreviews = new Map<string, string>()
-  previewAttachment?: Attachment
+  previewAttachment?: { id?: string; name: string }
+  previewSource?: string
+  private previewRequest = 0
   @ViewChild('attachmentPreviewDialog') private attachmentPreviewDialog?: ElementRef<HTMLDialogElement>
   private attachmentSubscription?: Subscription
   private attachmentPreviewPending = new Set<string>()
@@ -373,13 +375,13 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
 
   private refreshAttachments (): void {
     const owner = this.threadId
-    try { this.attachmentItems = this.attachments && owner ? this.attachments.list(owner) : [] }
+    try { this.attachmentItems = this.attachments && owner ? this.attachments.list(owner).filter(item => !item.sentTurnId) : [] }
     catch (error: any) { this.attachmentItems = []; this.attachmentError = error.message }
     const ids = new Set(this.attachmentItems.map(item => item.id))
     for (const id of [...this.selectedAttachmentIds]) {
       if (!ids.has(id)) this.selectedAttachmentIds.delete(id)
     }
-    if (this.previewAttachment && !ids.has(this.previewAttachment.id)) this.closeAttachmentPreview()
+    if (this.previewAttachment?.id && !this.previewSource && !ids.has(this.previewAttachment.id)) this.closeAttachmentPreview()
     for (const [id, url] of this.attachmentPreviews) {
       if (!ids.has(id)) { URL.revokeObjectURL(url); this.attachmentPreviews.delete(id) }
     }
@@ -396,16 +398,46 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   openAttachmentPreview (file: Attachment): void {
+    if (!this.attachmentItems.some(item => item.id === file.id) || !this.attachmentPreviews.has(file.id)) return
+    this.previewRequest++
+    this.showAttachmentPreview(file)
+  }
+
+  async openHistoryImage (entry: ChatEntry, image: ChatImage): Promise<void> {
+    if (!this.entries.includes(entry)) return
+    const request = ++this.previewRequest
+    const current = () => !this.attachmentsDestroyed && request === this.previewRequest && this.entries.includes(entry)
+    try {
+      const source = 'src' in image ? image.src : await this.attachments?.preview(image.owner, image.id)
+      if (!current()) return
+      if (!source) throw new Error('无法读取图片')
+      this.zone.run(() => {
+        this.attachmentError = ''
+        this.showAttachmentPreview(image, source)
+      })
+    } catch {
+      if (current()) this.zone.run(() => { this.attachmentError = this.t('无法读取图片'); this.changeDetector?.detectChanges() })
+    }
+  }
+
+  private showAttachmentPreview (file: { name: string }, source?: string): void {
     const dialog = this.attachmentPreviewDialog?.nativeElement
-    if (!dialog || !this.attachmentItems.some(item => item.id === file.id) || !this.attachmentPreviews.has(file.id)) return
+    if (!dialog) return
     this.previewAttachment = file
+    this.previewSource = source
     this.changeDetector?.detectChanges()
     if (!dialog.open) dialog.showModal()
   }
 
   closeAttachmentPreview (): void {
+    this.previewRequest++
     this.attachmentPreviewDialog?.nativeElement.close()
     this.previewAttachment = undefined
+    this.previewSource = undefined
+  }
+
+  onAttachmentPreviewClosed (): void {
+    if (!this.attachmentPreviewDialog?.nativeElement.open) this.closeAttachmentPreview()
   }
 
   onAttachmentPaste (event: ClipboardEvent): void {
@@ -1350,6 +1382,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.threadId = ''
       this.refreshAttachments()
       this.turnId = ''
+      this.closeAttachmentPreview()
       this.entries = []
       this.goalStatus = ''
       this.latestTurnStatus = ''
@@ -1613,12 +1646,30 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     const turns = [...(await this.codex.inheritedTurns?.(threadId) || []), ...history.turns]
     const notice = history.notice
     const entries: ChatEntry[] = []
+    const sentByOwner = new Map<string, Map<string, ChatImage[]>>()
     const saved = this.savedOutcomes(threadId)
     for (const turn of turns) {
       const outcome = restoredOutcome(turn.status, saved[turn.id], turn)
+      let firstUserMessage = true
       for (const item of turn.items || []) {
         if (item.type === 'userMessage') {
-          entries.push({ id: item.id, kind: 'user', turnId: turn.id, outcome, text: visibleUserContent(item.content || []).map(part => part.text).join('\n') })
+          const owner = turn.sourceThreadId || threadId
+          let sent = sentByOwner.get(owner)
+          if (!sent) {
+            sent = new Map()
+            try {
+              for (const file of this.attachments?.sentImages(owner) || []) {
+                const images = sent.get(file.sentTurnId!) || []
+                images.push({ owner, id: file.id, name: file.name })
+                sent.set(file.sentTurnId!, images)
+              }
+            } catch { /* Saved image metadata may be unavailable. */ }
+            sentByOwner.set(owner, sent)
+          }
+          const images = (firstUserMessage && sent.get(turn.id)) || this.inlineHistoryImages(item)
+          firstUserMessage = false
+          entries.push({ id: item.id, kind: 'user', turnId: turn.id, outcome, text: visibleUserContent(item.content || []).map(part => part.text).join('\n'),
+            ...(images.length ? { images } : {}) })
         } else if (item.type === 'agentMessage' && item.text) {
           entries.push({ id: item.id, kind: 'agent', text: item.text })
         } else {
@@ -1633,7 +1684,25 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     return { latestTurnStatus: lastTurn?.status, entries, busy, turnId: busy ? lastTurn.id : '', notice, tokenUsage: history.thread.tokenUsage }
   }
 
+  private inlineHistoryImages (item: any): ChatImage[] {
+    const images: ChatImage[] = []
+    if (Array.isArray(item.tabbyImages)) {
+      for (const file of item.tabbyImages) {
+        if (file?.kind !== 'image' || typeof file.name !== 'string' || typeof file.data !== 'string') continue
+        const src = storedModelImageUrl(attachmentDataUrl(file))
+        if (src) images.push({ name: file.name, src })
+      }
+      return images
+    }
+    for (const part of item.content || []) {
+      const src = part.type === 'image' ? storedModelImageUrl(part.url) : undefined
+      if (src) images.push({ name: this.t('图片预览'), src })
+    }
+    return images
+  }
+
   private applyHistory (history: HistorySnapshot, resetScroll = false): void {
+    this.closeAttachmentPreview()
     this.retryState = undefined
     this.resetPromptHistory()
     this.sendNotice = ''
@@ -1947,7 +2016,18 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       const payload = await this.attachments.modelAttachments(owner, files.map(file => file.id))
       check()
       await this.submitTask(text, remember, workflow, undefined, debug, {
-        payload, check, emptyPrompt, accepted: () => { for (const file of files) this.selectedAttachmentIds.delete(file.id) },
+        payload, check, emptyPrompt, accepted: async (turnId, entry) => {
+          for (const file of files) this.selectedAttachmentIds.delete(file.id)
+          const images = files.flatMap((file, index) => {
+            const attachment = payload[index]
+            return attachment?.kind === 'image' ? [{ id: file.id, name: file.name, mime: attachment.mime }] : []
+          })
+          if (!images.length) return
+          entry.images = images.map(({ id, name }) => ({ owner, id, name }))
+          try { await this.attachments!.archiveImages(owner, turnId, images) }
+          catch { this.attachmentError = this.t('图片已发送，但历史预览未能保存') }
+          if (!this.attachmentsDestroyed && this.threadId === owner) this.refreshAttachments()
+        },
       })
     } catch (error: any) {
       this.attachmentError = error.message
@@ -1958,7 +2038,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private async submitTask (text: string, remember: boolean, selectedWorkflow: TaskWorkflow | undefined, routing?: RoutingTask, debug?: RoutingDebug,
-    attached?: { payload: ModelAttachment[]; check: () => void; accepted: () => void; emptyPrompt?: boolean }): Promise<void> {
+    attached?: { payload: ModelAttachment[]; check: () => void; accepted: (turnId: string, entry: ChatEntry) => Promise<void>; emptyPrompt?: boolean }): Promise<void> {
     if (!this.threadId) {
       this.updateRoutingDebug(debug, { status: '正在恢复会话…' })
       if (!await this.reconnect(undefined, debug) || !this.threadId) {
@@ -2078,7 +2158,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         const startedTurnId = attached
           ? await this.codex.startTurn(this.threadId, text, this.cwd, execution, context, attached.payload)
           : await this.codex.startTurn(this.threadId, text, this.cwd, execution, context)
-        attached?.accepted()
+        if (this.busy) this.turnId = startedTurnId
+        navigationEntry.turnId = startedTurnId
+        await attached?.accepted(startedTurnId, navigationEntry)
         this.updateRoutingDebug(debug, { status: '回合已提交' })
         if (record) {
           record.turnId = startedTurnId
@@ -2086,8 +2168,6 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
           await this.agents.saveTaskRoute(record).catch(() => { this.routingNotice = '无法更新任务分配回执，请在继续前核对当前回合' })
         }
         if (matchedWorkflow) void memory?.library.used(matchedWorkflow.id).catch(() => undefined)
-        if (this.busy) this.turnId = startedTurnId
-        navigationEntry.turnId = startedTurnId
         if (routing?.controller.signal.aborted && this.busy && this.turnId === startedTurnId) await this.stopRunningTurn()
       } catch (error: any) {
         if (error?.beforeDispatch && !record && !priorGoalActive && this.goalStatus === 'active') this.goalStatus = ''
@@ -2191,6 +2271,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.busy = false
       this.retryState = undefined
       this.resetPromptHistory()
+      this.closeAttachmentPreview()
       this.entries = []
       this.sendNotice = ''
       this.jumpToLatest()

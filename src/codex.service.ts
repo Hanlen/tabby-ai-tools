@@ -119,7 +119,7 @@ export class CodexService {
     if (history.notice) throw new Error('无法完整读取 Codex 历史，请升级 Codex 后再切换连接')
     const inherited = await this.contextStore?.loadCodexContext(threadId)
     const turns: AgentContext['turns'] = history.turns.filter(turn => turn.items?.length).map(turn => ({
-      id: turn.id, status: turn.status === 'completed' ? 'completed' : turn.status === 'failed' ? 'failed' : 'interrupted',
+      id: turn.id, sourceThreadId: threadId, status: turn.status === 'completed' ? 'completed' : turn.status === 'failed' ? 'failed' : 'interrupted',
       items: turn.items.map((item: any) => item.type === 'userMessage' ? { ...item, content: visibleUserContent(item.content || []) } : item),
     }))
     const goal = await this.getGoal(threadId)

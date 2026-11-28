@@ -1,4 +1,6 @@
 /** Display records are separate from the provider's native model context. */
+export type ChatImage = { name: string } & ({ src: string } | { owner: string; id: string })
+
 export interface ChatEntry {
   navigationTurnIds?: string[]
   turnId?: string
@@ -9,6 +11,7 @@ export interface ChatEntry {
   title?: string
   running?: boolean
   expanded?: boolean
+  images?: ChatImage[]
 }
 
 export const THINKING_DISPLAY_LIMIT = 32000

@@ -57,6 +57,10 @@ export class AttachmentTransferService implements OnDestroy {
   }
   stage (owner: string, name: string, mime: string, bytes: Uint8Array): Promise<Attachment> { return this.files.stage(owner, name, mime, bytes) }
   list (owner: string): Attachment[] { return this.files.list(owner) }
+  sentImages (owner: string): Attachment[] { return this.files.sentImages(owner) }
+  archiveImages (owner: string, turnId: string, files: readonly Pick<Attachment, 'id' | 'mime'>[]): Promise<void> {
+    return this.files.archiveImages(owner, turnId, files)
+  }
   async modelAttachments (owner: string, ids: readonly string[]): Promise<ModelAttachment[]> {
     const files = ids.map(id => this.files.get(owner, id))
     const texts = files.filter(file => modelAttachmentKind(file) === 'text')
@@ -72,7 +76,7 @@ export class AttachmentTransferService implements OnDestroy {
   async preview (owner: string, id: string): Promise<string | undefined> {
     const item = this.files.get(owner, id)
     if (!/^image\/(png|jpeg|webp|gif|avif|bmp)$/.test(item.mime) || item.size > 20 * 1024 * 1024) return undefined
-    const bytes = await fs.readFile(this.files.file(id))
+    const bytes = await this.files.readVerified(owner, id, 20 * 1024 * 1024)
     return `data:${item.mime};base64,${bytes.toString('base64')}`
   }
   async saveLocal (owner: string, id: string): Promise<void> {
@@ -131,7 +135,7 @@ export class AttachmentTransferService implements OnDestroy {
       return this.status(owner, existingId)
     }
     if ([...this.operations.values()].filter(entry => entry.value.status === 'running').length >= 4) throw new Error('At most four attachment transfers may run at once')
-    if (direction === 'download' && this.files.list(owner).length >= 8) throw new Error('Remove an attachment before downloading another file')
+    if (direction === 'download' && this.files.staged(owner).length >= 8) throw new Error('Remove an attachment before downloading another file')
     // Bound session-only receipts; never evict running operations or lose their idempotency keys.
     if (this.operations.size >= 200) {
       const oldest = [...this.operations.values()].find(entry => ['completed', 'failed', 'cancelled'].includes(entry.value.status))

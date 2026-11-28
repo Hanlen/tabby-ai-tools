@@ -65,6 +65,11 @@ export function attachmentDataUrl (attachment: Exclude<ModelAttachment, { kind: 
   return `data:${attachment.mime};base64,${attachment.data}`
 }
 
+export function storedModelImageUrl (value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > Math.ceil(MODEL_ATTACHMENT_BYTES / 3) * 4 + 40) return undefined
+  return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : undefined
+}
+
 /** Keep provider/native payloads out of the portable transcript and sidebar. */
 export function visibleUserContent (content: any[]): any[] {
   return content.flatMap((part, index) => {

@@ -54,7 +54,7 @@ export interface AgentContext {
   sourceFingerprint: string
   cwd: string
   messages: { role: 'user' | 'assistant'; content: string }[]
-  turns: { id: string; status: 'completed' | 'interrupted' | 'failed'; items: any[] }[]
+  turns: { id: string; sourceThreadId?: string; status: 'completed' | 'interrupted' | 'failed'; items: any[] }[]
   totalTokens: number
   goal?: { objective: string; status: string; tokenBudget: number; usedTokens: number }
 }

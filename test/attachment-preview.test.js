@@ -87,6 +87,39 @@ test('delayed cached previews cannot repopulate a different conversation or over
   assert.equal(p.attachmentPreviews.get(image.id), 'blob:staged')
 })
 
+test('restored history previews the correct archived turn, supports inline images and ignores remote URLs', async () => {
+  const bytes = 'data:image/png;base64,iVBORw0KGgo='
+  const oldImage = { ...image, sentTurnId: 'turn-1' }
+  const p = panel({ sentImages: owner => owner === 'origin' ? [oldImage] : [], preview: async (owner, id) => {
+    assert.equal(owner, 'origin')
+    assert.equal(id, image.id)
+    return bytes
+  } })
+  p.codex.client = { request: async (_method, params) => ({ thread: { ...(params.includeTurns ? { turns: [
+    { id: 'turn-1', sourceThreadId: 'origin', status: 'completed', items: [
+      { type: 'userMessage', id: 'first', content: [{ type: 'text', text: '[clipboard.png]' }] },
+      { type: 'userMessage', id: 'steer', content: [{ type: 'text', text: 'Follow-up' }] },
+    ] },
+    { id: 'turn-2', status: 'completed', items: [{ type: 'userMessage', id: 'old-image', content: [
+      { type: 'text', text: '[old.png]' }, { type: 'image', url: bytes }, { type: 'image', url: 'https://example.invalid/private.png' },
+    ] }] },
+  ] } : {}) } }) }
+  const history = await p.readHistory('one')
+  p.applyHistory(history)
+  assert.equal(p.entries[1].images, undefined)
+  assert.equal(p.entries[2].images.length, 1)
+  const stored = p.entries[0].images[0]
+  p.attachmentError = 'stale error'
+  await p.openHistoryImage(p.entries[0], stored)
+  assert.equal(p.attachmentError, '')
+  assert.equal(p.previewAttachment.name, 'clipboard.png')
+  assert.equal(p.previewSource, bytes)
+  p.closeAttachmentPreview()
+  await p.openHistoryImage(p.entries[2], p.entries[2].images[0])
+  assert.equal(p.previewSource, bytes)
+  assert.equal(p.attachmentPreviewDialog.nativeElement.open, true)
+})
+
 test('finishing an image paste after a conversation switch or panel destruction does not retain a URL', async t => {
   const OriginalImage = global.Image
   t.after(() => { if (OriginalImage === undefined) delete global.Image; else global.Image = OriginalImage })

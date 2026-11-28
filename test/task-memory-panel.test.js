@@ -33,7 +33,7 @@ function openRoutingDebug (t, panel) {
   panel.toggleRoutingDebug()
 }
 
-test('attachment-only send uses the current connection, consumes the selection once and leaves other cached files local', async t => {
+test('attachment-only send uses the current connection and moves the sent image from the composer to its message', async t => {
   const { panel, sent } = await setup(t)
   const policy = defaultTaskRouting()
   policy.enabled = true
@@ -42,9 +42,18 @@ test('attachment-only send uses the current connection, consumes the selection o
   const file = { id: 'selected', mime: 'image/png', name: 'image.png' }
   const payload = [{ kind: 'image', mime: 'image/png', name: 'image.png', data: 'iVBORw0KGgo=' }]
   panel.attachmentItems = [file, { id: 'other', mime: 'text/plain', name: 'local.txt' }]
-  panel.attachments = { modelAttachments: async (owner, ids) => {
-    assert.equal(owner, panel.threadId); assert.deepEqual(ids, ['selected']); return payload
-  } }
+  let files = panel.attachmentItems
+  panel.attachments = {
+    list: () => files,
+    modelAttachments: async (owner, ids) => {
+      assert.equal(owner, panel.threadId); assert.deepEqual(ids, ['selected']); return payload
+    },
+    archiveImages: async (owner, turnId, images) => {
+      assert.equal(owner, panel.threadId)
+      assert.deepEqual(images, [file])
+      files = [{ ...file, sentTurnId: turnId }, files[1]]
+    },
+  }
   panel.selectModelAttachment(file.id, true)
   panel.prompt = ''
   await panel.send()
@@ -52,7 +61,23 @@ test('attachment-only send uses the current connection, consumes the selection o
   assert.ok(sent[0][1])
   assert.deepEqual(sent[0][5], payload)
   assert.equal(panel.selectedModelAttachments.length, 0)
-  assert.equal(panel.attachmentItems.length, 2)
+  assert.deepEqual(panel.attachmentItems.map(item => item.id), ['other'])
+  assert.deepEqual(panel.entries[0].images, [{ owner: 'thread', id: file.id, name: file.name }])
+})
+
+test('declined image submission leaves the image selected in the composer', async t => {
+  const { panel } = await setup(t)
+  const image = { id: 'pending', name: 'shot.png', mime: 'image/png' }
+  panel.attachmentItems = [image]
+  panel.selectModelAttachment(image.id, true)
+  panel.attachments = {
+    modelAttachments: async () => [{ kind: 'image', name: image.name, mime: image.mime, data: 'iVBORw0KGgo=' }],
+    archiveImages: async () => assert.fail('a failed send must not archive a draft image'),
+  }
+  panel.codex.startTurn = async () => { throw new Error('Send rejected') }
+  await panel.send()
+  assert.deepEqual(panel.selectedModelAttachments, [image])
+  assert.equal(panel.entries[0].images, undefined)
 })
 
 test('changing the selected model during a file read retains the draft without sending', async t => {

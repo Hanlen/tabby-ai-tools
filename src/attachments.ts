@@ -6,6 +6,7 @@ export const ATTACHMENT_LIMIT = 100 * 1024 * 1024
 export const IMAGE_LIMIT = 20 * 1024 * 1024
 export interface Attachment {
   id: string; owner: string; name: string; mime: string; size: number; sha256: string; createdAt: number
+  sentTurnId?: string
 }
 export type TransferStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 export interface AttachmentOperation {
@@ -33,17 +34,23 @@ export function attachmentName (name: string): string {
 /** Session-scoped cache. Model submissions read only the files selected by the user. */
 export class AttachmentStore {
   private entries = new Map<string, Attachment>()
+  private lastCreatedAt = 0
   constructor (readonly root: string) {
     // Receipts survive restarts, but never restore or resume a transfer implicitly.
     try {
       for (const name of readdirSync(root).filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).slice(0, 2000)) {
         try {
           const item = JSON.parse(readFileSync(path.join(root, name), 'utf8')) as Attachment
-          if (item.id + '.json' !== name || typeof item.owner !== 'string' || typeof item.name !== 'string' || typeof item.mime !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256) || !Number.isSafeInteger(item.size) || item.size < 0 || item.size > ATTACHMENT_LIMIT || statSync(this.file(item.id)).size !== item.size) continue
+          if (item.id + '.json' !== name || typeof item.owner !== 'string' || typeof item.name !== 'string' || typeof item.mime !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256) || !Number.isSafeInteger(item.size) || item.size < 0 || item.size > ATTACHMENT_LIMIT || (item.sentTurnId !== undefined && (typeof item.sentTurnId !== 'string' || !item.sentTurnId)) || statSync(this.file(item.id)).size !== item.size) continue
           this.entries.set(item.id, item)
+          if (typeof item.createdAt === 'number' && item.createdAt > this.lastCreatedAt) this.lastCreatedAt = item.createdAt
         } catch { /* Ignore incomplete metadata, never expose an unverified cache entry. */ }
       }
     } catch (error: any) { if (error.code !== 'ENOENT') throw error }
+  }
+  private nextCreatedAt (): number {
+    this.lastCreatedAt = Math.max(Date.now(), this.lastCreatedAt + 1)
+    return this.lastCreatedAt
   }
   private async remember (item: Attachment): Promise<void> {
     await fs.writeFile(this.file(item.id) + '.json', JSON.stringify(item), { flag: 'wx', mode: 0o600 })
@@ -52,14 +59,32 @@ export class AttachmentStore {
   async stage (owner: string, name: string, mime: string, bytes: Uint8Array): Promise<Attachment> {
     if (!owner) throw new Error('Attachment owner is required')
     if (bytes.byteLength > (mime.startsWith('image/') ? IMAGE_LIMIT : ATTACHMENT_LIMIT)) throw new Error('Attachment exceeds the file size limit')
-    if (this.list(owner).length >= 8 || this.list(owner).reduce((sum, item) => sum + item.size, 0) + bytes.byteLength > 200 * 1024 * 1024) throw new Error('Attachment limit: 8 files / 200 MiB per session')
-    const item: Attachment = { id: randomUUID(), owner, name: attachmentName(name), mime: mime || 'application/octet-stream', size: bytes.byteLength, sha256: sha256(bytes), createdAt: Date.now() }
+    const staged = this.staged(owner)
+    if (staged.length >= 8 || staged.reduce((sum, item) => sum + item.size, 0) + bytes.byteLength > 200 * 1024 * 1024) throw new Error('Attachment limit: 8 files / 200 MiB per session')
+    const item: Attachment = { id: randomUUID(), owner, name: attachmentName(name), mime: mime || 'application/octet-stream', size: bytes.byteLength, sha256: sha256(bytes), createdAt: this.nextCreatedAt() }
     await fs.mkdir(this.root, { recursive: true, mode: 0o700 })
     await fs.writeFile(this.file(item.id), bytes, { flag: 'wx', mode: 0o600 })
     await this.remember(item)
     return { ...item }
   }
   list (owner: string): Attachment[] { return [...this.entries.values()].filter(item => item.owner === owner).map(item => ({ ...item })) }
+  staged (owner: string): Attachment[] { return this.list(owner).filter(item => !item.sentTurnId) }
+  sentImages (owner: string): Attachment[] {
+    return this.list(owner).filter(item => item.sentTurnId).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+  }
+  async archiveImages (owner: string, turnId: string, files: readonly Pick<Attachment, 'id' | 'mime'>[]): Promise<void> {
+    if (!turnId) throw new Error('Missing image history turn ID')
+    const items = files.map(file => ({ ...this.get(owner, file.id), mime: file.mime, sentTurnId: turnId }))
+    for (const item of items) this.entries.set(item.id, item)
+    await Promise.all(items.map(async item => {
+      const metadata = this.file(item.id) + '.json'
+      const temporary = metadata + '.' + randomUUID() + '.tmp'
+      try {
+        await fs.writeFile(temporary, JSON.stringify(item), { flag: 'wx', mode: 0o600 })
+        await fs.rename(temporary, metadata)
+      } finally { await fs.unlink(temporary).catch(() => undefined) }
+    }))
+  }
   get (owner: string, id: string): Attachment {
     const item = this.entries.get(id)
     if (!item || item.owner !== owner) throw new Error('Attachment is unavailable in this session; add it again if Tabby restarted')
@@ -99,7 +124,8 @@ export class AttachmentStore {
     this.entries.delete(id)
   }
   async accept (owner: string, id: string, name: string, size: number, hash: string): Promise<Attachment> {
-    if (this.list(owner).length >= 8 || this.list(owner).reduce((sum, item) => sum + item.size, 0) + size > 200 * 1024 * 1024) throw new Error('Attachment cache limit reached')
+    const staged = this.staged(owner)
+    if (staged.length >= 8 || staged.reduce((sum, item) => sum + item.size, 0) + size > 200 * 1024 * 1024) throw new Error('Attachment cache limit reached')
     const stat = await fs.stat(this.file(id))
     if (!stat.isFile() || stat.size !== size || size > ATTACHMENT_LIMIT) throw new Error('Invalid received attachment')
     const item: Attachment = { id, owner, name: attachmentName(name), mime: /\.png$/i.test(name) ? 'image/png' : /\.jpe?g$/i.test(name) ? 'image/jpeg' : 'application/octet-stream', size, sha256: hash, createdAt: Date.now() }

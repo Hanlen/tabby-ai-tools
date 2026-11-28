@@ -20,6 +20,7 @@ export function profileFingerprint (p: ApiProfile): string {
 export interface ApiTurn {
   terminationReason?: import('./agent-conversation-state').NavigationTermination
   id: string
+  sourceThreadId?: string
   status: 'inProgress' | 'completed' | 'interrupted' | 'failed'
   items: any[]
 }

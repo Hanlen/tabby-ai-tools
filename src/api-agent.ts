@@ -6,7 +6,7 @@ import { AgentStore, ApiSession, ApiTurn, NativeSessionInUseError, agentId, prof
 import { ApiProviderAdapter, ToolDefinition, ModelToolCall, ToolResult } from './api-provider'
 import { TAB_TOOLS } from './tab-tools'
 import type { CodexModel, SessionPage } from './codex.service'
-import { sessionContext, portableMessages } from './agent-context'
+import { apiHistoryTurns, sessionContext, portableMessages } from './agent-context'
 import { compactionBoundary, contextHash, estimatedApiInput, projectApiContext } from './api-context'
 import { discoverApiModels } from './api-models'
 import { ApiToolLoopGuard, ToolLoopEvidence } from './api-loop-guard'
@@ -235,7 +235,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
       const session = this.session(params.threadId)
       return { thread: { id: session.id, model: this.profile.model, reasoningEffort: this.profile.reasoningEffort,
         tokenUsage: { total: { totalTokens: session.totalTokens }, ...(session.lastInputTokens !== undefined ? { last: { totalTokens: session.lastInputTokens } } : {}), modelContextWindow: this.profile.contextWindow || null },
-        status: { type: this.running.has(session.id) ? 'active' : 'idle' }, ...(params.includeTurns ? { turns: session.turns } : {}) } }
+        status: { type: this.running.has(session.id) ? 'active' : 'idle' }, ...(params.includeTurns ? { turns: apiHistoryTurns(session) } : {}) } }
     }
     throw new Error(`API 模式不支持 ${method}`)
   }
