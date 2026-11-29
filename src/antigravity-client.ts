@@ -17,13 +17,19 @@ export function resolveAntigravityExecutable (configured = '', context: Executab
   const explicit = paths.isAbsolute(command) || /[/\\]/.test(command)
   const extensions = windows && !paths.extname(command) ? ['.exe', '.cmd', '.bat', '.com'] : ['']
   const directories = (environmentValue(env, 'PATH', windows) || '').split(windows ? ';' : ':').filter(Boolean)
-  if (command === 'agy') directories.push(
-    paths.join(home, '.local', 'bin'),
-    paths.dirname(process.execPath),
-    ...(windows
-      ? [paths.join(environmentValue(env, 'APPDATA', true) || paths.join(home, 'AppData', 'Roaming'), 'npm')]
-      : ['/opt/homebrew/bin', '/usr/local/bin', paths.join(home, '.npm-global', 'bin')]),
-  )
+  if (command === 'agy') {
+    if (windows) {
+      const localAppData = environmentValue(env, 'LOCALAPPDATA', true) || paths.join(home, 'AppData', 'Local')
+      directories.push(paths.join(localAppData, 'agy', 'bin'))
+    }
+    directories.push(
+      paths.join(home, '.local', 'bin'),
+      paths.dirname(process.execPath),
+      ...(windows
+        ? [paths.join(environmentValue(env, 'APPDATA', true) || paths.join(home, 'AppData', 'Roaming'), 'npm')]
+        : ['/opt/homebrew/bin', '/usr/local/bin', paths.join(home, '.npm-global', 'bin')]),
+    )
+  }
   const candidates = explicit
     ? [paths.resolve(cwd, command)]
     : directories.flatMap(directory => extensions.map(extension => paths.resolve(cwd, normalizeExecutable(directory), command + extension)))

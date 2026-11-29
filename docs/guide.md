@@ -126,7 +126,9 @@ AI 会发现并核对各连接与终端，将每一步的实际输出作为下�
 
 ## Antigravity 本机连接
 
-安装官方 Antigravity CLI，在本机运行 `agy acp --login`。在侧栏选择 **Antigravity（本机登录）**；模型与推理强度留空时沿用 CLI 默认值，也可打开模型选择器读取 CLI 当前提供的选项。首次成功读取后，同一 CLI 和工作目录的列表缓存 30 分钟。到期后仍可用上次的列表选模，后台刷新完成后，下次打开显示新列表。连接失败时，侧栏保留之前的会话和输入，显示所选连接的错误，可重连该连接或切回原连接。 [Antigravity 配置](antigravity.md)
+安装官方 Antigravity CLI，在本机运行 `agy acp --login`，再从侧栏选择 **Antigravity（本机登录）**。CLI 路径留空时，Tabby 先查 `PATH`，再查 Windows 的 `%LOCALAPPDATA%\agy\bin\agy.exe` 或 macOS／Linux 的 `~/.local/bin/agy`。
+
+模型与推理强度留空时沿用 CLI 默认值。首次成功读取后，同一 CLI 和工作目录的模型列表缓存 30 分钟。缓存到期后可继续使用上次的列表，后台刷新完成后重新打开即可看到新列表。手动切换成功后，新连接会成为下次启动的默认连接。切换失败时，侧栏保留之前的会话和输入，可重连所选连接或切回原连接。 [Antigravity 配置](antigravity.md)
 
 ## 按任务难度自动选模
 

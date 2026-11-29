@@ -60,7 +60,41 @@ test('Tabby config exposes the Antigravity CLI, model, reasoning and persistent 
 test('resolveAntigravityExecutable discovers agy from PATH and rejects missing binaries', async t => {
   const f = await fixture(t)
   assert.equal(resolveAntigravityExecutable('agy', { env: { PATH: f.root }, cwd: f.root }), f.executable)
-  assert.throws(() => resolveAntigravityExecutable('agy', { env: { PATH: path.join(f.root, 'missing') }, home: path.join(f.root, 'missing'), cwd: f.root }), /找不到 Antigravity CLI/)
+  assert.throws(() => resolveAntigravityExecutable('missing-agy', { env: { PATH: f.root }, cwd: f.root }), /找不到 Antigravity CLI/)
+})
+
+test('Windows discovers the official agy installation without its directory on PATH', async t => {
+  const f = await fixture(t)
+  const home = path.join(f.root, 'User Profile')
+  const localAppData = path.join(f.root, 'Redirected Local AppData')
+  const executable = path.join(localAppData, 'agy', 'bin', 'agy.exe')
+  const fallback = path.join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe')
+  for (const filename of [executable, fallback]) {
+    await fs.promises.mkdir(path.dirname(filename), { recursive: true })
+    await fs.promises.writeFile(filename, '')
+  }
+  const env = { Path: path.join(f.root, 'desktop-bin'), LocalAppData: localAppData }
+  const context = { platform: 'win32', paths: path, home, cwd: f.root, env }
+  assert.equal(resolveAntigravityExecutable('', context), executable)
+  assert.equal(resolveAntigravityExecutable('agy', context), executable)
+  assert.equal(resolveAntigravityExecutable('', { ...context, env: { Path: env.Path } }), fallback)
+
+  const onPath = path.join(f.root, 'agy.exe')
+  await fs.promises.writeFile(onPath, '')
+  assert.equal(resolveAntigravityExecutable('', { ...context, env: { ...env, Path: `"${f.root}";${env.Path}` } }), onPath)
+  assert.equal(resolveAntigravityExecutable(`"${executable}"`, context), executable)
+  assert.throws(() => resolveAntigravityExecutable(path.join(home, 'missing', 'agy.exe'), context), /找不到 Antigravity CLI/)
+})
+
+test('macOS discovers the official agy installation without a shell PATH', async t => {
+  const f = await fixture(t)
+  const home = path.join(f.root, 'User Profile')
+  const executable = path.join(home, '.local', 'bin', 'agy')
+  await fs.promises.mkdir(path.dirname(executable), { recursive: true })
+  await fs.promises.writeFile(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const context = { platform: 'darwin', paths: path, home, cwd: f.root, env: { PATH: path.join(f.root, 'desktop-bin') } }
+  assert.equal(resolveAntigravityExecutable('', context), executable)
+  assert.equal(resolveAntigravityExecutable('agy', context), executable)
 })
 
 test('Antigravity ACP backend initializes, streams text and image attachments, and resumes sessions without replay', async t => {

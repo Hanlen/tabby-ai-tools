@@ -64,13 +64,13 @@ Open an SSH tab in Tabby, then open **AI Tools**. Send a request like this, usin
 
 ## Model connections
 
-Switch connections in the sidebar. Use `/model` to select a model and its supported reasoning level.
+Switch connections in the sidebar. A successful switch is saved as your default connection for the next launch. Use `/model` to select a model and its supported reasoning level.
 
 | Connection | Setup |
 | --- | --- |
 | **ChatGPT via Codex CLI** | Install Codex CLI, run `codex login` with a ChatGPT account that has Codex access, and select **Codex (local login)**. This mode uses your ChatGPT entitlement. [Codex sign-in](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT plan access](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code local login** | Install Claude Code. For a private session space, generate its login command in AI Tools, run it in a local terminal, then check and reconnect. [Claude Code setup](docs/claude-code.md) |
-| **Antigravity local login** | Install Google’s Antigravity CLI, run `agy acp --login` locally, and select **Antigravity (local login)**. Leaving model and reasoning blank uses the CLI defaults. The model picker reuses its catalog and refreshes it in the background after 30 minutes. [Antigravity setup](docs/antigravity.md) |
+| **Antigravity local login** | Install Google’s Antigravity CLI, run `agy acp --login` locally, and select **Antigravity (local login)**. Leave the CLI path blank to discover the official install even if Tabby’s `PATH` omits it. Leaving model and reasoning blank uses the CLI defaults. The model picker refreshes its cached catalog in the background after 30 minutes. [Antigravity setup](docs/antigravity.md) |
 | **OpenAI, DeepSeek, GLM, or Claude API** | Add the provider in AI Tools and enter its API key and model ID. |
 | **Kimi, Alibaba Cloud Coding Plan, or a custom endpoint** | Choose a provider preset or configure an endpoint and model. [Coding plans](docs/coding-plans.md) · [Pi and custom connections](docs/pi.md) |
 

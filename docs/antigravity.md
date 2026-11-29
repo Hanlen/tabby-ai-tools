@@ -1,7 +1,7 @@
 # Antigravity local login
 
 1. Install Google's Antigravity CLI (`agy`) and run `agy acp --login` in a local terminal. [Official Antigravity setup](https://antigravity.google/docs/cli/acp)
-2. Select **Antigravity (local login)** in the AI Tools sidebar. AI Tools looks for `agy` when the CLI path is blank. You can set an explicit path in **Settings → AI Tools → Connections and models → Antigravity**.
+2. Select **Antigravity (local login)** in the AI Tools sidebar. With the CLI path blank or set to `agy`, AI Tools searches Tabby's `PATH` first, then checks the official install location. On Windows this is `%LOCALAPPDATA%\agy\bin\agy.exe`. On macOS and Linux it is `~/.local/bin/agy`. You can set an explicit path in **Settings → AI Tools → Connections and models → Antigravity**. [Official install locations](https://antigravity.google/docs/getting-started?tab=cli)
 3. Leave the model and reasoning level blank to use the CLI defaults. Open the sidebar model picker for the catalog reported by your local CLI.
 
 After its first load, the model picker reuses the catalog for the same CLI and working directory for 30 minutes, including when switching connections. Once that period expires, it opens with the previous list while one background refresh runs. Reopen it to see the refreshed list. Authentication failures invalidate the cache.

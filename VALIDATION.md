@@ -1,3 +1,9 @@
+# 1.2.3 validation
+
+Linux on Node 22.23.5 validates automatic Antigravity CLI discovery using filesystem fixtures for the Windows and macOS install locations. The actual Linux `agy 1.5.18` completed ACP v1 initialization and shutdown through the blank selector with its install directory removed from `PATH`. Process fixtures cover UTF-8 frames, permissions, timeout and cleanup. Sidebar tests cover the saved default connection, rollback after a failed switch and restoration of the selected model.
+
+The default Codex selector started the actual Linux app-server and completed `account/read` and `thread/list` in a temporary unauthenticated space. Codex fixtures cover updated entrypoints and helpers, tool round trips, bounded recovery and session retention without replay. Claude local fixtures cover launcher re-resolution, required flags, authentication status, MCP, stop and resumption without replay. Real Windows/macOS Tabby sessions, live account model turns, and user SSH sessions remain pending.
+
 # 1.2.2 release validation
 
 This patch fixes Antigravity ACP permission handling for session-scoped Tabby MCP tools. Previously, `AntigravityAcpClient` cancelled every `session/request_permission` request unconditionally, preventing active-session Tabby MCP tools such as `agent_goal_update` from running when `agy` requested ACP permission. `AntigravityAdapter` now passes `onPermissionRequest` to approve only tools in the current turn's exposed Tabby MCP tool set for the active `sessionId` using `allow_once` (never `allow_always`), after `session/prompt` has been submitted. Native CLI tools (including forged titles), non-Tabby MCP tools, read-only disallowed tools, wrong-session requests, and requests without `allow_once` remain cancelled, while Tabby's own MCP tool handlers continue enforcing sandbox and `item/commandExecution/requestApproval` policies.
