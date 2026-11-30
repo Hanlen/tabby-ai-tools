@@ -4,35 +4,35 @@
   "upstream": {
     "repository": "Eugeny/tabby",
     "license": "MIT",
-    "commit": "467ce8ebfa467fb88cf6d154c9a5891e3d3647f0",
-    "checkedAt": "2026-10-20T05:54:08.242Z",
+    "commit": "dc72f059410a5dd51bfd9ca40242abc9d04579ec",
+    "checkedAt": "2026-11-30T09:26:29.661Z",
     "sources": [
       {
         "path": "README.md",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/README.md",
-        "sha256": "afda31192ba70317f3a167ef9cb7efcd53226e127c503ddd9f6b6d248133a834",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/README.md",
+        "sha256": "e589bef4d99819f0b8fa86c80ab1f3060181a1bb1c66652ef30df668a4e5b9eb",
         "summary": "* Integrated SSH and Telnet client and connection manager\n* Integrated serial terminal\n* Theming and color schemes\n* Fully configurable shortcuts and multi-chord shortcuts\n* Split panes\n* Remembers your tabs\n* PowerShell (and PS Core), WSL, Git-Bash, Cygwin, MSYS2, Cmder and CMD support\n* Direct file transfer from/to SSH sessions via Zmodem\n* Full Unicode support including double-width characters\n* Doesn't choke on fast-flowing outputs\n* Proper shell experience on Windows including tab completion (via Clink)\n* Integrated encrypted container for SSH secrets and configuration\n* **Tabby is** an alternative to Windows' standard terminal (conhost), PowerShell ISE, PuTTY, macOS Terminal.app and iTerm\n* A VT220 terminal + various extensions\n* Multiple nested split panes\n* Tabs on any side of the window\n* Optional dockable window with a global spawn hotkey (\"Quake console\")\n* Progress detection\n* Notification on process completion\n* Bracketed paste, multiline paste warnings\n* Font ligatures\n* Custom shell profiles\n* Optional RMB paste and copy-on select (PuTTY style)\n* SSH2 client with a connection manager\n* X11 and port forwarding\n* Automatic jump host management\n* Agent forwarding (incl. Pageant and Windows native OpenSSH Agent)\n* Login scripts\n* Saved connections\n* Readline input support\n* Optional hex byte-by-byte input and hexdump output\n* Newline conversion\n* Automatic reconnection"
       },
       {
         "path": "LICENSE",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/LICENSE",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/LICENSE",
         "sha256": "ac295694b9f56e90dce3cf58313ed891d0bd9178adec02d8503a0c07d9d34c68",
         "summary": "The MIT License (MIT)\n\nCopyright (c) 2017 Tabby Developers\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE."
       },
       {
         "path": "tabby-core/src/services/app.service.ts",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/tabby-core/src/services/app.service.ts",
-        "sha256": "2df7b380b2d0045ed94c4ea67260ba713108532a52e71ed1f0b68207ac03635b",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/tabby-core/src/services/app.service.ts",
+        "sha256": "abafd4b3c40f47ea471dda25fc021d565576e093a552671570c1d8d0ceb4fb89",
         "summary": {
           "api": "class AppService {\n  get activeTab (): BaseTabComponent|null;\n  get mruTabs (): BaseTabComponent[];\n  get activeTabChange$ (): Observable<BaseTabComponent|null>;\n  get tabOpened$ (): Observable<BaseTabComponent>;\n  get tabsChanged$ (): Observable<void>;\n  get tabRemoved$ (): Observable<BaseTabComponent>;\n  get tabClosed$ (): Observable<BaseTabComponent>;\n  get tabDragActive$ (): Observable<BaseTabComponent|null>;\n  get ready$ (): Observable<void>;\n  addTabRaw (tab: BaseTabComponent, index: number|null = null): void;\n  removeTab (tab: BaseTabComponent): void;\n  openNewTabRaw <T extends BaseTabComponent> (params: NewTabParameters<T>): T;\n  openNewTab <T extends BaseTabComponent> (params: NewTabParameters<T>): T;\n  wrapAndAddTab (tab: BaseTabComponent): SplitTabComponent;\n  async reopenLastTab (): Promise<BaseTabComponent|null>;\n  selectTab (tab: BaseTabComponent|null): void;\n  getParentTab (tab: BaseTabComponent): SplitTabComponent|null;\n  toggleLastTab (): void;\n  nextMRUTab (): void;\n  previousMRUTab (): void;\n  commitMRUTraversal (): void;\n  nextTab (): void;\n  previousTab (): void;\n  moveSelectedTabLeft (): void;\n  moveSelectedTabRight (): void;\n  swapTabs (a: BaseTabComponent, b: BaseTabComponent): void;\n  getPinnedTabCount (): number;\n  pinTab (tab: BaseTabComponent): void;\n  unpinTab (tab: BaseTabComponent): void;\n  toggleTabPinned (tab: BaseTabComponent): void;\n  getTabReorderBounds (tab: BaseTabComponent): { min: number, max: number };\n  clampTabIndexToBounds (tab: BaseTabComponent, index: number): number;\n  moveTabToIndex (tab: BaseTabComponent, index: number): void;\n  renameTab (tab: BaseTabComponent): void;\n  async closeTab (tab: BaseTabComponent, checkCanClose?: boolean, ignorePinned = false): Promise<void>;\n  async duplicateTab (tab: BaseTabComponent): Promise<BaseTabComponent|null>;\n  async restartTab (tab: BaseTabComponent): Promise<BaseTabComponent|null>;\n  async closeAllTabs (): Promise<boolean>;\n  async closeWindow (): Promise<void>;\n  observeTabCompletion (tab: BaseTabComponent): Observable<void>;\n  stopObservingTabCompletion (tab: BaseTabComponent): void;\n  showSelector <T> (name: string, options: SelectorOption<T>[]): Promise<T>;\n  explodeTab (tab: SplitTabComponent): SplitTabComponent[];\n  combineTabsInto (into: SplitTabComponent): void;\n}"
         }
       },
       {
         "path": "tabby-core/src/services/profiles.service.ts",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/tabby-core/src/services/profiles.service.ts",
-        "sha256": "2234dd13beabc9049f809276a28af1af610490a252558406ff41cb28421ae741",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/tabby-core/src/services/profiles.service.ts",
+        "sha256": "9404d57c31de40dcfb5d10ea7f6783595f5864306141f44329a6a0944e3c839b",
         "summary": {
-          "api": "class ProfilesService {\n  getProviders (): ProfileProvider<Profile>[];\n  providerForProfile <T extends Profile> (profile: PartialProfile<T>): ProfileProvider<T>|null;\n  getDescription <P extends Profile> (profile: PartialProfile<P>): string|null;\n  getConfigProxyForProfile <T extends Profile> (profile: PartialProfile<T>, options?: { skipGlobalDefaults?: boolean, skipGroupDefaults?: boolean }): FullyDefined<T> & ConfigProxy<FullyDefined<T>>;\n  refreshConfigProxyForProfile <T extends Profile> (profile: FullyDefined<T>, options?: { skipGlobalDefaults?: boolean, skipGroupDefaults?: boolean }): FullyDefined<T>;\n  async getProfiles (options?: { includeBuiltin?: boolean, clone?: boolean }): Promise<PartialProfile<Profile>[]>;\n  async newProfile (profile: PartialProfile<Profile>, options?: { genId?: boolean }): Promise<void>;\n  async writeProfile (profile: PartialProfile<Profile>): Promise<void>;\n  async deleteProfile (profile: PartialProfile<Profile>): Promise<void>;\n  async bulkDeleteProfiles (filter: (p: PartialProfile<Profile>) => boolean): Promise<void>;\n  async openNewTabForProfile <P extends Profile> (profile: PartialProfile<P>): Promise<BaseTabComponent|null>;\n  async newTabParametersForProfile <P extends Profile> (profile: PartialProfile<P>): Promise<NewTabParameters<BaseTabComponent>|null>;\n  async launchProfile (profile: PartialProfile<Profile>): Promise<void>;\n  static getProfileHotkeyName (profile: PartialProfile<Profile>): string;\n  selectorOptionForProfile <P extends Profile, T> (profile: PartialProfile<P>): SelectorOption<T>;\n  buildGroupTree (groups: PartialProfileGroup<ProfileGroup & { children: any }>[]): PartialProfileGroup<ProfileGroup & { children: any }>[];\n  showProfileSelector (): Promise<PartialProfile<Profile> | null>;\n  getRecentProfiles (): PartialProfile<Profile>[];\n  async quickConnect (query: string): Promise<PartialProfile<Profile>|null>;\n  getProviderDefaults (provider: ProfileProvider<Profile>): any;\n  setProviderDefaults (provider: ProfileProvider<Profile>, pdefaults: any): void;\n  getProfileDefaults (profile: PartialProfile<Profile>, options?: { skipGlobalDefaults?: boolean, skipGroupDefaults?: boolean }): any[];\n  getSyncProfileGroups (): PartialProfileGroup<ProfileGroup>[];\n  async getProfileGroups (options?: { includeProfiles?: boolean, includeNonUserGroup?: boolean }): Promise<PartialProfileGroup<ProfileGroup>[]>;\n  async newProfileGroup (group: PartialProfileGroup<ProfileGroup>, options?: { genId?: boolean }): Promise<void>;\n  async writeProfileGroup (group: PartialProfileGroup<ProfileGroup>): Promise<void>;\n  async deleteProfileGroup (group: PartialProfileGroup<ProfileGroup>, options?: { deleteProfiles?: boolean }): Promise<void>;\n  resolveProfileGroupName (groupId: string): string;\n  resolveProfileGroupPath (groupId: string): string[];\n  resolveProfileGroup (groupId: string): PartialProfileGroup<ProfileGroup> | null;\n  getProviderProfileGroupDefaults (groupId: string, provider: ProfileProvider<Profile>): any;\n}",
+          "api": "class ProfilesService {\n  getProviders (): ProfileProvider<Profile>[];\n  providerForProfile <T extends Profile> (profile: PartialProfile<T>): ProfileProvider<T>|null;\n  getDescription <P extends Profile> (profile: PartialProfile<P>): string|null;\n  getConfigProxyForProfile <T extends Profile> (profile: PartialProfile<T>, options?: { skipGlobalDefaults?: boolean, skipGroupDefaults?: boolean }): FullyDefined<T> & ConfigProxy<FullyDefined<T>>;\n  refreshConfigProxyForProfile <T extends Profile> (profile: FullyDefined<T>, options?: { skipGlobalDefaults?: boolean, skipGroupDefaults?: boolean }): FullyDefined<T>;\n  async getProfiles (options?: { includeBuiltin?: boolean, clone?: boolean }): Promise<PartialProfile<Profile>[]>;\n  async newProfile (profile: PartialProfile<Profile>, options?: { genId?: boolean }): Promise<void>;\n  async writeProfile (profile: PartialProfile<Profile>): Promise<void>;\n  async deleteProfile (profile: PartialProfile<Profile>): Promise<void>;\n  async bulkDeleteProfiles (filter: (p: PartialProfile<Profile>) => boolean): Promise<void>;\n  async openNewTabForProfile <P extends Profile> (profile: PartialProfile<P>): Promise<BaseTabComponent|null>;\n  async newTabParametersForProfile <P extends Profile> (profile: PartialProfile<P>): Promise<NewTabParameters<BaseTabComponent>|null>;\n  async launchProfile (profile: PartialProfile<Profile>): Promise<void>;\n  static getProfileHotkeyName (profile: PartialProfile<Profile>): string;\n  async launchProfiles (profiles: PartialProfile<Profile>[]): Promise<void>;\n  selectorOptionForProfile <P extends Profile, T> (profile: PartialProfile<P>): SelectorOption<T>;\n  buildGroupTree (groups: PartialProfileGroup<ProfileGroup & { children: any }>[]): PartialProfileGroup<ProfileGroup & { children: any }>[];\n  showProfileSelector (): Promise<PartialProfile<Profile> | null>;\n  getRecentProfiles (): PartialProfile<Profile>[];\n  async quickConnect (query: string): Promise<PartialProfile<Profile>|null>;\n  getProviderDefaults (provider: ProfileProvider<Profile>): any;\n  setProviderDefaults (provider: ProfileProvider<Profile>, pdefaults: any): void;\n  getProfileDefaults (profile: PartialProfile<Profile>, options?: { skipGlobalDefaults?: boolean, skipGroupDefaults?: boolean }): any[];\n  getSyncProfileGroups (): PartialProfileGroup<ProfileGroup>[];\n  async getProfileGroups (options?: { includeProfiles?: boolean, includeNonUserGroup?: boolean }): Promise<PartialProfileGroup<ProfileGroup>[]>;\n  async newProfileGroup (group: PartialProfileGroup<ProfileGroup>, options?: { genId?: boolean }): Promise<void>;\n  async writeProfileGroup (group: PartialProfileGroup<ProfileGroup>): Promise<void>;\n  async deleteProfileGroup (group: PartialProfileGroup<ProfileGroup>, options?: { deleteProfiles?: boolean }): Promise<void>;\n  resolveProfileGroupName (groupId: string): string;\n  resolveProfileGroupPath (groupId: string): string[];\n  resolveProfileGroup (groupId: string): PartialProfileGroup<ProfileGroup> | null;\n  getProviderProfileGroupDefaults (groupId: string, provider: ProfileProvider<Profile>): any;\n}",
           "hotkeys": [
             {
               "id": "built-in",
@@ -51,15 +51,15 @@
       },
       {
         "path": "tabby-core/src/services/commands.service.ts",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/tabby-core/src/services/commands.service.ts",
-        "sha256": "c0f01d908d74889f150a3af688e3313ef573cc04825e97c6ab58c4476753027e",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/tabby-core/src/services/commands.service.ts",
+        "sha256": "5ba95478a0ccb5300d252606e52f66a557fd51007ce27b6f1a7890b82c474d38",
         "summary": {
           "api": "class CommandService {\n  async getCommands (context: CommandContext): Promise<Command[]>;\n  async run (id: string, context: CommandContext): Promise<void>;\n  async showSelector (): Promise<void>;\n}"
         }
       },
       {
         "path": "tabby-core/src/services/hotkeys.service.ts",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/tabby-core/src/services/hotkeys.service.ts",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/tabby-core/src/services/hotkeys.service.ts",
         "sha256": "1db492347f86991e994413b30b85cbcb15e455df4f2a6643900b9e308bbff2b8",
         "summary": {
           "api": "export interface PartialHotkeyMatch {\n    id: string;\n    strokes: string[];\n    matchedLength: number;\n}\nclass HotkeysService {\n  get unfilteredHotkey$ (): Observable<string>;\n  get hotkey$ (): Observable<string>;\n  get hotkeyOff$ (): Observable<string>;\n  get key$ (): Observable<KeyName>;\n  get keyEvent$ (): Observable<KeyboardEvent|WheelEvent|MouseEvent>;\n  get keystroke$ (): Observable<Keystroke>;\n  pushKeyEvent (eventName: string, nativeEvent: KeyboardEvent|WheelEvent|MouseEvent): void;\n  getCurrentKeystrokes (): Keystroke[];\n  matchActiveHotkey (partial = false): string|null;\n  clearCurrentKeystrokes (): void;\n  getHotkeyDescription (id: string): HotkeyDescription;\n  enable (): void;\n  disable (): void;\n  isEnabled (): boolean;\n  async getHotkeyDescriptions (): Promise<HotkeyDescription[]>;\n}"
@@ -67,15 +67,15 @@
       },
       {
         "path": "tabby-core/src/components/splitTab.component.ts",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/tabby-core/src/components/splitTab.component.ts",
-        "sha256": "52f3cf4f718dd7621852d306287c7477a862b8c80f9043726814a2f7ecf661df",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/tabby-core/src/components/splitTab.component.ts",
+        "sha256": "261a4bff18f2fff68f42c04f401f15b0a90953e94b57397808814464c7a91e44",
         "summary": {
           "api": "export type SplitOrientation = 'v' | 'h';\nexport type SplitDirection = 'r' | 't' | 'b' | 'l';\nexport type ResizeDirection = 'v' | 'h' | 'dv' | 'dh';\nclass SplitContainer {\n  getAllTabs (): BaseTabComponent[];\n  normalize (): void;\n  equalize (): void;\n  getOffsetRatio (index: number): number;\n  async serialize (tabsRecovery: TabRecoveryService, options?: GetRecoveryTokenOptions): Promise<RecoveryToken>;\n}\nexport interface SplitSpannerInfo {\n    container: SplitContainer;\n    index: number;\n}\nexport interface SplitPaneGeometry {\n    x: number;\n    y: number;\n    w: number;\n    h: number;\n}\nexport type SplitDropZoneInfo = {\n    x: number;\n    y: number;\n    w: number;\n    h: number;\n} & ({\n    type: 'absolute';\n    container: SplitContainer;\n    position: number;\n} | {\n    type: 'relative';\n    relativeTo?: BaseTabComponent | SplitContainer;\n    side: SplitDirection;\n});\nclass SplitTabComponent {\n  get tabAdded$ (): Observable<BaseTabComponent>;\n  get tabAdopted$ (): Observable<BaseTabComponent>;\n  get tabRemoved$ (): Observable<BaseTabComponent>;\n  get splitAdjusted$ (): Observable<SplitSpannerInfo>;\n  get focusChanged$ (): Observable<BaseTabComponent>;\n  get initialized$ (): Observable<void>;\n  getAllTabs (): BaseTabComponent[];\n  getFocusedTab (): BaseTabComponent|null;\n  getMaximizedTab (): BaseTabComponent|null;\n  getPaneGeometry (tab: BaseTabComponent): SplitPaneGeometry|null;\n  focus (tab: BaseTabComponent): void;\n  maximize (tab: BaseTabComponent|null): void;\n  focusAnyIn (parent?: BaseTabComponent | SplitContainer): void;\n  addTab (tab: BaseTabComponent, relative: BaseTabComponent|null, side: SplitDirection): Promise<void>;\n  async add (thing: BaseTabComponent|SplitContainer, relative: BaseTabComponent|SplitContainer|null, side: SplitDirection): Promise<void>;\n  removeTab (tab: BaseTabComponent): void;\n  replaceTab (tab: BaseTabComponent, newTab: BaseTabComponent): void;\n  resizePane (direction: ResizeDirection): void;\n  getNearestPaneInDirection (from: BaseTabComponent, direction: SplitDirection): BaseTabComponent;\n  navigate (dir: SplitDirection): void;\n  navigateLinear (delta: number): void;\n  navigateSpecific (target: number): void;\n  async splitTab (tab: BaseTabComponent, dir: SplitDirection): Promise<BaseTabComponent|null>;\n  getParentOf (tab: BaseTabComponent | SplitContainer, root?: SplitContainer): SplitContainer|null;\n  destroy (): void;\n  layout (): void;\n  clearActivity (): void;\n  get icon (): string|null;\n  set icon (icon: string|null);\n  get color (): string|null;\n  set color (color: string|null);\n  equalize (): void;\n}\nclass SplitTabRecoveryProvider {\n  async applicableTo (recoveryToken: RecoveryToken): Promise<boolean>;\n  async recover (recoveryToken: RecoveryToken): Promise<NewTabParameters<SplitTabComponent>>;\n}"
         }
       },
       {
         "path": "tabby-core/src/api/profileProvider.ts",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/tabby-core/src/api/profileProvider.ts",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/tabby-core/src/api/profileProvider.ts",
         "sha256": "5de39f2b47466f1459d0ee71e5313be337c265d3585198994ad21992c4513715",
         "summary": {
           "api": "export interface Profile {\n    id: string;\n    type: string;\n    name: string;\n    group: string;\n    options: any;\n    icon: string | null;\n    color: string | null;\n    disableDynamicTitle: boolean;\n    behaviorOnSessionEnd: 'auto' | 'keep' | 'reconnect' | 'close';\n    weight: number;\n    isBuiltin: boolean;\n    isTemplate: boolean;\n}\nexport interface ConnectableProfile extends Profile {\n    clearServiceMessagesOnConnect: boolean;\n}\nexport type PartialProfile<T extends Profile> = Omit<Omit<Omit<{\n    [K in keyof T]?: T[K];\n}, 'options'>, 'type'>, 'name'> & {\n    type: string;\n    name: string;\n    options?: {\n        [K in keyof T['options']]?: T['options'][K];\n    };\n};\nexport interface ProfileGroup {\n    id: string;\n    parentGroupId?: string;\n    icon?: string;\n    color?: string;\n    name: string;\n    profiles: PartialProfile<Profile>[];\n    defaults: any;\n    editable: boolean;\n}\nexport type PartialProfileGroup<T extends ProfileGroup> = Omit<Omit<{\n    [K in keyof T]?: T[K];\n}, 'id'>, 'name'> & {\n    id: string;\n    name: string;\n};\nexport interface ProfileSettingsComponent<P extends Profile, PP extends ProfileProvider<P>> {\n    profile: FullyDefined<P>;\n    save?: () => void;\n}\nclass ProfileProvider {\n  abstract getBuiltinProfiles (): Promise<PartialProfile<P>[]>;\n  abstract getNewTabParameters (profile: P): Promise<NewTabParameters<BaseTabComponent>>;\n  getSuggestedName (profile: PartialProfile<P>): string|null;\n  abstract getDescription (profile: PartialProfile<P>): string;\n  deleteProfile (profile: P): void;\n}\nclass ConnectableProfileProvider {\n}\nclass QuickConnectProfileProvider {\n  abstract quickConnect (query: string): PartialProfile<P>|null;\n  abstract intoQuickConnectString (profile: P): string|null;\n}"
@@ -83,7 +83,7 @@
       },
       {
         "path": "tabby-core/src/hotkeys.ts",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/tabby-core/src/hotkeys.ts",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/tabby-core/src/hotkeys.ts",
         "sha256": "4e057dbdfee2804802ce419df37b367358380c34a199612dbaa9f7b3b10b0941",
         "summary": {
           "api": "class AppHotkeyProvider {\n  async provide (): Promise<HotkeyDescription[]>;\n}",
@@ -365,7 +365,7 @@
       },
       {
         "path": "tabby-terminal/src/hotkeys.ts",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/tabby-terminal/src/hotkeys.ts",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/tabby-terminal/src/hotkeys.ts",
         "sha256": "9f536be8af3a91fefd759c9d2e1afd9757efd590270772e44d2648124a2d824b",
         "summary": {
           "api": "class TerminalHotkeyProvider {\n  async provide (): Promise<HotkeyDescription[]>;\n}",
@@ -523,7 +523,7 @@
       },
       {
         "path": "tabby-ssh/src/hotkeys.ts",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/tabby-ssh/src/hotkeys.ts",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/tabby-ssh/src/hotkeys.ts",
         "sha256": "d8068747fb8425c469d2ee9e6eb8031454ee81463058ef087474b6ab6d53ac00",
         "summary": {
           "api": "class SSHHotkeyProvider {\n  async provide (): Promise<HotkeyDescription[]>;\n}",
@@ -545,7 +545,7 @@
       },
       {
         "path": "tabby-settings/src/api.ts",
-        "url": "https://github.com/Eugeny/tabby/blob/467ce8ebfa467fb88cf6d154c9a5891e3d3647f0/tabby-settings/src/api.ts",
+        "url": "https://github.com/Eugeny/tabby/blob/dc72f059410a5dd51bfd9ca40242abc9d04579ec/tabby-settings/src/api.ts",
         "sha256": "cc7abc79b58cd3388541d20531ee5a5ca88d7858ff2cd44994aa6e06fbf0c5a1",
         "summary": {
           "api": "class SettingsTabProvider {\n  getComponentType (): any;\n}"
