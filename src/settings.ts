@@ -18,7 +18,7 @@ import { ScheduledTasksService } from './scheduled-tasks.service'
 import { ScheduleDocument, ScheduledTask, ScheduledRun, activeRun } from './scheduled-tasks'
 import { formatDateTime, getLanguage, SUPPORTED_LANGUAGES, textDirection, translate } from './i18n'
 import { AgentInstructions, InstructionsSnapshot, resolveInstructions, validateInstructions } from './agent-instructions'
-import { NativeEngine, SessionSpaceConfig, privateSpaceConfig, sessionSpaceConfig, resolveSessionSpace, prepareSessionSpace, sessionEnvironment, nativeLoginCommand } from './session-space'
+import { NativeEngine, NativeSpaceChoice, SessionSpaceConfig, systemLoginSpaceField, systemLoginSpaceId, isSharedLoginSessionSpace, privateSpaceConfig, sharedLoginSpaceId, sessionSpaceConfig, resolveSessionSpace, prepareSessionSpace, sessionEnvironment, nativeLoginCommand } from './session-space'
 import { CodexClient } from './codex-client'
 import { isNativeAuthenticationError } from './cli-auth'
 import { resolveCodexLaunch } from './codex-discovery'
@@ -274,7 +274,7 @@ export class CodexSettingsComponent implements OnDestroy {
   instructionSaving = false
   private instructionGeneration = 0
   private instructionDrafts = new Map<string, { mode: AgentInstructions['mode']; text: string; path: string }>()
-  private spaceDrafts = new Map<NativeEngine, SessionSpaceConfig>()
+  private spaceDrafts = new Map<NativeEngine, { config: SessionSpaceConfig; systemLoginScope?: string }>()
   nativeNotice = ''
   nativeBusy = false
   nativeCommand = ''
@@ -338,31 +338,62 @@ export class CodexSettingsComponent implements OnDestroy {
     catch { this.settings[field] = previous; this.instructionNotice = 'Save failed; draft retained. Check the configuration directory.' }
     finally { this.instructionSaving = false; this.changeDetector?.markForCheck() }
   }
-  get nativeSpaceDraft (): SessionSpaceConfig {
-    if (!this.spaceDrafts.has(this.nativeEngine)) this.spaceDrafts.set(this.nativeEngine, sessionSpaceConfig(this.settings, this.nativeEngine))
+  private get nativeSpaceSelection (): { config: SessionSpaceConfig; systemLoginScope?: string } {
+    if (!this.spaceDrafts.has(this.nativeEngine)) {
+      const config = sessionSpaceConfig(this.settings, this.nativeEngine)
+      const systemLoginScope = systemLoginSpaceId(this.settings, this.nativeEngine)
+      this.spaceDrafts.set(this.nativeEngine, { config, systemLoginScope })
+    }
     return this.spaceDrafts.get(this.nativeEngine)!
   }
-  changeNativeSpace (mode: 'tabby' | 'system'): void {
-    this.spaceDrafts.set(this.nativeEngine, mode === 'system' ? { mode } : privateSpaceConfig(this.nativeEngine))
+  get nativeSpaceDraft (): SessionSpaceConfig { return this.nativeSpaceSelection.config }
+  get nativeSpaceChoice (): NativeSpaceChoice {
+    const selection = this.nativeSpaceSelection
+    if (selection.config.mode === 'tabby') return 'tabby'
+    return selection.systemLoginScope ? 'system-scoped' : 'system'
+  }
+  changeNativeSpace (mode: NativeSpaceChoice): void {
+    if (mode === 'system-scoped') {
+      const scope = systemLoginSpaceId(this.settings, this.nativeEngine) || sharedLoginSpaceId(this.nativeEngine)
+      this.spaceDrafts.set(this.nativeEngine, { config: { mode: 'system' }, systemLoginScope: scope })
+    } else if (mode === 'system') {
+      this.spaceDrafts.set(this.nativeEngine, { config: { mode: 'system' } })
+    } else {
+      this.spaceDrafts.set(this.nativeEngine, { config: privateSpaceConfig(this.nativeEngine) })
+    }
     this.nativeNotice = ''; this.nativeCommand = ''
   }
   discardNativeSpace (): void { this.spaceDrafts.delete(this.nativeEngine); this.nativeNotice = ''; this.nativeCommand = '' }
   private selectedNativeSpace () {
     const configPath = this.platform?.getConfigPath()
-    return resolveSessionSpace(configPath ? path.join(path.dirname(configPath), 'tabby-agent-sessions') : undefined, this.nativeEngine, this.nativeSpaceDraft)
+    const selection = this.nativeSpaceSelection
+    return resolveSessionSpace(configPath ? path.join(path.dirname(configPath), 'tabby-agent-sessions') : undefined, this.nativeEngine, selection.config, selection.systemLoginScope)
   }
   async saveNativeSpace (): Promise<void> {
     if (this.nativeBusy) return
-    const engine = this.nativeEngine, value = { ...this.nativeSpaceDraft }
+    const engine = this.nativeEngine, selection = this.nativeSpaceSelection, value = { ...selection.config }
     const previous = this.settings.cliSessionSpaces
+    const scopeField = systemLoginSpaceField(engine)
+    const previousScope = this.settings[scopeField]
     this.nativeBusy = true
     try {
       const space = this.selectedNativeSpace()
       await prepareSessionSpace(space)
       this.settings.cliSessionSpaces = { ...previous, [engine]: value }
+      this.settings[scopeField] = selection.systemLoginScope || ''
       await this.config.save()
-      this.nativeNotice = engine === 'claude-code' ? 'Saved. Sign in to the selected Claude Code space with its official login command, then reconnect when idle. Original sessions are retained.' : 'Saved. An empty private CLI space reuses the local login cache. Reconnect when idle; original sessions are retained.'
-    } catch (error: any) { this.settings.cliSessionSpaces = previous; this.nativeNotice = error.message }
+      this.nativeNotice = selection.systemLoginScope
+        ? engine === 'codex'
+          ? 'Saved. Reconnect when idle to use the system Codex login. Original sessions stay in their current space.'
+          : 'Saved. Reconnect when idle to use the system Claude Code login. Original sessions stay in their current space.'
+        : engine === 'claude-code'
+          ? 'Saved. Sign in to the selected Claude Code space with its official login command, then reconnect when idle. Original sessions are retained.'
+          : 'Saved. An empty private CLI space reuses the local login cache. Reconnect when idle; original sessions are retained.'
+    } catch (error: any) {
+      this.settings.cliSessionSpaces = previous
+      this.settings[scopeField] = previousScope
+      this.nativeNotice = error.message
+    }
     finally { this.nativeBusy = false; this.changeDetector?.markForCheck() }
   }
   async checkNativeSpace (loginCommand = false): Promise<void> {
@@ -376,26 +407,45 @@ export class CodexSettingsComponent implements OnDestroy {
     controller.signal.addEventListener('abort', close, { once: true })
     try {
       const space = this.selectedNativeSpace()
-      await prepareSessionSpace(space)
+      const sharedLogin = isSharedLoginSessionSpace(space)
+      if (loginCommand && sharedLogin && engine === 'codex') {
+        this.nativeNotice = 'Shared-login mode reuses your system Codex login. Run codex login in a local terminal if needed.'
+        return
+      }
+      if (!sharedLogin) await prepareSessionSpace(space)
       const codexSelector = this.settings.executable || 'codex'
       if (loginCommand) {
         const executable = space.engine === 'codex' ? (await resolveCodexLaunch(codexSelector, { signal: controller.signal, codeModeTools: false })).executable : resolveClaudeExecutable(this.settings.claudeExecutable || 'claude')
         this.nativeCommand = nativeLoginCommand(space, executable)
-        this.nativeNotice = 'Run this command in a local terminal, then check login here. The command targets this space only.'
+        this.nativeNotice = sharedLogin
+          ? 'Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.'
+          : 'Run this command in a local terminal, then check login here. The command targets this space only.'
       } else if (space.engine === 'codex') {
         if (controller.signal.aborted) return
-        await client.connect(codexSelector, space, { codeModeTools: false })
+        // Shared-login check is strictly read-only against the original system Codex environment.
+        await client.connect(codexSelector, sharedLogin ? { engine: 'codex', key: 'system:codex' } : space, { codeModeTools: false })
         if (space.native) {
           await client.verifyChatgptLogin()
           this.nativeNotice = 'Codex accepted the selected space’s ChatGPT login.'
         } else {
           const result = await client.request('account/read', { refreshToken: false })
-          this.nativeNotice = result.account ? 'Selected space is logged in; model access is unverified.' : 'Selected space is not logged in. Generate its login command.'
+          if (!sharedLogin) {
+            this.nativeNotice = result.account ? 'Selected space is logged in; model access is unverified.' : 'Selected space is not logged in. Generate its login command.'
+          } else if (typeof result?.account?.type === 'string' && result.account.type) {
+            this.nativeNotice = 'System Codex login is available. Model access is unverified.'
+          } else if (result?.account !== null || typeof result.requiresOpenaiAuth !== 'boolean') {
+            throw new Error('Codex account status returned an unsupported response')
+          } else {
+            this.nativeNotice = result.requiresOpenaiAuth
+              ? 'System Codex is not logged in. Run codex login in a local terminal.'
+              : 'The configured Codex provider does not require OpenAI login. Model access is unverified.'
+          }
         }
       } else {
-        const executable = resolveClaudeExecutable(this.settings.claudeExecutable || 'claude')
-        await inspectClaudeCode(executable, this.settings.cwd || process.cwd(), controller.signal, sessionEnvironment(space, process.env))
-        this.nativeNotice = 'Selected space is logged in; model access is unverified.'
+        await inspectClaudeCode(this.settings.claudeExecutable || 'claude', this.settings.cwd || process.cwd(), controller.signal, sessionEnvironment(space, process.env))
+        this.nativeNotice = sharedLogin
+          ? 'System Claude Code login is available. Model access is unverified.'
+          : 'Selected space is logged in; model access is unverified.'
       }
     } catch (error: any) {
       this.nativeNotice = engine === 'codex' && mode === 'tabby' && isNativeAuthenticationError(error)
@@ -582,6 +632,22 @@ export class CodexSettingsComponent implements OnDestroy {
     this.settings.defaultProfileId = id
     this.save()
   }
+  antigravityPermissionSaving = false
+  async saveAntigravityPermissions (value: boolean): Promise<void> {
+    if (this.antigravityPermissionSaving) return
+    const previous = this.settings.antigravitySkipPermissions
+    this.antigravityPermissionSaving = true
+    this.settings.antigravitySkipPermissions = value
+    try { await this.config.save() }
+    catch {
+      this.settings.antigravitySkipPermissions = previous
+      this.notice = '保存配置失败，请检查配置目录'
+    } finally {
+      this.antigravityPermissionSaving = false
+      this.changeDetector?.markForCheck()
+    }
+  }
+
   save (): void { void this.config.save().catch(() => this.zone.run(() => { this.notice = '保存配置失败，请检查配置目录' })) }
   setToolRoundLimit (profile: ApiProfile, value: number): void {
     profile.toolRoundLimitConfigured = true

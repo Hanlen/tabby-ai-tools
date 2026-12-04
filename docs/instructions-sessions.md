@@ -14,9 +14,15 @@ Custom instructions work with Codex, Claude Code, Pi and the existing API runtim
 
 ## Separate CLI history
 
-Unused Codex and Claude Code connections default to **Tabby private space**. A connection with existing saved CLI thread references retains **System space (legacy compatibility)** until you explicitly change it. The space selector shows its effective mode. API and Pi histories already use Tabby's own store.
+Unused Codex and Claude Code connections default to **Tabby private space**. A connection with existing saved CLI thread references retains **System space (legacy compatibility)** until you explicitly change it. API and Pi histories already use Tabby's own store.
 
-Private spaces live below the Tabby configuration directory:
+**Tabby sessions with system Codex login** reuses the existing local Codex authentication. Tabby starts a native stdio app-server with your system `CODEX_HOME` and lets Codex manage the original login. Tabby keeps its own index and per-workspace thread references. The transcripts still live in Codex's normal history and can appear in other Codex clients. Select this option in settings, save, then reconnect in the sidebar when idle. The check button reads login status from the system CLI. If Codex asks for login, use `codex login` in your local terminal as usual.
+
+**Tabby sessions with system Claude Code login** runs official Claude Code with the existing CLI environment and keeps a separate Tabby index and thread references. The native transcript can also appear in ordinary Claude Code history. Save and reconnect when idle. Claude Code manages existing login and renewal, including a user-configured `CLAUDE_CONFIG_DIR`. The original private and legacy spaces remain available.
+
+Antigravity uses the system CLI login and its existing Tabby workspace index. Tabby starts its own ACP subprocess for a turn, resumes the indexed native ID, and stops only that subprocess. Native transcripts remain in the CLI’s normal history.
+
+Private spaces live below the Tabby configuration directory.
 
 ```text
 tabby-agent-sessions/spaces/<stable-space-id>/
@@ -31,14 +37,14 @@ Before starting a private Codex app-server, Tabby initializes an absent `native/
 
 Claude Code owns authentication in its selected `CLAUDE_CONFIG_DIR`. Tabby no longer reads, imports or replaces its OAuth credential file: copying a rotating grant can leave the system and private logins competing for the same refresh token. Existing private credential files and history are retained. For a new or expired private login, generate and run the official selected-space `claude auth login` command, including when the CLI uses an OS credential store. This is an unreleased fix after v1.0.0.
 
-Tabby only lists/resumes private native sessions whose local metadata belongs to the selected space. A raw native ID cannot cross this boundary. Spaces and thread references are stable across restarts; sessions are not made ephemeral to hide them. Concurrent writers are rejected rather than sharing one native conversation silently.
+In Tabby private spaces and the Codex and Claude Code shared-login options, the sidebar only lists and resumes sessions recorded for the selected space. Knowing a native ID does not let another Tabby space use it. Spaces and thread references are stable across restarts; sessions are not made ephemeral to hide them. Concurrent writers are rejected rather than sharing one native conversation silently.
 
 ## Log in and migrate
 
 1. Select the target space and use **Check selected-space login**. For Codex, this automatically initializes a missing private login cache from the local ChatGPT login when available, including for previously created empty spaces. For a private Codex space, the check reads account information and queries the Codex account service without running a model. A successful check does not establish model entitlement or available quota.
 2. If the check reports no login, sign in with the sidebar account menu for the saved private Codex space, or use **Generate login command** and run the command in a local terminal. The generated command uses POSIX shell syntax on Linux/macOS and PowerShell syntax on Windows, quotes paths, and targets the selected space. Complete the official account login there, then check again. This fallback is needed when no ChatGPT file cache is available, when the local login exists only in an OS credential store, or when the cached login has expired. API-key-only caches are not imported.
 3. Existing private logins are preserved, including a login for a different account. Codex initialization is a one-time copy when the cache is absent. Claude Code requires official login in the selected space; its system OAuth cache is not copied.
-4. **Save session space**, then click the sidebar's reconnect control when idle. When switching spaces, the current conversation can be transferred through Tabby's portable context handoff into a new native session. Existing source records stay in their original location. Use `/new` to start fresh instead.
+4. **Save session space**, then click the sidebar's reconnect control when idle. When switching spaces, the current conversation can be transferred through Tabby's portable context handoff into a new native session. Existing source records stay in their original location. To open an older conversation in place, return to its original space. Use `/new` to start fresh.
 
 Changing the space does not move or erase old shared sessions from your ordinary CLI list. Failed reconnection retains the current sidebar conversation; check login for the target or restore the previous space setting before trying again. Scheduled tasks use the connection's selected space for subsequent runs; active runs keep the backend they started with.
 

@@ -1193,5 +1193,20 @@
   "保存后重新加载 MCP 服务器或打开新的 Antigravity 会话。无需重启 Tabby；本机连接自动覆盖当前终端。": "After saving, reload MCP servers or open a new Antigravity session. No Tabby restart is needed; the local connection automatically covers current terminals.",
   "先用 agy mcp list 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。": "Confirm the entry with agy mcp list, then verify the MCP handshake and tool discovery, calling get_capabilities, read_skill, list_tabs, and reading an authorized terminal.",
   "Antigravity（本机登录）": "Antigravity (local login)",
-  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Antigravity CLI path (optional, auto-discovers agy by default)"
+  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Antigravity CLI path (optional, auto-discovers agy by default)",
+  "Tabby sessions with system Codex login": "Tabby sessions with system Codex login",
+  "Tabby uses your system Codex login and shows only this space’s conversations. These conversations can also appear in your regular Codex history.": "Tabby uses your system Codex login and shows only this space’s conversations. These conversations can also appear in your regular Codex history.",
+  "Saved. Reconnect when idle to use the system Codex login. Original sessions stay in their current space.": "Saved. Reconnect when idle to use the system Codex login. Original sessions stay in their current space.",
+  "Shared-login mode reuses your system Codex login. Run codex login in a local terminal if needed.": "Shared-login mode reuses your system Codex login. Run codex login in a local terminal if needed.",
+  "System Codex login is available. Model access is unverified.": "System Codex login is available. Model access is unverified.",
+  "System Codex is not logged in. Run codex login in a local terminal.": "System Codex is not logged in. Run codex login in a local terminal.",
+  "The configured Codex provider does not require OpenAI login. Model access is unverified.": "The configured Codex provider does not require OpenAI login. Model access is unverified.",
+  "Tabby sessions with system Claude Code login": "Tabby sessions with system Claude Code login",
+  "Tabby uses your system Claude Code login and shows only this space’s conversations. These conversations can also appear in your regular Claude Code history.": "Tabby uses your system Claude Code login and shows only this space’s conversations. These conversations can also appear in your regular Claude Code history.",
+  "Saved. Reconnect when idle to use the system Claude Code login. Original sessions stay in their current space.": "Saved. Reconnect when idle to use the system Claude Code login. Original sessions stay in their current space.",
+  "System Claude Code login is available. Model access is unverified.": "System Claude Code login is available. Model access is unverified.",
+  "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.",
+  "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.",
+  "Skip native Antigravity tool approvals": "Skip native Antigravity tool approvals",
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals."
 }

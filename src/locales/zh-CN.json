@@ -1193,5 +1193,20 @@
   "保存后重新加载 MCP 服务器或打开新的 Antigravity 会话。无需重启 Tabby；本机连接自动覆盖当前终端。": "保存后重新加载 MCP 服务器或打开新的 Antigravity 会话。无需重启 Tabby；本机连接自动覆盖当前终端。",
   "先用 agy mcp list 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。": "先用 agy mcp list 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。",
   "Antigravity（本机登录）": "Antigravity（本机登录）",
-  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Antigravity CLI 路径（可选，默认自动查找 agy）"
+  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Antigravity CLI 路径（可选，默认自动查找 agy）",
+  "Tabby sessions with system Codex login": "Tabby 会话（复用系统 Codex 登录）",
+  "Tabby uses your system Codex login and shows only this space’s conversations. These conversations can also appear in your regular Codex history.": "Tabby 使用系统 Codex 登录，只显示当前空间的会话。这些会话也可能出现在系统 Codex 的历史记录里。",
+  "Saved. Reconnect when idle to use the system Codex login. Original sessions stay in their current space.": "已保存。请在空闲时重连以使用系统 Codex 登录。已有会话保留在原空间。",
+  "Shared-login mode reuses your system Codex login. Run codex login in a local terminal if needed.": "共享登录模式复用系统 Codex 登录。如需登录，请在本地终端运行 codex login。",
+  "System Codex login is available. Model access is unverified.": "系统 Codex 登录可用。模型访问权限尚未验证。",
+  "System Codex is not logged in. Run codex login in a local terminal.": "系统 Codex 尚未登录。请在本地终端运行 codex login。",
+  "The configured Codex provider does not require OpenAI login. Model access is unverified.": "当前 Codex 提供商无需 OpenAI 登录。模型访问权限尚未验证。",
+  "Tabby sessions with system Claude Code login": "Tabby 会话（复用本机 Claude Code 登录）",
+  "Tabby uses your system Claude Code login and shows only this space’s conversations. These conversations can also appear in your regular Claude Code history.": "Tabby 使用本机 Claude Code 登录，只显示此空间的会话。这些会话也可能出现在常规 Claude Code 历史中。",
+  "Saved. Reconnect when idle to use the system Claude Code login. Original sessions stay in their current space.": "已保存。空闲时重连以使用本机 Claude Code 登录。原会话留在各自的空间。",
+  "System Claude Code login is available. Model access is unverified.": "本机 Claude Code 登录可用，模型访问尚未验证。",
+  "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "在本机终端运行此命令以登录 Claude Code CLI，然后回到此处检查。",
+  "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity 使用本机 CLI 登录。侧栏只列出 Tabby 会话，这些会话也可能出现在 Antigravity 历史中。",
+  "Skip native Antigravity tool approvals": "跳过 Antigravity 原生工具审批",
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "仅对完全访问模式下的新回合生效。原生工具可直接执行，Tabby 终端工具仍使用 Tabby 审批。"
 }

@@ -29,6 +29,7 @@ import { Attachment } from './attachments'
 import { acceptsModelAttachment, attachmentCaption, attachmentDataUrl, modelAttachmentKind, ModelAttachment, storedModelImageUrl, visibleUserContent } from './model-attachments'
 import { isNativeAuthenticationError } from './cli-auth'
 import { normalizeExecutable } from './codex-executable'
+import { isScopedSessionSpace } from './session-space'
 import { randomUUID } from 'crypto'
 import { ClassificationDebugEvent, CLASSIFICATION_INSTRUCTIONS, classifyTask, COMPLEXITY_LABELS, nativeTaskRoute, readTaskRouting, resolveCodexRoute, TaskComplexity, TaskRouteHandoff, TaskRouteRecord, TaskRouteTarget } from './task-routing'
 
@@ -127,16 +128,16 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
 
   get canRecoverNativeAuth (): boolean {
     const backend = this.authBackend || this.codex
-    return (!backend.profile || backend.profile.runtime === 'claude-code') && !!backend.sessionSpace?.native && !!backend.refreshAuthentication
+    return !!backend.refreshAuthentication && (backend.profile?.runtime === 'claude-code' ? isScopedSessionSpace(backend.sessionSpace) : !backend.profile && !!backend.sessionSpace?.native)
   }
 
-  get privateClaudeAuthentication (): boolean {
+  get canGenerateClaudeLogin (): boolean {
     const backend = this.authBackend || this.codex
-    return backend.profile?.runtime === 'claude-code' && !!backend.sessionSpace?.native && !!backend.authenticationCommand
+    return backend.profile?.runtime === 'claude-code' && isScopedSessionSpace(backend.sessionSpace) && !!backend.authenticationCommand
   }
 
   async generateClaudeLoginCommand (): Promise<void> {
-    if (!this.privateClaudeAuthentication || this.loading || this.busy || this.request || this.authRecovering) return
+    if (!this.canGenerateClaudeLogin || this.loading || this.busy || this.request || this.authRecovering) return
     const backend = this.authBackend || this.codex
     const targetId = this.authBackend ? this.authProfileId : this.profileId
     const version = this.authWarningVersion
@@ -155,18 +156,18 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     if (this.claudeLoginCommand) this.platform?.setClipboard({ text: this.claudeLoginCommand })
   }
 
-  get privateClaudeLogin (): boolean {
-    return this.codex.profile?.runtime === 'claude-code' && !!this.codex.sessionSpace?.native && !!this.codex.authenticationCommand
+  get hasClaudeLoginMenu (): boolean {
+    return this.codex.profile?.runtime === 'claude-code' && isScopedSessionSpace(this.codex.sessionSpace) && !!this.codex.authenticationCommand
   }
 
-  get nativeLoginMenu (): boolean { return this.privateCodexLogin || this.privateClaudeLogin }
+  get nativeLoginMenu (): boolean { return this.privateCodexLogin || this.hasClaudeLoginMenu }
 
   get loginMenuLabel (): string {
-    return this.t('{0} 登录菜单', [this.privateClaudeLogin ? 'Claude Code' : 'Codex'])
+    return this.t('{0} 登录菜单', [this.hasClaudeLoginMenu ? 'Claude Code' : 'Codex'])
   }
 
   async openClaudeLogin (checkOnly = false): Promise<void> {
-    if (!this.privateClaudeLogin || this.loading || this.busy || this.request || this.authRecovering) return
+    if (!this.hasClaudeLoginMenu || this.loading || this.busy || this.request || this.authRecovering) return
     this.closeAuthMenu()
     // The menu belongs to the current connection, even if an earlier switch
     // left an authentication warning for another backend.
@@ -307,7 +308,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       if (this.panelDestroyed) return
       await this.reconnectAfterAuthentication(backend, targetId)
       this.clearAuthWarning()
-      this.sendNotice = backend.profile?.runtime === 'claude-code' ? '已检查 Claude Code 独立空间登录，请重新发送或继续任务。' : '已重新复制本机登录，请重新发送或继续任务。'
+      this.sendNotice = backend.profile?.runtime === 'claude-code' ? '已检查 Claude Code 登录，请重新发送或继续任务。' : '已重新复制本机登录，请重新发送或继续任务。'
       this.status = this.sendNotice
     } catch (error: any) {
       this.authRecoveryError = error.message
@@ -819,7 +820,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
   private connectionSettings (id: string, backend: AgentBackend): AgentSettings {
     const base = this.config.store.codexAgent as AgentSettings
-    if (!id && backend.sessionSpace?.native && backend.sessionThreads) return new Proxy(base, {
+    if (!id && isScopedSessionSpace(backend.sessionSpace) && backend.sessionThreads) return new Proxy(base, {
       get: (target, key: keyof AgentSettings) => key === 'threads' || key === 'tabToolThreads' ? backend.sessionThreads : target[key],
       set: (target, key: keyof AgentSettings, value) => { (target as any)[key] = value; return true },
     })
@@ -1412,7 +1413,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.memoryNotice = ''
       this.pendingWorkflow = undefined
       this.workflowPanelOpen = false
-      if (previous.codex !== backend && (previous.codex.profile || previous.codex.sessionSpace?.native)) previous.codex.client.close()
+      if (previous.codex !== backend && (previous.codex.profile || isScopedSessionSpace(previous.codex.sessionSpace))) previous.codex.client.close()
       this.clearAuthWarning()
     } catch (error: any) {
       const defaultChanged = persistDefault && this.config.store.codexAgent.defaultProfileId !== previousDefaultProfileId
@@ -1441,7 +1442,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         this.codex.client.on('disconnected', this.onDisconnect)
         await this.config.save?.().catch(() => undefined)
       } else if (indexesChanged || defaultChanged) await this.config.save?.().catch(() => undefined)
-      if (backend !== previous.codex && (backend?.profile || backend?.sessionSpace?.native)) backend.client.close()
+      if (backend && backend !== previous.codex && (backend.profile || isScopedSessionSpace(backend.sessionSpace))) backend.client.close()
       this.zone.run(() => {
         this.connectionError = error.message
         if (!routeCheck && !handoff) this.connectionSwitchError = { profileId: id, message: error.message }
@@ -1767,7 +1768,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.historyError = this.request ? '请先处理当前提问或审批，再恢复会话' : '请先停止当前任务，再恢复会话'
       return
     }
-    if (!session || session.cwd !== this.cwd || session.originator !== 'tabby_codex_agent') {
+    if (!session || session.cwd !== this.cwd || (!isScopedSessionSpace(this.codex.sessionSpace) && session.originator !== 'tabby_codex_agent')) {
       this.historyError = '所选会话不属于当前目录的 Tabby AI Tools，请刷新列表'
       return
     }
@@ -2658,7 +2659,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     const info = error?.codexErrorInfo
     let hint = ''
     const authenticationFailure = this.warnAuthentication(error)
-    if (authenticationFailure) hint = this.privateClaudeAuthentication ? '请在 Claude Code 独立空间完成官方登录，再检查并重连。' : this.canRecoverNativeAuth ? '登录已失效，请重新复制本机登录并重连。' : '登录已失效，请在本机重新登录后重连。'
+    if (authenticationFailure) hint = this.canGenerateClaudeLogin ? '请完成所选 Claude Code 空间的官方登录，再检查并重连。' : this.canRecoverNativeAuth ? '登录已失效，请重新复制本机登录并重连。' : '登录已失效，请在本机重新登录后重连。'
     else if (info === 'contextWindowExceeded' || /context.{0,20}(exceeded|limit|full|long)/i.test(message)) hint = '上下文已超出限制，请使用 /new 创建新会话后重试。'
     else if (info === 'sessionBudgetExceeded' || /budget.{0,20}(exceeded|limit)/i.test(message)) hint = '当前会话已达到预算上限，请调整预算或使用 /new 创建新会话。'
     else if (isRateLimitError(error)) {
@@ -2949,6 +2950,6 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.codex.client.off('recovered', this.onRecovered)
     this.codex.client.off('recoveryFailed', this.onRecoveryFailed)
     this.codex.client.off('disconnected', this.onDisconnect)
-    if (this.apiMode || this.codex.sessionSpace?.native) this.codex.client.close()
+    if (this.apiMode || isScopedSessionSpace(this.codex.sessionSpace)) this.codex.client.close()
   }
 }

@@ -9,7 +9,7 @@ import { AgentStore } from './agent-store'
 import { turnsMessages } from './agent-context'
 import { readThreadHistory } from './agent-history'
 import { InstructionsSnapshot, resolveInstructions, instructionsText } from './agent-instructions'
-import type { NativeSessionSpace } from './session-space'
+import { NativeSessionSpace, isScopedSessionSpace, isSharedLoginSessionSpace } from './session-space'
 import { attachmentCaption, attachmentDataUrl, attachmentText, ModelAttachment, visibleUserContent } from './model-attachments'
 const knowledge: typeof import('./tabby-knowledge.json') = require('./tabby-knowledge.json')
 
@@ -51,6 +51,13 @@ function writerConflict (error: any, threadId: string): boolean {
   return error.rpcRejected && error.code === -32600 && String(error.message).includes(`thread ${threadId} already has an active writer`)
 }
 
+function unknownMethodRpcError (error: any): boolean {
+  if (!error?.rpcRejected) return false
+  if (error.code === -32601) return true
+  const message = String(error.message || '')
+  return (error.code === -32600 || error.code === -32602) && /unknown variant.*thread\/goal\/get|unknown method|method not found/i.test(message)
+}
+
 @Injectable()
 export class CodexService {
   sessionSpace?: NativeSessionSpace
@@ -58,6 +65,7 @@ export class CodexService {
   readonly client = new CodexClient()
   private readonly threadConfigurations = new Map<string, ThreadConfiguration>()
   private contextStore?: AgentStore
+  private ownershipStore?: AgentStore
   private readonly nativeTokens = new Map<string, number>()
   private readonly activeTurns = new Set<string>()
   private readonly threadCwds = new Map<string, string>()
@@ -85,6 +93,7 @@ export class CodexService {
     })
   }
   setContextStore (store: AgentStore): void { this.contextStore = store }
+  setOwnershipStore (store: AgentStore): void { this.ownershipStore = store }
   async refreshAuthentication (settings: AgentSettings, automatic?: boolean): Promise<void> {
     await this.client.refreshAuthentication(settings.executable.trim() || 'codex', this.sessionSpace, automatic)
   }
@@ -97,9 +106,15 @@ export class CodexService {
     await this.client.signOut(this.sessionSpace)
   }
   private async checkOwnership (id: string, cwd?: string): Promise<InstructionsSnapshot | undefined> {
+    const scoped = isScopedSessionSpace(this.sessionSpace)
     const record = await this.contextStore?.loadNativeSession?.(id)
-    if (this.sessionSpace?.native && (!record || record.spaceKey !== this.sessionSpace.key)) throw new Error('Session belongs to another space; select it in the original connection before transferring context')
-    if (record && (record.spaceKey !== (this.sessionSpace?.key || 'system:codex') || cwd !== undefined && record.cwd !== cwd)) throw new Error('Session space or workspace does not match')
+    if (scoped) {
+      if (!record || record.spaceKey !== this.sessionSpace!.key) throw new Error('Session belongs to another space; select it in the original connection before transferring context')
+      if (cwd !== undefined && record.cwd !== cwd) throw new Error('Session space or workspace does not match')
+      return record.instructions
+    }
+    const expectedKey = this.sessionSpace?.key || 'system:codex'
+    if (record && (record.spaceKey !== expectedKey || cwd !== undefined && record.cwd !== cwd)) throw new Error('Session space or workspace does not match')
     return record?.instructions
   }
 
@@ -133,7 +148,7 @@ export class CodexService {
     if (context.cwd !== cwd) throw new Error('工作目录与上下文不一致')
     if (!this.contextStore) throw new Error('无法定位 Tabby 配置目录，不能保存迁移的上下文')
     const snapshot = await resolveInstructions(settings.decisionOnly ? { mode: 'none' } : settings.codexInstructions, settings.decisionOnly ? undefined : settings.defaultInstructions)
-    const handoff = this.sessionSpace?.native ? this.contextStore.handoffKey(context, 'codex:' + (settings.model || '') + ':' + snapshot.hash) : undefined
+    const handoff = isScopedSessionSpace(this.sessionSpace) ? this.contextStore.handoffKey(context, 'codex:' + (settings.model || '') + ':' + snapshot.hash) : undefined
     const release = handoff ? await this.contextStore.lockNativeSession('handoff:' + handoff) : undefined
     try {
       const previous = handoff ? await this.contextStore.loadHandoff(handoff) : undefined
@@ -197,7 +212,9 @@ export class CodexService {
 
   private async startThread (cwd: string, settings: AgentSettings, developerInstructions?: string, existingSnapshot?: InstructionsSnapshot, checkConnection?: () => void): Promise<string> {
     const snapshot = existingSnapshot || await resolveInstructions(settings.decisionOnly ? { mode: 'none' } : settings.codexInstructions, settings.decisionOnly ? undefined : settings.defaultInstructions)
-    if (snapshot.text && !this.contextStore) throw new Error('Cannot persist instruction snapshots without the Tabby data directory')
+    const sharedLogin = isSharedLoginSessionSpace(this.sessionSpace) && !settings.decisionOnly
+    if ((snapshot.text || isScopedSessionSpace(this.sessionSpace)) && !this.contextStore) throw new Error('Cannot persist session metadata without the Tabby data directory')
+    if (sharedLogin && !this.ownershipStore) throw new Error('Cannot persist shared Codex session ownership without the Tabby data directory')
     const params: any = {
       cwd,
       approvalPolicy: settings.approvalPolicy,
@@ -211,6 +228,9 @@ export class CodexService {
     if (settings.reasoningEffort) params.config = { ...params.config, model_reasoning_effort: settings.reasoningEffort }
     const result = await this.client.request('thread/start', params, checkConnection)
     checkConnection?.()
+    // Publish the ownership guard first. If the scoped snapshot fails to save,
+    // another Tabby space still cannot claim this thread.
+    if (sharedLogin) await this.ownershipStore!.recordSpaceOwnership(result.thread.id, cwd, this.sessionSpace!.key)
     await this.contextStore?.saveNativeSession?.(result.thread.id, cwd, this.sessionSpace?.key || 'system:codex', snapshot)
     this.threadCwds.set(result.thread.id, cwd)
     this.rememberThreadConfiguration(result, settings)
@@ -230,11 +250,19 @@ export class CodexService {
       const page = await this.client.request('thread/list', {
         cwd, cursor, limit: 100, sortKey: 'updated_at', sortDirection: 'desc', sourceKinds: ['cli', 'vscode', 'appServer'],
       })
-      const candidates = (page.data || []).filter((thread: SavedSession) => thread.originator === 'tabby_codex_agent') as SavedSession[]
+      const scoped = isScopedSessionSpace(this.sessionSpace)
+      const candidates = (scoped ? (page.data || []) : (page.data || []).filter((thread: SavedSession) => thread.originator === 'tabby_codex_agent')) as SavedSession[]
       const data: SavedSession[] = []
+      const expectedKey = this.sessionSpace?.key || 'system:codex'
       for (const thread of candidates) {
         const record = await this.contextStore?.loadNativeSession?.(thread.id)
-        if (!this.sessionSpace?.native || record?.spaceKey === this.sessionSpace.key && record.cwd === cwd) data.push(thread)
+        if (scoped) {
+          if (!record || record.spaceKey !== expectedKey || record.cwd !== cwd || (thread.cwd && thread.cwd !== cwd)) continue
+          data.push(thread.cwd ? thread : { ...thread, cwd })
+        } else {
+          if (record && (record.spaceKey !== expectedKey || record.cwd !== cwd)) continue
+          data.push(thread)
+        }
       }
       cursor = page.nextCursor || null
       if (cursor) {
@@ -378,7 +406,12 @@ export class CodexService {
 
   async getGoal (threadId: string): Promise<any> {
     await this.checkOwnership(threadId)
-    const goal = (await this.client.request('thread/goal/get', { threadId })).goal
+    let goal: any = null
+    try {
+      goal = (await this.client.request('thread/goal/get', { threadId })).goal
+    } catch (error: any) {
+      if (!unknownMethodRpcError(error)) throw error
+    }
     const record = await this.contextStore?.loadCodexContextRecord(threadId)
     const inherited = record?.context.goal
     if (goal && inherited && inherited.objective === goal.objective) return { ...goal,
@@ -432,7 +465,7 @@ export class CodexService {
     if (settings.model.trim()) params.model = settings.model.trim()
     if (settings.reasoningEffort) params.effort = settings.reasoningEffort
     const inherited = await this.contextStore?.loadCodexContextRecord(threadId)
-    if (this.sessionSpace?.native) {
+    if (isScopedSessionSpace(this.sessionSpace)) {
       if (this.sessionLocks.has(threadId)) throw new Error('Session already has an active turn')
       if (!this.contextStore) throw new Error('Missing private session store')
       this.sessionLocks.set(threadId, await this.contextStore.lockNativeSession(threadId))
@@ -459,12 +492,14 @@ export class CodexService {
   }
 
   async steer (threadId: string, turnId: string, text: string): Promise<void> {
+    await this.checkOwnership(threadId)
     await this.client.request('turn/steer', {
       threadId, expectedTurnId: turnId, input: [{ type: 'text', text }],
     })
   }
 
   async interrupt (threadId: string, turnId: string): Promise<void> {
+    await this.checkOwnership(threadId)
     await this.client.request('turn/interrupt', { threadId, turnId })
   }
 }

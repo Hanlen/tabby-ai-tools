@@ -14,8 +14,10 @@ Module._load = function (name, parent, main) {
   return original.call(this, name, parent, main)
 }
 require.extensions['.ts'] = (m, file) => m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, experimentalDecorators: true } }).outputText, file)
-const { sessionSpaceConfig, resolveSessionSpace, privateSpaceConfig, prepareSessionSpace, initializeNativeAuth, sessionEnvironment, nativeLoginCommand, spaceThreads } = require('../src/session-space.ts')
+const { sessionSpaceConfig, resolveSessionSpace, resolveConfiguredSessionSpace, privateSpaceConfig, sharedLoginSpaceId, systemLoginSpaceId, nativeSpaceChoice, isScopedSessionSpace, isSharedLoginSessionSpace, prepareSessionSpace, initializeNativeAuth, sessionEnvironment, codexSpaceArgs, nativeLoginCommand, spaceThreads } = require('../src/session-space.ts')
 const { CodexClient } = require('../src/codex-client.ts')
+const { CodexService } = require('../src/codex.service.ts')
+const { AgentBackendFactory } = require('../src/agent-backend.service.ts')
 const { AgentStore } = require('../src/agent-store.ts')
 const { ClaudeCodeAgent, claudeCodeProfile } = require('../src/claude-code-agent.ts')
 const { CodexSettingsComponent } = require('../src/settings.ts')
@@ -353,4 +355,273 @@ test('native session locks reject a second writer and release after the owner fi
   await assert.rejects(store.lockNativeSession('same-native-id'), /another window/)
   await unlock()
   const second = await store.lockNativeSession('same-native-id'); await second()
+})
+
+test('Codex shared-login config stays backward-compatible, never affects Claude or private mode, and uses system env without copying auth', async t => {
+  const root = await temporary(t)
+  const settings = { ...config(), cliSessionSpaces: { codex: { mode: 'system' } }, codexSystemLoginSpace: sharedLoginSpaceId() }
+  assert.equal(sessionSpaceConfig(settings, 'codex').mode, 'system', 'older parsers see system mode')
+  assert.equal(nativeSpaceChoice(settings, 'codex'), 'system-scoped')
+  assert.equal(nativeSpaceChoice(settings, 'claude-code'), 'tabby', 'Claude is unaffected')
+  const space = resolveConfiguredSessionSpace(root, settings, 'codex')
+  assert.equal(space.key, sharedLoginSpaceId())
+  assert.notEqual(space.key, privateSpaceConfig('codex').spaceId)
+  assert.equal(space.native, undefined)
+  assert.ok(space.root)
+  assert.equal(isScopedSessionSpace(space), true)
+  assert.equal(isSharedLoginSessionSpace(space), true)
+  await prepareSessionSpace(space)
+  const manifest = JSON.parse(await fs.promises.readFile(path.join(space.root, 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest, { version: 1, engine: 'codex', spaceId: space.key, storage: 'shared-login' })
+  await assert.rejects(prepareSessionSpace({ ...space, native: path.join(space.root, 'native') }), /another connection/)
+  assert.equal(fs.existsSync(path.join(space.root, 'native')), false)
+
+  // Private selection ignores any stale codexSystemLoginSpace value.
+  const privateSettings = { ...config(), cliSessionSpaces: { codex: privateSpaceConfig('codex') }, codexSystemLoginSpace: sharedLoginSpaceId() }
+  assert.equal(systemLoginSpaceId(privateSettings, 'codex'), undefined)
+  assert.equal(nativeSpaceChoice(privateSettings, 'codex'), 'tabby')
+  assert.throws(() => systemLoginSpaceId({ ...config(), cliSessionSpaces: { codex: { mode: 'system' } }, codexSystemLoginSpace: 'invalid' }, 'codex'), /Invalid session space/)
+
+  // Runtime environment and args stay unmodified; auth.json is never copied.
+  const inherited = { CODEX_HOME: '/system/codex', CODEX_SQLITE_HOME: '/system/sqlite', OPENAI_API_KEY: 'keep-system-key' }
+  assert.deepEqual(sessionEnvironment(space, inherited), inherited)
+  assert.deepEqual(codexSpaceArgs(space), [])
+  assert.equal(await initializeNativeAuth(space, inherited, { home: root }), false)
+
+  // Separate per-cwd thread references from legacy and private spaces.
+  settings.threads[root] = 'legacy-thread'
+  spaceThreads(settings, 'codex', space)[root] = 'shared-thread'
+  assert.equal(settings.threads[root], 'legacy-thread')
+  assert.equal(settings.spaceThreads[space.key][root], 'shared-thread')
+})
+
+test('shared-login mode isolates list/read/resume/turn/steer/interrupt/goal with absent originator and blocks legacy leaks', async t => {
+  const root = await temporary(t)
+  const dataRoot = path.join(root, 'tabby-agent-sessions')
+  const sharedSpace = resolveSessionSpace(dataRoot, 'codex', { mode: 'system' }, sharedLoginSpaceId())
+  await prepareSessionSpace(sharedSpace)
+  const scopedStore = new AgentStore(path.join(sharedSpace.root, 'index'))
+  const rootStore = new AgentStore(dataRoot)
+
+  const shared = new CodexService()
+  shared.sessionSpace = sharedSpace
+  shared.setContextStore(scopedStore)
+  shared.setOwnershipStore(rootStore)
+  const rpcCalls = []
+  shared.client.request = async (method, params) => {
+    rpcCalls.push({ method, params })
+    if (method === 'thread/start') return { thread: { id: 'thr-shared-1' } }
+    if (method === 'thread/list') return { data: [
+      { id: 'thr-shared-1', updatedAt: 2 }, // Old servers may omit both originator and cwd.
+      { id: 'thr-cli-foreign', cwd: root, updatedAt: 3 },
+      { id: 'thr-legacy-1', cwd: root, originator: 'tabby_codex_agent', updatedAt: 1 },
+    ], nextCursor: null }
+    if (method === 'thread/resume') return { thread: { id: params.threadId, status: { type: 'idle' } } }
+    if (method === 'thread/goal/get') throw Object.assign(new Error('Method not found'), { rpcRejected: true, code: -32601 })
+    return {}
+  }
+
+  const settings = { ...config(), tabToolVersions: {} }
+  const created = await shared.openThread(root, settings)
+  assert.equal(created, 'thr-shared-1')
+
+  // Lists only positively owned shared-login thread even when originator is absent.
+  const page = await shared.listSessions(root)
+  assert.deepEqual(page.data.map(s => [s.id, s.cwd]), [['thr-shared-1', root]])
+
+  // Unknown-method RPC failure on thread/goal/get does not break getGoal; transport errors still fail.
+  assert.equal(await shared.getGoal('thr-shared-1'), null)
+  const origRequest = shared.client.request
+  shared.client.request = async () => { throw new Error('transport disconnected') }
+  await assert.rejects(shared.getGoal('thr-shared-1'), /transport disconnected/)
+  shared.client.request = origRequest
+
+  // Foreign IDs are rejected BEFORE any RPC.
+  rpcCalls.length = 0
+  for (const op of [
+    () => shared.resumeThread('thr-cli-foreign', root, settings),
+    () => shared.startTurn('thr-cli-foreign', 'hi', root, settings),
+    () => shared.getGoal('thr-cli-foreign'),
+    () => shared.setGoal('thr-cli-foreign', 'goal', 0),
+    () => shared.steer('thr-cli-foreign', 'turn-1', 'more'),
+    () => shared.interrupt('thr-cli-foreign', 'turn-1'),
+    () => shared.exportContext('thr-cli-foreign'),
+  ]) {
+    await assert.rejects(op, /another space/)
+  }
+  assert.deepEqual(rpcCalls, [], 'no RPC may be sent for foreign thread IDs')
+
+  // Legacy system mode filters out shared-login threads and rejects raw legacy attachment.
+  const legacy = new CodexService()
+  legacy.sessionSpace = { engine: 'codex', key: 'system:codex' }
+  legacy.setContextStore(rootStore)
+  const legacyCalls = []
+  legacy.client.request = async (method, params) => {
+    legacyCalls.push({ method, params })
+    if (method === 'thread/list') return { data: [
+      { id: 'thr-shared-1', cwd: root, originator: 'tabby_codex_agent', updatedAt: 2 },
+      { id: 'thr-legacy-1', cwd: root, originator: 'tabby_codex_agent', updatedAt: 1 },
+    ], nextCursor: null }
+    return {}
+  }
+  const legacyPage = await legacy.listSessions(root)
+  assert.deepEqual(legacyPage.data.map(s => s.id), ['thr-legacy-1'])
+  legacyCalls.length = 0
+  await assert.rejects(legacy.resumeThread('thr-shared-1', root, settings), /does not match|another space/)
+  assert.deepEqual(legacyCalls, [], 'legacy system mode must reject shared-login thread before RPC')
+
+  // If index persistence fails after creating a native thread, its ownership
+  // still keeps legacy mode from offering it as a resumable system session.
+  shared.client.request = async method => {
+    assert.equal(method, 'thread/start')
+    return { thread: { id: 'thr-failed-save' } }
+  }
+  t.mock.method(scopedStore, 'saveNativeSession', async () => { throw new Error('scoped index write failed') })
+  await assert.rejects(shared.openThread(root, settings), /scoped index write failed/)
+  assert.equal(settings.tabToolThreads[root], 'thr-shared-1')
+  assert.equal((await rootStore.loadNativeSession('thr-failed-save')).spaceKey, sharedSpace.key)
+  await assert.rejects(legacy.resumeThread('thr-failed-save', root, settings), /does not match/)
+  assert.deepEqual(legacyCalls, [])
+})
+
+test('factory isolates owned Codex client for shared-login mode and settings save/rollback/read-only check stay coherent', async t => {
+  const root = await temporary(t)
+  const legacyCodex = { marker: 'legacy-singleton', client: { on: () => {} } }
+  const settings = { ...config(), cliSessionSpaces: { codex: { mode: 'system' } }, codexSystemLoginSpace: sharedLoginSpaceId() }
+  const factory = new AgentBackendFactory({ store: { codexAgent: settings } }, legacyCodex, {}, { getConfigPath: () => path.join(root, 'config.yaml') })
+  const backend = factory.create('')
+  assert.notEqual(backend, legacyCodex, 'shared-login mode must not reuse or mutate injected legacy CodexService')
+  assert.equal(legacyCodex.sessionSpace, undefined)
+  assert.equal(backend.sessionSpace.key, sharedLoginSpaceId())
+  assert.equal(backend.sessionSpace.native, undefined)
+  backend.client.close()
+
+  // Settings save/rollback and read-only check for shared-login mode.
+  const editSettings = { ...config(), threads: { [root]: 'legacy-id' } }
+  const configService = { store: { codexAgent: editSettings }, save: async () => { throw new Error('disk full') } }
+  const component = new CodexSettingsComponent(configService, {}, { run: fn => fn() }, undefined, undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
+  component.changeNativeSpace('system-scoped')
+  assert.equal(component.nativeSpaceChoice, 'system-scoped')
+  await component.saveNativeSpace()
+  assert.equal(editSettings.cliSessionSpaces, undefined)
+  assert.equal(editSettings.codexSystemLoginSpace, undefined)
+  assert.match(component.nativeNotice, /disk full/)
+  configService.save = async () => {}
+  await component.saveNativeSpace()
+  assert.equal(editSettings.cliSessionSpaces.codex.mode, 'system')
+  assert.equal(editSettings.codexSystemLoginSpace, sharedLoginSpaceId())
+  assert.match(component.nativeNotice, /system Codex login/)
+  await component.checkNativeSpace(true)
+  assert.equal(component.nativeCommand, '')
+  assert.match(component.nativeNotice, /codex login/)
+
+  const connect = t.mock.method(CodexClient.prototype, 'connect', async (selector, space) => {
+    assert.equal(selector, 'codex')
+    assert.deepEqual(space, { engine: 'codex', key: 'system:codex' })
+  })
+  let account
+  const request = t.mock.method(CodexClient.prototype, 'request', async (method, params) => {
+    assert.equal(method, 'account/read')
+    assert.deepEqual(params, { refreshToken: false })
+    return account
+  })
+  for (const [response, notice] of [
+    [{ account: { type: 'chatgpt' }, requiresOpenaiAuth: true }, /login is available/],
+    [{ account: null, requiresOpenaiAuth: false }, /does not require OpenAI login/],
+    [{ account: null, requiresOpenaiAuth: true }, /is not logged in/],
+    [{}, /unsupported response/],
+  ]) {
+    account = response
+    await component.checkNativeSpace()
+    assert.match(component.nativeNotice, notice)
+  }
+  assert.equal(connect.mock.callCount(), 4)
+  assert.equal(request.mock.callCount(), 4)
+
+  component.changeNativeSpace('tabby')
+  await component.saveNativeSpace()
+  assert.equal(editSettings.cliSessionSpaces.codex.mode, 'tabby')
+  assert.equal(editSettings.codexSystemLoginSpace, '')
+  component.ngOnDestroy()
+})
+
+test('Claude shared login keeps the CLI environment and isolates local history and references', async t => {
+  const root = await temporary(t)
+  const executable = await launcher(root, 'shared-claude', fs.readFileSync(path.join(__dirname, 'fixtures/claude-cli.cjs'), 'utf8'))
+  await fs.promises.writeFile(path.join(root, 'scenario.json'), JSON.stringify({ captureEnvironment: true, requireLoginCache: true }))
+  const cliHome = path.join(root, 'system-cli')
+  await fs.promises.mkdir(cliHome)
+  const login = JSON.stringify({ claudeAiOauth: { accessToken: 'fixture-claude-login' } })
+  await fs.promises.writeFile(path.join(cliHome, '.credentials.json'), login)
+  const oldEnv = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = cliHome
+  t.after(() => { if (oldEnv === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldEnv })
+  const settings = { ...config(), claudeExecutable: executable, claudeModel: 'sonnet', cwd: root, claudeThreads: { [root]: 'legacy-reference' } }
+  const configService = { store: { codexAgent: settings }, save: async () => { throw new Error('disk full') } }
+  const platform = { getConfigPath: () => path.join(root, 'config.yaml') }
+  const factory = new AgentBackendFactory(configService, {}, {}, platform)
+  const legacy = factory.create('claude-code')
+  t.after(() => legacy.close())
+  const legacyId = await legacy.openThread(root, settings)
+  const ui = new CodexSettingsComponent(configService, {}, { run: fn => fn() }, undefined, undefined, undefined, platform)
+  t.after(() => ui.ngOnDestroy())
+  ui.selectedProfileId = 'claude-code'
+  assert.equal(ui.nativeSpaceChoice, 'system')
+  ui.changeNativeSpace('system-scoped')
+  await ui.saveNativeSpace()
+  assert.equal(settings.claudeSystemLoginSpace, undefined)
+  assert.equal(ui.nativeSpaceChoice, 'system-scoped')
+  configService.save = async () => {}
+  await ui.saveNativeSpace()
+  assert.equal(nativeSpaceChoice(settings, 'claude-code'), 'system-scoped')
+  assert.equal(nativeSpaceChoice(settings, 'codex'), 'tabby')
+  assert.equal(settings.claudeSystemLoginSpace, sharedLoginSpaceId('claude-code'))
+  assert.notEqual(settings.claudeSystemLoginSpace, sharedLoginSpaceId())
+  await ui.checkNativeSpace()
+  assert.match(ui.nativeNotice, /System Claude Code login is available/)
+  await ui.checkNativeSpace(true)
+  assert.match(ui.nativeCommand, /'auth' 'login'/)
+  assert.doesNotMatch(ui.nativeCommand, /CLAUDE_CONFIG_DIR/)
+  const agent = factory.create('claude-code')
+  t.after(() => agent.close())
+  const space = agent.sessionSpace
+  assert.equal(isSharedLoginSessionSpace(space), true)
+  await Promise.all(Array.from({ length: 8 }, () => prepareSessionSpace(space)))
+  await agent.connect(settings)
+  assert.equal(fs.existsSync(path.join(space.root, 'native')), false)
+  await assert.rejects(agent.resumeThread(legacyId, root, settings), { code: 'ENOENT' })
+  const id = await agent.openThread(root, settings)
+  agent.sessionThreads[root] = id
+  assert.equal(settings.claudeThreads[root], 'legacy-reference')
+  assert.equal(settings.spaceThreads[space.key][root], id)
+  const send = async (backend, text) => {
+    const complete = new Promise(resolve => {
+      const observe = event => {
+        if (event.method !== 'turn/completed') return
+        backend.off('event', observe)
+        resolve(event.params.turn)
+      }
+      backend.on('event', observe)
+    })
+    await backend.startTurn(id, text, root, settings)
+    assert.equal((await complete).status, 'completed')
+    return JSON.parse(await fs.promises.readFile(path.join(root, 'capture.json'), 'utf8'))
+  }
+  const first = await send(agent, 'A shared login task')
+  const restart = factory.create('claude-code')
+  t.after(() => restart.close())
+  await restart.connect(settings)
+  await restart.resumeThread(id, root, settings)
+  assert.deepEqual((await restart.listSessions(root)).data.map(row => row.id), [id])
+  assert.deepEqual((await legacy.listSessions(root)).data.map(row => row.id), [legacyId])
+  const legacyContext = await legacy.exportContext(legacyId)
+  const importedId = await agent.importContext(legacyContext, root, settings)
+  assert.equal(await restart.importContext(legacyContext, root, settings), importedId)
+  assert.notEqual(importedId, legacyId)
+  await assert.rejects(legacy.resumeThread(id, root, settings), { code: 'ENOENT' })
+  const next = await send(restart, 'Another shared login task')
+  assert.equal(next.configDir, cliHome)
+  assert.equal(next.args[next.args.indexOf('--resume') + 1], first.args[first.args.indexOf('--session-id') + 1])
+  assert.doesNotMatch(next.input, /A shared login task/)
+  assert.equal(await fs.promises.readFile(path.join(cliHome, '.credentials.json'), 'utf8'), login)
 })

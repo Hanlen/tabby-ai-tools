@@ -7,11 +7,20 @@ import { environmentValue, normalizeExecutable } from './codex-executable'
 
 export type NativeEngine = 'codex' | 'claude-code'
 export type SessionSpaceConfig = { mode: 'system' } | { mode: 'tabby'; spaceId: string }
+export type NativeSpaceChoice = 'tabby' | 'system-scoped' | 'system'
 export interface NativeSessionSpace {
   engine: NativeEngine
   key: string
   root?: string
   native?: string
+}
+/** True when Tabby isolates session ownership, thread references, locks and client lifecycle. */
+export function isScopedSessionSpace (space?: NativeSessionSpace): boolean {
+  return !!(space?.native || space?.root)
+}
+/** True when the CLI reuses its system home/login while isolating Tabby's session index. */
+export function isSharedLoginSessionSpace (space?: NativeSessionSpace): boolean {
+  return !!space?.root && !space.native
 }
 const codexCredentialKeys = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN']
 const claudeCredentialKeys = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']
@@ -31,30 +40,70 @@ export function sessionSpaceConfig (settings: AgentSettings, engine: NativeEngin
   return privateSpaceConfig(engine)
 }
 
-export function privateSpaceConfig (engine: NativeEngine): SessionSpaceConfig {
+export function privateSpaceConfig (engine: NativeEngine): { mode: 'tabby'; spaceId: string } {
   return { mode: 'tabby', spaceId: createHash('sha256').update('tabby-ai-tools:space:v1:' + engine).digest('hex').slice(0, 32) }
 }
 
-export function resolveSessionSpace (dataRoot: string | undefined, engine: NativeEngine, config: SessionSpaceConfig): NativeSessionSpace {
-  if (config.mode === 'system') return { engine, key: 'system:' + engine }
+export function sharedLoginSpaceId (engine: NativeEngine = 'codex'): string {
+  return createHash('sha256').update('tabby-ai-tools:shared-login-space:v1:' + engine).digest('hex').slice(0, 32)
+}
+
+export function systemLoginSpaceField (engine: NativeEngine): 'codexSystemLoginSpace' | 'claudeSystemLoginSpace' {
+  return engine === 'codex' ? 'codexSystemLoginSpace' : 'claudeSystemLoginSpace'
+}
+
+export function systemLoginSpaceId (settings: AgentSettings, engine: NativeEngine): string | undefined {
+  if (settings.cliSessionSpaces?.[engine]?.mode !== 'system') return undefined
+  const raw = settings[systemLoginSpaceField(engine)]
+  if (raw === undefined || raw === '') return undefined
+  if (typeof raw !== 'string' || !/^[a-f0-9]{32}$/.test(raw) || raw === privateSpaceConfig(engine).spaceId) throw new Error('Invalid session space configuration')
+  return raw
+}
+
+export function nativeSpaceChoice (settings: AgentSettings, engine: NativeEngine): NativeSpaceChoice {
+  const config = sessionSpaceConfig(settings, engine)
+  if (config.mode === 'tabby') return 'tabby'
+  return systemLoginSpaceId(settings, engine) ? 'system-scoped' : 'system'
+}
+
+export function resolveSessionSpace (dataRoot: string | undefined, engine: NativeEngine, config: SessionSpaceConfig, systemLoginScope?: string): NativeSessionSpace {
+  if (config.mode === 'system') {
+    if (systemLoginScope) {
+      if (!dataRoot) throw new Error('Cannot locate the Tabby data directory for Tabby-scoped sessions')
+      if (!/^[a-f0-9]{32}$/.test(systemLoginScope)) throw new Error('Invalid session space ID')
+      return { engine, key: systemLoginScope, root: path.join(dataRoot, 'spaces', systemLoginScope) }
+    }
+    return { engine, key: 'system:' + engine }
+  }
   if (!dataRoot) throw new Error('Cannot locate the Tabby data directory for private sessions')
   if (!/^[a-f0-9]{32}$/.test(config.spaceId)) throw new Error('Invalid session space ID')
   const root = path.join(dataRoot, 'spaces', config.spaceId)
   return { engine, key: config.spaceId, root, native: path.join(root, 'native') }
 }
 
+export function resolveConfiguredSessionSpace (dataRoot: string | undefined, settings: AgentSettings, engine: NativeEngine): NativeSessionSpace {
+  return resolveSessionSpace(dataRoot, engine, sessionSpaceConfig(settings, engine), systemLoginSpaceId(settings, engine))
+}
+
 export async function prepareSessionSpace (space: NativeSessionSpace): Promise<void> {
-  if (!space.root || !space.native) return
+  if (!space.root) return
   await fs.mkdir(space.root, { recursive: true, mode: 0o700 })
   if ((await fs.lstat(space.root)).isSymbolicLink()) throw new Error('Private session directories must not link to another space')
-  await fs.mkdir(space.native, { recursive: true, mode: 0o700 })
-  if ((await fs.lstat(space.native)).isSymbolicLink()) throw new Error('Private session directories must not link to another space')
-  const manifest = { version: 1, engine: space.engine, spaceId: space.key }
+  const storage = space.native ? 'private' : 'shared-login'
+  const manifest = space.native
+    ? { version: 1, engine: space.engine, spaceId: space.key }
+    : { version: 1, engine: space.engine, spaceId: space.key, storage }
   const file = path.join(space.root, 'manifest.json')
-  try { await fs.writeFile(file, JSON.stringify(manifest), { flag: 'wx', mode: 0o600 }) } catch (error: any) {
-    if (error.code !== 'EEXIST') throw error
-    const saved = JSON.parse(await fs.readFile(file, 'utf8'))
-    if (saved.version !== 1 || saved.engine !== space.engine || saved.spaceId !== space.key) throw new Error('Session space belongs to another connection')
+  const existing = await readIfPresent(file)
+  if (existing !== undefined || !await publishPrivateFile(file, JSON.stringify(manifest), false)) {
+    const saved = JSON.parse(existing ?? await fs.readFile(file, 'utf8'))
+    if (saved.version !== 1 || saved.engine !== space.engine || saved.spaceId !== space.key || (saved.storage || 'private') !== storage) {
+      throw new Error('Session space belongs to another connection')
+    }
+  }
+  if (space.native) {
+    await fs.mkdir(space.native, { recursive: true, mode: 0o700 })
+    if ((await fs.lstat(space.native)).isSymbolicLink()) throw new Error('Private session directories must not link to another space')
   }
 }
 
@@ -95,8 +144,8 @@ async function readIfPresent (file: string): Promise<string | undefined> {
   catch (error: any) { if (error.code !== 'ENOENT') throw error }
 }
 
-async function publishAuthFile (target: string, content: string, replace: boolean, expected?: string): Promise<boolean> {
-  const temporary = path.join(path.dirname(target), `.auth-${randomBytes(16).toString('hex')}.tmp`)
+async function publishPrivateFile (target: string, content: string, replace: boolean, expected?: string): Promise<boolean> {
+  const temporary = path.join(path.dirname(target), `.tabby-${randomBytes(16).toString('hex')}.tmp`)
   const handle = await fs.open(temporary, 'wx', 0o600)
   try {
     try { await handle.writeFile(content) } finally { await handle.close() }
@@ -143,7 +192,7 @@ export async function initializeNativeAuth (space: NativeSessionSpace | undefine
       const previousImport = importedCredential(previous)
       if (!options.replaceExisting) {
         // Recognize an older Tabby installation only when the grant still matches.
-        if (sourceImport && sourceImport === previousImport) await publishAuthFile(importRecord, sourceImport, false)
+        if (sourceImport && sourceImport === previousImport) await publishPrivateFile(importRecord, sourceImport, false)
         return false
       }
       if (!codexLogin(previous) || previous.tokens.access_token === auth.tokens.access_token) return false
@@ -154,8 +203,8 @@ export async function initializeNativeAuth (space: NativeSessionSpace | undefine
     const expiration = tokenClaims(auth.tokens.access_token)?.exp
     if (typeof expiration === 'number' && expiration * 1000 <= Date.now()) return false
     if (await readIfPresent(localLogin) !== undefined) return false
-    const copied = await publishAuthFile(target, cache, previousCache !== undefined, previousCache)
-    if (copied && sourceImport) await publishAuthFile(importRecord, sourceImport, true)
+    const copied = await publishPrivateFile(target, cache, previousCache !== undefined, previousCache)
+    if (copied && sourceImport) await publishPrivateFile(importRecord, sourceImport, true)
     return copied
   } catch (error: any) {
     // Do not include parser errors or file contents in a diagnostic.
@@ -167,7 +216,7 @@ export async function initializeNativeAuth (space: NativeSessionSpace | undefine
  * shared grant when removing it from this local space. */
 export async function preferLocalCodexLogin (space: NativeSessionSpace, signOut = false): Promise<void> {
   if (space.engine !== 'codex' || !space.native) throw new Error('Select a private Codex space.')
-  await publishAuthFile(path.join(space.native, localCodexLoginFile), '1', false)
+  await publishPrivateFile(path.join(space.native, localCodexLoginFile), '1', false)
   if (signOut) {
     try { await fs.unlink(path.join(space.native, 'auth.json')) }
     catch (error: any) { if (error.code !== 'ENOENT') throw error }
@@ -199,7 +248,7 @@ export function codexSpaceArgs (space?: NativeSessionSpace): string[] {
 }
 
 export function spaceThreads (settings: AgentSettings, engine: NativeEngine, space: NativeSessionSpace): Record<string, string> {
-  if (!space.native) return engine === 'codex' ? settings.threads ||= {} : settings.claudeThreads ||= {}
+  if (!isScopedSessionSpace(space)) return engine === 'codex' ? settings.threads ||= {} : settings.claudeThreads ||= {}
   settings.spaceThreads ||= {}
   return settings.spaceThreads[space.key] ||= {}
 }

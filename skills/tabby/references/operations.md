@@ -103,6 +103,8 @@ The built-in `claude-code` connection runs the user's official, unmodified Claud
 
 Claude Code receives Tabby operations as `mcp__tabby__TOOL` through a temporary authenticated loopback MCP bridge, including scheduled tools and `agent_goal_update`. Built-in local shell/file tools are disabled. Terminal operations still require the existing read-only, approval, ownership and workflow checkpoint checks; no OS sandbox is provided. Administrator-managed CLI policies remain in effect. Use a flat tool name only when that is what the active provider exposes.
 
+Codex and Claude Code can reuse their system CLI login with a separate Tabby index. Antigravity uses its system CLI login and records its ACP session IDs in Tabby’s existing index. Native transcripts can still appear in the CLI's own history. The user can opt in to `--dangerously-skip-permissions` for Antigravity full-access turns. Tabby terminal operations still follow the sidebar permission settings.
+
 Native successful sessions resume from an opaque CLI session ID. Provider/model switches import portable history without replaying tools. Failures and interruption require checking the actual terminal state before further work; there is no automatic inference retry. Messages submitted while the CLI is working wait until that invocation ends. Token counts are observed usage, not remaining subscription quota. The installed package's `docs/claude-code.md` documents discovery, limits and verification status.
 
 ### Optional Pi runtime and compaction

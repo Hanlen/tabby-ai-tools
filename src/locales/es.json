@@ -1193,5 +1193,20 @@
   "保存后重新加载 MCP 服务器或打开新的 Antigravity 会话。无需重启 Tabby；本机连接自动覆盖当前终端。": "Tras guardar, recarga los servidores MCP o abre una nueva sesión de Antigravity. No hace falta reiniciar Tabby; la conexión local cubre automáticamente las terminales actuales.",
   "先用 agy mcp list 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。": "Confirma la entrada con agy mcp list, luego verifica el handshake MCP y el descubrimiento de herramientas llamando a get_capabilities, read_skill, list_tabs y leyendo una terminal autorizada.",
   "Antigravity（本机登录）": "Antigravity (inicio de sesión local)",
-  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Ruta de Antigravity CLI (opcional, busca agy automáticamente por defecto)"
+  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Ruta de Antigravity CLI (opcional, busca agy automáticamente por defecto)",
+  "Tabby sessions with system Codex login": "Tabby sessions with system Codex login",
+  "Shared-login mode reuses your system Codex login. Run codex login in a local terminal if needed.": "Shared-login mode reuses your system Codex login. Run codex login in a local terminal if needed.",
+  "System Codex is not logged in. Run codex login in a local terminal.": "System Codex is not logged in. Run codex login in a local terminal.",
+  "Tabby uses your system Codex login and shows only this space’s conversations. These conversations can also appear in your regular Codex history.": "Tabby usa el inicio de sesión de Codex del sistema y solo muestra las conversaciones de este espacio. Estas conversaciones también pueden aparecer en el historial habitual de Codex.",
+  "Saved. Reconnect when idle to use the system Codex login. Original sessions stay in their current space.": "Guardado. Vuelve a conectar cuando no haya tareas activas para usar el inicio de sesión de Codex del sistema. Las sesiones anteriores permanecen en su espacio.",
+  "System Codex login is available. Model access is unverified.": "El inicio de sesión de Codex del sistema está disponible. El acceso a los modelos aún no se ha verificado.",
+  "The configured Codex provider does not require OpenAI login. Model access is unverified.": "El proveedor configurado para Codex no requiere iniciar sesión en OpenAI. El acceso a los modelos aún no se ha verificado.",
+  "Tabby sessions with system Claude Code login": "Sesiones de Tabby con el inicio de sesión local de Claude Code",
+  "Tabby uses your system Claude Code login and shows only this space’s conversations. These conversations can also appear in your regular Claude Code history.": "Tabby usa la sesión local de Claude Code y solo muestra las conversaciones de este espacio. También pueden aparecer en el historial habitual de Claude Code.",
+  "Saved. Reconnect when idle to use the system Claude Code login. Original sessions stay in their current space.": "Guardado. Vuelve a conectar cuando esté inactivo para usar la sesión local de Claude Code. Las sesiones originales permanecen en su espacio.",
+  "System Claude Code login is available. Model access is unverified.": "La sesión local de Claude Code está disponible. No se ha verificado el acceso a los modelos.",
+  "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "Ejecuta este comando en un terminal local para iniciar sesión en la CLI de Claude Code y comprueba el acceso aquí.",
+  "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity usa la sesión local de la CLI. La barra lateral muestra conversaciones de Tabby, que también pueden aparecer en el historial de Antigravity.",
+  "Skip native Antigravity tool approvals": "Omitir aprobaciones de las herramientas nativas de Antigravity",
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "Se aplica a los nuevos turnos con acceso completo. Las herramientas nativas pueden actuar sin preguntar. Las herramientas de terminal de Tabby siguen usando las aprobaciones de Tabby."
 }

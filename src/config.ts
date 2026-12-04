@@ -9,6 +9,9 @@ export interface AgentSettings {
   codexInstructions?: AgentInstructions
   claudeInstructions?: AgentInstructions
   cliSessionSpaces?: Record<string, SessionSpaceConfig>
+  /** Optional Tabby scope IDs paired with the corresponding system login mode. */
+  codexSystemLoginSpace?: string
+  claudeSystemLoginSpace?: string
   spaceThreads?: Record<string, Record<string, string>>
   /** Internal isolated decision sessions have no native or Tabby write tools. */
   decisionOnly?: boolean
@@ -23,6 +26,7 @@ export interface AgentSettings {
   claudeReasoningEffort?: string
   claudeThreads?: Record<string, string>
   antigravityExecutable?: string
+  antigravitySkipPermissions?: boolean
   antigravityModel?: string
   antigravityReasoningEffort?: string
   antigravityThreads?: Record<string, string>
@@ -53,6 +57,7 @@ export class CodexConfigProvider extends ConfigProvider {
       claudeReasoningEffort: '',
       claudeThreads: {},
       antigravityExecutable: '',
+      antigravitySkipPermissions: false,
       antigravityModel: '',
       antigravityReasoningEffort: '',
       antigravityThreads: { __nonStructural: true } as unknown as NonNullable<AgentSettings['antigravityThreads']>,
@@ -79,6 +84,8 @@ export class CodexConfigProvider extends ConfigProvider {
       codexInstructions: { mode: 'inherit', __nonStructural: true },
       claudeInstructions: { mode: 'inherit', __nonStructural: true },
       cliSessionSpaces: { __nonStructural: true } as unknown as NonNullable<AgentSettings['cliSessionSpaces']>,
+      codexSystemLoginSpace: '',
+      claudeSystemLoginSpace: '',
       spaceThreads: { __nonStructural: true } as unknown as NonNullable<AgentSettings['spaceThreads']>,
     } as AgentSettings,
   }

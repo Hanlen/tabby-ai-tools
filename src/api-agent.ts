@@ -14,7 +14,7 @@ import { TABBY_MUTATIONS } from './tabby-operations'
 import { SCHEDULE_TOOLS, SCHEDULE_INSTRUCTIONS } from './scheduled-task-tools'
 import { INTERACTIVE_AGENT_INSTRUCTIONS } from './terminal-keys'
 import { resolveInstructions, instructionsText } from './agent-instructions'
-import type { NativeSessionSpace } from './session-space'
+import { NativeSessionSpace, isScopedSessionSpace } from './session-space'
 import { acceptsModelAttachment, attachmentCaption, messageAttachments, ModelAttachment } from './model-attachments'
 const knowledge: typeof import('./tabby-knowledge.json') = require('./tabby-knowledge.json')
 
@@ -61,7 +61,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
   constructor (readonly profile: ApiProfile, private store: AgentStore, private getKey: () => Promise<string>, readonly sessionSpace?: NativeSessionSpace) { super() }
   protected get hasActiveTurns (): boolean { return this.running.size > 0 }
   get isConnected (): boolean { return this.connected }
-  private get needsSessionLock (): boolean { return !!this.sessionSpace?.native || this.profile.runtime === 'claude-code' }
+  private get needsSessionLock (): boolean { return !!this.sessionSpace?.native || this.profile.runtime === 'claude-code' || this.profile.runtime === 'antigravity' }
 
   async connect (_settings: AgentSettings): Promise<void> {
     if (!this.profile.model.trim()) throw new Error('请先在 AI Tools 设置中填写模型 ID')
@@ -85,7 +85,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
   async openThread (cwd: string, settings: AgentSettings, savedId?: string, onRecovery?: (notice: SessionRecoveryNotice) => void): Promise<string> {
     let occupied = false
     if (savedId?.startsWith('api-')) {
-      // Give a retiring Claude window a chance to save its final state and release the lock.
+      // Give a retiring native CLI window a chance to save its final state and release the lock.
       for (const delay of [0, 250, 750]) {
         if (delay) await new Promise(resolve => setTimeout(resolve, delay))
         occupied = false
@@ -94,7 +94,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
           if (previous.profileId !== this.profile.id || previous.cwd !== cwd || !this.ownsSpace(previous)) break
           return await this.restoreSavedSession(previous, settings, onRecovery)
         } catch (error: any) {
-          if (this.profile.runtime === 'claude-code' && error instanceof NativeSessionInUseError) occupied = true
+          if (this.needsSessionLock && error instanceof NativeSessionInUseError) occupied = true
           else if (error.code === 'ENOENT') break
           else throw error
         }
@@ -111,7 +111,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
 
   private async restoreSavedSession (previous: ApiSession, settings: AgentSettings, onRecovery?: (notice: SessionRecoveryNotice) => void): Promise<string> {
     if (previous.fingerprint === profileFingerprint(this.profile)) return this.resumeThread(previous.id, previous.cwd, settings, onRecovery)
-    if (this.profile.runtime !== 'claude-code') return this.importContext(sessionContext(previous), previous.cwd, settings)
+    if (!this.needsSessionLock) return this.importContext(sessionContext(previous), previous.cwd, settings)
     // A changed model can import history only once the original writer has stopped.
     const release = await this.store.lockNativeSession(previous.id)
     try {
@@ -137,6 +137,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
         turn.status = 'interrupted'
         interrupted = true
         if (this.profile.runtime === 'claude-code') delete session.claudeSession
+        if (this.profile.runtime === 'antigravity') delete session.antigravitySession
         session.messages.push({ role: 'user', content: '上一回合因应用退出而中断。可能已有终端操作发生，请先读取终端核对实际状态，禁止自动重放之前的命令。已记录的操作：\n' + turn.items.filter(item => item.type === 'commandExecution').map(item => item.command + '\n' + item.aggregatedOutput).join('\n').slice(-12000) })
       }
       if (interrupted && this.needsSessionLock) session.updatedAt = Math.max(Date.now(), session.updatedAt + 1)
@@ -185,7 +186,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
     if (context.cwd !== cwd) throw new Error('工作目录与上下文不一致')
     if (context.sourceFingerprint === profileFingerprint(this.profile) && (!this.sessionSpace || (context.sourceSpace || 'system:claude-code') === this.sessionSpace.key)) return this.resumeThread(context.sourceThreadId, cwd, settings)
     const instructions = await resolveInstructions(settings.decisionOnly ? { mode: 'none' } : this.profile.instructions, settings.decisionOnly ? undefined : settings.defaultInstructions)
-    const handoff = this.sessionSpace?.native ? this.store.handoffKey(context, profileFingerprint(this.profile) + ':' + instructions.hash) : undefined
+    const handoff = isScopedSessionSpace(this.sessionSpace) ? this.store.handoffKey(context, profileFingerprint(this.profile) + ':' + instructions.hash) : undefined
     const release = handoff ? await this.store.lockNativeSession('handoff:' + handoff) : undefined
     try {
       const previous = handoff ? await this.store.loadHandoff(handoff) : undefined

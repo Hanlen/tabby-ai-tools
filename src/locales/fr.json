@@ -1193,5 +1193,20 @@
   "保存后重新加载 MCP 服务器或打开新的 Antigravity 会话。无需重启 Tabby；本机连接自动覆盖当前终端。": "Après enregistrement, rechargez les serveurs MCP ou ouvrez une nouvelle session Antigravity. Aucun redémarrage de Tabby n'est nécessaire ; la connexion locale couvre automatiquement les terminaux actuels.",
   "先用 agy mcp list 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。": "Confirmez l'entrée avec agy mcp list, puis vérifiez le handshake MCP et la découverte d'outils en appelant get_capabilities, read_skill, list_tabs et en lisant un terminal autorisé.",
   "Antigravity（本机登录）": "Antigravity (connexion locale)",
-  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Chemin Antigravity CLI (facultatif, détecte agy automatiquement par défaut)"
+  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Chemin Antigravity CLI (facultatif, détecte agy automatiquement par défaut)",
+  "Tabby sessions with system Codex login": "Tabby sessions with system Codex login",
+  "Shared-login mode reuses your system Codex login. Run codex login in a local terminal if needed.": "Shared-login mode reuses your system Codex login. Run codex login in a local terminal if needed.",
+  "System Codex is not logged in. Run codex login in a local terminal.": "System Codex is not logged in. Run codex login in a local terminal.",
+  "Tabby uses your system Codex login and shows only this space’s conversations. These conversations can also appear in your regular Codex history.": "Tabby utilise la connexion Codex du système et affiche uniquement les conversations de cet espace. Ces conversations peuvent aussi apparaître dans l’historique habituel de Codex.",
+  "Saved. Reconnect when idle to use the system Codex login. Original sessions stay in their current space.": "Enregistré. Reconnectez-vous lorsqu’aucune tâche n’est en cours pour utiliser la connexion Codex du système. Les sessions existantes restent dans leur espace.",
+  "System Codex login is available. Model access is unverified.": "La connexion Codex du système est disponible. L’accès aux modèles reste à vérifier.",
+  "The configured Codex provider does not require OpenAI login. Model access is unverified.": "Le fournisseur configuré pour Codex ne demande pas de connexion à OpenAI. L’accès aux modèles reste à vérifier.",
+  "Tabby sessions with system Claude Code login": "Sessions Tabby avec la connexion locale de Claude Code",
+  "Tabby uses your system Claude Code login and shows only this space’s conversations. These conversations can also appear in your regular Claude Code history.": "Tabby utilise la connexion locale de Claude Code et affiche uniquement les conversations de cet espace. Elles peuvent aussi apparaître dans l’historique habituel de Claude Code.",
+  "Saved. Reconnect when idle to use the system Claude Code login. Original sessions stay in their current space.": "Enregistré. Reconnectez-vous à l’arrêt pour utiliser la connexion locale de Claude Code. Les sessions d’origine restent dans leur espace.",
+  "System Claude Code login is available. Model access is unverified.": "La connexion locale de Claude Code est disponible. L’accès aux modèles reste à vérifier.",
+  "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "Exécutez cette commande dans un terminal local pour vous connecter à la CLI Claude Code, puis vérifiez la connexion ici.",
+  "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity utilise la connexion locale de la CLI. La barre latérale affiche les conversations Tabby, qui peuvent aussi apparaître dans l’historique Antigravity.",
+  "Skip native Antigravity tool approvals": "Ignorer les approbations des outils natifs Antigravity",
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "S’applique aux nouveaux tours avec accès complet. Les outils natifs peuvent agir sans confirmation. Les outils de terminal Tabby continuent de suivre les approbations Tabby."
 }

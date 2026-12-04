@@ -9,17 +9,26 @@ import { AgentStore, ApiSession } from './agent-store'
 import { portableMessages } from './agent-context'
 import { ApiProviderAdapter, ModelResult, ModelToolCall, ToolResult, ToolDefinition, StreamProgress } from './api-provider'
 import { createClaudeMcp } from './claude-code-mcp'
-import { inspectClaudeCode, runClaudeProcess, resolveClaudeExecutable } from './claude-code-client'
+import { inspectClaudeCode, runClaudeProcess, resolveClaudeExecutable, forgetClaudeCapabilities } from './claude-code-client'
 import type { CodexModel } from './codex.service'
 import { redactMemory } from './task-memory'
 import { modelReasoningEfforts } from './model-reasoning'
-import { NativeSessionSpace, prepareSessionSpace, sessionEnvironment, nativeLoginCommand } from './session-space'
+import { NativeSessionSpace, isScopedSessionSpace, prepareSessionSpace, sessionEnvironment, nativeLoginCommand } from './session-space'
 import { normalizeExecutable } from './codex-executable'
 import { isNativeAuthenticationError } from './cli-auth'
 import { anthropicAttachment, attachmentText, messageAttachments } from './model-attachments'
 
 export { CLAUDE_CODE_ID, claudeCodeProfile } from './claude-code-profile'
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
+
+function isClaudeResult (event: any): boolean {
+  return event?.type === 'result' && (typeof event.subtype === 'string' || event.is_error === true)
+}
+
+function claudeErrorDetail (result: any): string {
+  const errors = Array.isArray(result.errors) ? result.errors.filter((item: unknown) => typeof item === 'string').join('\n').trim() : ''
+  return errors || (typeof result.result === 'string' ? result.result.trim() : '')
+}
 
 /** The official CLI owns inference, subscription authentication and its native agent loop. */
 export class ClaudeCodeAdapter extends ApiProviderAdapter {
@@ -40,7 +49,9 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
     signal.addEventListener('abort', abort, { once: true })
     if (signal.aborted) abort()
     const recorded: any[] = []
-    let fatal: Error | undefined, text = '', final: any, inputTokens = 0, outputTokens = 0, totalTokens = 0
+    const preambles: string[] = []
+    let fatal: Error | undefined, final: any, inputTokens = 0, outputTokens = 0, totalTokens = 0
+    let segment = '', ignoredOutput = ''
     let submitted = false
     const seenUsage = new Map<string, any>()
     let activeMessage = ''
@@ -67,7 +78,10 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
       bridge = await createClaudeMcp(tools, async call => {
         try {
           const output = await this.call(call, controller.signal)
-          recorded.push({ role: 'assistant', content: [{ type: 'tool_use', id: call.id, name: call.name, input: JSON.parse(call.arguments) }] },
+          const said = segment.trim()
+          segment = ''
+          if (said) preambles.push(said)
+          recorded.push({ role: 'assistant', content: [...(said ? [{ type: 'text', text: said }] : []), { type: 'tool_use', id: call.id, name: call.name, input: JSON.parse(call.arguments) }] },
             { role: 'user', content: [{ type: 'tool_result', tool_use_id: call.id, content: output.result, is_error: !!output.error }] })
           return output
         } catch (error: any) { fatal = error; controller.abort(); throw error }
@@ -76,7 +90,7 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
       await fs.writeFile(path.join(directory, 'instructions.txt'), system + '\nAll Tabby operations use mcp__tabby__ tools. Built-in shell and file tools are disabled. Do not infer subscription balances from token counts.', { mode: 0o600 })
       const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
         ...(images.length ? ['--input-format', 'stream-json'] : []),
-        '--tools', '', '--strict-mcp-config', '--mcp-config', path.join(directory, 'mcp.json'), '--allowedTools', 'mcp__tabby__*',
+        '--tools', '', '--strict-mcp-config', '--mcp-config', path.join(directory, 'mcp.json'), '--allowedTools', 'mcp__tabby',
         '--permission-mode', 'default', '--setting-sources', 'user', '--settings', JSON.stringify({ disableAllHooks: true }), '--disable-slash-commands',
         '--append-system-prompt-file', path.join(directory, 'instructions.txt'), '--system-prompt-snapshot', 'off',
         ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]), ...(this.ephemeral ? ['--no-session-persistence'] : []), '--model', this.profile.model,
@@ -87,23 +101,37 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
       const input = images.length ? JSON.stringify({ type: 'user', session_id: sessionId, parent_tool_use_id: null,
         message: { role: 'user', content: [{ type: 'text', text: textInput }, ...images.map(anthropicAttachment)] } }) + '\n' : textInput
       if (Buffer.byteLength(input) > 9 * 1024 * 1024) throw new Error('Claude Code 输入历史过大，请使用 /new 新建会话')
-      submitted = true
-      await runClaudeProcess({ executable, args, cwd: this.sessionState.cwd, env: sessionEnvironment(this.space, process.env), signal: controller.signal, input,
-        onLine: line => {
-          const event = JSON.parse(line)
-          if (event.parent_tool_use_id) return
-          if (event.type === 'stream_event') {
-            if (event.event?.type === 'message_start') { activeMessage = event.event.message?.id || ''; if (activeMessage) usage(activeMessage, event.event.message?.usage) }
-            if (event.event?.type === 'message_delta' && activeMessage) usage(activeMessage, event.event.usage)
-            const delta = event.event?.delta
-            if (delta?.type === 'text_delta') { text += delta.text || ''; onText(delta.text || '') }
-            if (delta?.type === 'thinking_delta') onProgress?.({ phase: 'thinking', receivedChars: delta.thinking?.length || 0, delta: delta.thinking || '' })
-          }
-          if (event.type === 'assistant' && event.message?.id) {
-            usage(event.message.id, event.message.usage)
-          }
-          if (event.type === 'result') final = event
-        } })
+      try {
+        await runClaudeProcess({ executable, args, cwd: this.sessionState.cwd, env: sessionEnvironment(this.space, process.env), signal: controller.signal, input,
+          onSpawn: () => { submitted = true },
+          acceptNonzeroExit: () => !!final,
+          onLine: line => {
+            // stream-json events are single-line JSON objects. Plain-text notices are not
+            // protocol events and must not abort a turn that may already be acting;
+            // a line that starts as JSON but is malformed still fails the stream.
+            if (!line.startsWith('{')) { ignoredOutput = (ignoredOutput + redactMemory(line, 1000) + '\n').slice(-2000); return }
+            const event = JSON.parse(line)
+            if (event.parent_tool_use_id) return
+            if (event.type === 'stream_event') {
+              if (event.event?.type === 'message_start') { activeMessage = event.event.message?.id || ''; if (activeMessage) usage(activeMessage, event.event.message?.usage) }
+              if (event.event?.type === 'message_delta' && activeMessage) usage(activeMessage, event.event.usage)
+              const delta = event.event?.delta
+              if (delta?.type === 'text_delta') { segment += delta.text || ''; onText(delta.text || '') }
+              if (delta?.type === 'thinking_delta') onProgress?.({ phase: 'thinking', receivedChars: delta.thinking?.length || 0, delta: delta.thinking || '' })
+            }
+            if (event.type === 'assistant' && event.message?.id) {
+              usage(event.message.id, event.message.usage)
+            }
+            if (isClaudeResult(event)) final = event
+          } })
+      } catch (error) {
+        if (!fatal && !controller.signal.aborted && !final) {
+          forgetClaudeCapabilities(executable)
+          const notice = ignoredOutput.trim()
+          if (notice && error instanceof Error) error.message += '\n' + notice
+        }
+        throw error
+      }
       // Final usage covers this invocation; native cost estimates can cover the entire resumed session.
       if (final?.usage) {
         const values = final.usage
@@ -113,20 +141,24 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
         onUsage?.(totalTokens)
       }
       if (fatal) throw fatal
-      if (!final || final.type !== 'result' || final.is_error || final.subtype !== 'success') {
-        const error = new Error(redactMemory(String((Array.isArray(final?.errors) ? final.errors.join('\n') : '') || final?.result || 'Claude Code 流未正常完成；请检查登录、额度和 CLI 状态'), 2000))
+      if (!final) {
+        const notice = ignoredOutput.trim()
+        throw new Error(`Claude Code 流未正常完成，缺少结果事件${notice ? `：${notice}` : ''}`)
+      }
+      if (final.is_error || final.subtype !== 'success') {
+        if (isNativeAuthenticationError(final)) throw new Error('Claude Code authentication_required: local CLI login expired or unauthorized')
+        const detail = claudeErrorDetail(final)
+        const error = new Error(redactMemory(detail || `Claude Code 未完成本轮${final.subtype ? `（${final.subtype}）` : ''}`, 2000))
         throw Object.assign(error, ['error_max_turns', 'error_max_budget_usd', 'error_max_structured_output_retries'].includes(final?.subtype) ? { terminationReason: 'execution_limit' } : {})
       }
       if (final.session_id !== sessionId) throw new Error('Claude Code 返回了不匹配的会话 ID')
-      if (typeof final.result === 'string') text = final.result
-      recorded.push({ role: 'assistant', content: text })
+      const reply = typeof final.result === 'string' && final.result.trim() ? final.result : segment
+      recorded.push({ role: 'assistant', content: reply })
       this.sessionState.claudeSession = { id: sessionId, messageCount: messages.length + recorded.length }
-      return { text, messages: recorded, tools: [], inputTokens, outputTokens, totalTokens, usageReported: !!final.usage || totals.size > 0, stop: 'end' }
+      return { text: [...preambles, reply].filter(Boolean).join('\n\n'), messages: recorded, tools: [], inputTokens, outputTokens, totalTokens, usageReported: !!final.usage || totals.size > 0, stop: 'end' }
     } catch (error) {
       // The CLI may have acted before failure. Rebuild from recorded history next time, never silently retry inference.
       if (submitted) delete this.sessionState.claudeSession
-      // A failing CLI can put the auth error only in its final JSON and exit 1.
-      if (!fatal && !controller.signal.aborted && final?.is_error && isNativeAuthenticationError(final)) throw new Error('Claude Code authentication_required: local CLI login expired or unauthorized')
       throw fatal || error
     } finally {
       controller.abort()
@@ -179,14 +211,14 @@ export class ClaudeCodeAgent extends ApiAgent {
     return ready
   }
   async authenticationCommand (settings: AgentSettings): Promise<string> {
-    if (!this.sessionSpace?.native) throw new Error('Select a private Claude Code space.')
+    if (!this.sessionSpace || !isScopedSessionSpace(this.sessionSpace)) throw new Error('Select a Tabby Claude Code session space.')
     await prepareSessionSpace(this.sessionSpace)
     // Resolve the original selector again after CLI auto-updates; never cache it.
     const executable = resolveClaudeExecutable(settings.claudeExecutable ?? this.configuredExecutable)
     return nativeLoginCommand(this.sessionSpace, executable)
   }
   async refreshAuthentication (settings: AgentSettings): Promise<void> {
-    if (!this.sessionSpace?.native) throw new Error('Select a private Claude Code space.')
+    if (!this.sessionSpace || !isScopedSessionSpace(this.sessionSpace)) throw new Error('Select a Tabby Claude Code session space.')
     if (this.hasActiveTurns) throw new Error('Wait for the active Claude Code turn to finish before checking login.')
     // The official CLI must replace/refresh its own credentials in this space.
     // A failed check must not stop a turn, discard history or copy another grant.
@@ -251,7 +283,10 @@ export async function classifyWithClaudeCode (profile: ApiProfile, configuredExe
     const env = sessionEnvironment(space, process.env)
     const executable = await inspectClaudeCode(configuredExecutable, directory, signal, env,
       ['--no-session-persistence', '--system-prompt', '--max-turns', '--safe-mode', '--disallowedTools', ...(profile.reasoningEffort ? ['--effort'] : [])])
-    const raw = await runClaudeProcess({ executable, cwd: directory, env, signal, input, args: [
+    const raw = await runClaudeProcess({ executable, cwd: directory, env, signal, input,
+      acceptNonzeroExit: output => {
+        try { return isClaudeResult(JSON.parse(output)) } catch { return false }
+      }, args: [
       '-p', '--output-format', 'json', '--safe-mode', '--tools', '', '--disallowedTools', '*',
       '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--setting-sources', '', '--settings', '{"disableAllHooks":true}', '--disable-slash-commands',
@@ -265,11 +300,12 @@ export async function classifyWithClaudeCode (profile: ApiProfile, configuredExe
         .map(key => result.usage[key]).filter(value => Number.isSafeInteger(value) && value >= 0)
       if (tokens.length) reportUsage(tokens.reduce((sum, value) => sum + value, 0))
     }
-    if (result?.is_error && isNativeAuthenticationError(result)) throw new Error('Claude Code authentication_required: local CLI login expired or unauthorized')
-    if (result?.type !== 'result' || result.subtype !== 'success' || result.is_error || typeof result.result !== 'string') {
-      const detail = redactMemory(String((Array.isArray(result?.errors) ? result.errors.join('\n') : '') || (result?.is_error ? result.result : '') || ''), 500)
+    if (isClaudeResult(result) && (result.is_error || result.subtype !== 'success')) {
+      if (isNativeAuthenticationError(result)) throw new Error('Claude Code authentication_required: local CLI login expired or unauthorized')
+      const detail = redactMemory(claudeErrorDetail(result) || result.subtype, 500)
       throw new Error(detail ? `Claude Code 未完成任务难度判定：${detail}` : 'Claude Code 未完成任务难度判定')
     }
+    if (!isClaudeResult(result) || typeof result.result !== 'string') throw new Error('Claude Code 返回了无效的任务难度判定结果')
     return result.result
   } finally { await fs.rm(directory, { recursive: true, force: true }).catch(() => undefined) }
 }

@@ -18,7 +18,7 @@ import { TaskMemoryService } from './task-memory.service'
 import type { ScheduledTasksService } from './scheduled-tasks.service'
 import type { AgentSettings } from './config'
 import { ModelProbeResult, probeApiModel, probeCodexModel, runModelProbe } from './model-probe'
-import { NativeEngine, NativeSessionSpace, resolveSessionSpace, sessionSpaceConfig, spaceThreads } from './session-space'
+import { NativeEngine, NativeSessionSpace, isScopedSessionSpace, isSharedLoginSessionSpace, resolveConfiguredSessionSpace, spaceThreads } from './session-space'
 import { CLASSIFICATION_INSTRUCTIONS, TaskRouteTarget, TaskRouteRecord, TaskRouteHandoff } from './task-routing'
 import { modelReasoningEfforts } from './model-reasoning'
 import { validatePiProfile } from './pi-config'
@@ -34,7 +34,7 @@ export class AgentBackendFactory {
   nativeSpace (engine: NativeEngine): NativeSessionSpace {
     const settings = this.config.store.codexAgent as AgentSettings
     const configPath = this.platform.getConfigPath()
-    return resolveSessionSpace(configPath ? path.join(path.dirname(configPath), 'tabby-agent-sessions') : undefined, engine, sessionSpaceConfig(settings, engine))
+    return resolveConfiguredSessionSpace(configPath ? path.join(path.dirname(configPath), 'tabby-agent-sessions') : undefined, settings, engine)
   }
 
   /** Selection metadata only: never expose keys, URLs, environment names or session IDs. */
@@ -153,12 +153,13 @@ export class AgentBackendFactory {
     const store = storeOverride || (configPath ? new AgentStore(path.join(path.dirname(configPath), 'tabby-agent-sessions')) : undefined)
     if (!id) {
       const space = this.nativeSpace('codex')
-      const backend = isolated || space.native ? new CodexService() : this.codex
+      const backend = isolated || isScopedSessionSpace(space) ? new CodexService() : this.codex
       persistInvalidCodexSelector(backend.client, this.config)
       backend.sessionSpace = space
       backend.sessionThreads = spaceThreads(this.config.store.codexAgent, 'codex', space)
       const scoped = !storeOverride && space.root ? new AgentStore(path.join(space.root, 'index')) : store
       if (scoped) backend.setContextStore?.(scoped)
+      if (!storeOverride && store && isSharedLoginSessionSpace(space)) backend.setOwnershipStore?.(store)
       return backend
     }
     if (id === CLAUDE_CODE_ID) {

@@ -40,8 +40,9 @@ export function resolveAntigravityExecutable (configured = '', context: Executab
 }
 
 export class AntigravityAcpClient extends AcpClient {
-  constructor (options: Omit<AcpClientOptions, 'name' | 'args' | 'includeRemoteDiagnostics'> & { args?: string[] }) {
-    super({ ...options, name: 'Antigravity', args: ['acp', '--stdio', ...(options.args || [])], includeRemoteDiagnostics: true })
+  constructor (options: Omit<AcpClientOptions, 'name' | 'args' | 'includeRemoteDiagnostics'> & { skipPermissions?: boolean }) {
+    const { skipPermissions, ...client } = options
+    super({ ...client, name: 'Antigravity', args: ['acp', '--stdio', ...(skipPermissions ? ['--dangerously-skip-permissions'] : [])], includeRemoteDiagnostics: true })
   }
 
   close (): Promise<void> {

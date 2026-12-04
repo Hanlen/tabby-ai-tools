@@ -1046,7 +1046,7 @@ test('Claude private warning generates the failed target login command and check
   panel.warnAuthentication({ code: 'authentication_required' }, target, 'claude-code')
   panel.prompt = 'keep unsent draft'
   panel.selectConnection = async id => { assert.equal(id, 'claude-code'); selected++; panel.profileId = id; panel.codex = target; panel.connected = true }
-  assert.equal(panel.privateClaudeAuthentication, true)
+  assert.equal(panel.canGenerateClaudeLogin, true)
   await panel.generateClaudeLoginCommand()
   assert.equal(panel.claudeLoginCommand, command)
   panel.copyClaudeLoginCommand()
@@ -1096,7 +1096,7 @@ test('account menu follows Codex, Claude and API connections and targets current
   panel.codexSignedIn = true
   panel.toggleAuthMenu()
   assert.equal(panel.authMenuOpen, true)
-  assert.equal(panel.privateClaudeLogin, false)
+  assert.equal(panel.hasClaudeLoginMenu, false)
   assert.match(panel.loginMenuLabel, /Codex/)
 
   let generated = 0, checked = 0, reconnected = 0

@@ -85,6 +85,17 @@ test('private-space startup never launches the shared server in the system home'
   assert.equal(env.timers.size, 0)
 })
 
+test('shared-login scoped startup never launches the eager legacy server', t => {
+  const env = setup(t)
+  env.config.store.codexAgent.cliSessionSpaces = { codex: { mode: 'system' } }
+  env.config.store.codexAgent.codexSystemLoginSpace = 'a'.repeat(32)
+  env.runtime.start(); env.ready()
+  assert.deepEqual(env.calls, [])
+  assert.equal(env.notifications.length, 0)
+  env.runtime.ngOnDestroy()
+  assert.equal(env.timers.size, 0)
+})
+
 test('startup failures retry with capped backoff and report once until recovery', async t => {
   const env = setup(t)
   env.codex.connect = async () => { env.calls.push('failed'); throw new Error('CLI missing') }

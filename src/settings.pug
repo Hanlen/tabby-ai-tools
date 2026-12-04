@@ -444,6 +444,12 @@
                 .form-group
                   label(for='antigravity-effort') {{t("推理强度（可选）")}}
                   input#antigravity-effort.form-control(dir='ltr', [(ngModel)]='settings.antigravityReasoningEffort', (ngModelChange)='save()', [attr.placeholder]='t("服务商默认")')
+                p.settings-muted {{t("Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.")}}
+                .form-group
+                  .form-check
+                    input#antigravity-skip-permissions.form-check-input(type='checkbox', [ngModel]='settings.antigravitySkipPermissions', (ngModelChange)='saveAntigravityPermissions($event)', [disabled]='antigravityPermissionSaving', aria-describedby='antigravity-permission-hint')
+                    label.form-check-label(for='antigravity-skip-permissions') {{t("Skip native Antigravity tool approvals")}}
+                  small#antigravity-permission-hint.settings-muted {{t("Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.")}}
           ng-template(#codexSettings)
             .editor-heading
               span.provider-mark(aria-hidden='true') C
@@ -554,26 +560,28 @@
                   pre(dir='auto') {{instructionPreview.text}}
                 p.settings-muted {{t("Built-in tool guidance remains enabled. Custom text does not grant tool permissions or enable extensions. Native project rules remain controlled by each engine.")}}
                 p.settings-muted {{selectedProfile ? t("API and Pi: only the selected custom instructions are added; Pi automatic context discovery stays disabled.") : claudeCodeSelected ? t("Claude Code may also load native CLAUDE.md rules; settings sources and tool restrictions remain unchanged.") : t("Codex also discovers native project AGENTS.md rules; the custom layer is added separately.")}}
-            details.settings-disclosure(*ngIf='!selectedProfile')
+            details.settings-disclosure(*ngIf='!selectedProfile && !antigravitySelected')
               summary
                 span.disclosure-title {{t("CLI session storage")}}
-                span.settings-muted {{nativeSpaceDraft.mode === 'system' ? t("System space (legacy compatibility)") : t("Tabby private space (recommended)")}}
+                span.settings-muted {{nativeSpaceChoice === 'system-scoped' ? t(claudeCodeSelected ? "Tabby sessions with system Claude Code login" : "Tabby sessions with system Codex login") : nativeSpaceChoice === 'system' ? t("System space (legacy compatibility)") : t("Tabby private space (recommended)")}}
               .disclosure-body
-                p.settings-muted {{t("Private storage keeps Tabby sessions out of your normal CLI history, with the same workspace directory. Authentication is checked separately and may require a new login.")}}
+                p.settings-muted(*ngIf='nativeSpaceChoice === "tabby"') {{t("Private storage keeps Tabby sessions out of your normal CLI history, with the same workspace directory. Authentication is checked separately and may require a new login.")}}
                 label(for='native-space-mode') {{t("Session space")}}
-                select#native-space-mode.form-control([ngModel]='nativeSpaceDraft.mode', (ngModelChange)='changeNativeSpace($event)', [disabled]='nativeBusy')
+                select#native-space-mode.form-control([ngModel]='nativeSpaceChoice', (ngModelChange)='changeNativeSpace($event)', [disabled]='nativeBusy', [attr.aria-describedby]='nativeSpaceChoice === "system-scoped" ? "native-space-hint" : null')
                   option(value='tabby') {{t("Tabby private space (recommended)")}}
+                  option(value='system-scoped') {{t(claudeCodeSelected ? "Tabby sessions with system Claude Code login" : "Tabby sessions with system Codex login")}}
                   option(value='system') {{t("System space (legacy compatibility)")}}
+                p#native-space-hint.settings-muted(*ngIf='nativeSpaceChoice === "system-scoped"') {{t(claudeCodeSelected ? "Tabby uses your system Claude Code login and shows only this space’s conversations. These conversations can also appear in your regular Claude Code history." : "Tabby uses your system Codex login and shows only this space’s conversations. These conversations can also appear in your regular Codex history.")}}
                 p.settings-muted {{t("Save, check login for the selected space, then reconnect in the sidebar when idle. Reconnect transfers the current conversation; source records remain in their original location. Choose /new for a fresh conversation.")}}
                 .memory-row
                   button.btn.btn-primary(type='button', (click)='saveNativeSpace()', [disabled]='nativeBusy') {{t("Save session space")}}
                   button.btn.btn-outline-secondary(type='button', (click)='discardNativeSpace()', [disabled]='nativeBusy') {{t("Discard space edits")}}
                   button.btn.btn-outline-secondary(type='button', (click)='checkNativeSpace()', [disabled]='nativeBusy') {{t("Check selected-space login")}}
-                  button.btn.btn-outline-secondary(type='button', (click)='checkNativeSpace(true)', [disabled]='nativeBusy') {{t("Generate login command")}}
+                  button.btn.btn-outline-secondary(type='button', *ngIf='claudeCodeSelected || nativeSpaceChoice !== "system-scoped"', (click)='checkNativeSpace(true)', [disabled]='nativeBusy') {{t("Generate login command")}}
                 p.field-notice(role='status', aria-live='polite', *ngIf='nativeBusy') {{t("Checking local CLI configuration…")}}
                 p.field-notice(role='status', aria-live='polite', *ngIf='nativeNotice') {{t(nativeNotice)}}
                 .instruction-preview(*ngIf='nativeCommand')
                   pre(dir='ltr') {{nativeCommand}}
                   button.btn.btn-outline-secondary(type='button', (click)='copyNativeCommand()') {{t("Copy login command")}}
-                p.settings-muted {{t("An empty private space can import an existing local login. System history stays in the system space.")}}
+                p.settings-muted(*ngIf='nativeSpaceChoice === "tabby" && !claudeCodeSelected') {{t("An empty private space can import an existing local login. System history stays in the system space.")}}
   p.settings-footer.settings-muted {{t("连接使用草稿：保存或放弃；其他设置自动保存。保存后在侧栏空闲时重新连接以应用，输入 /new 开始新对话。")}}

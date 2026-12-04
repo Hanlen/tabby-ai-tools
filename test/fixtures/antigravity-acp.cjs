@@ -7,8 +7,13 @@ const scenarioFile = path.join(__dirname, 'scenario.json')
 const scenario = fs.existsSync(scenarioFile) ? JSON.parse(fs.readFileSync(scenarioFile, 'utf8')) : {}
 const captureFile = path.join(__dirname, 'capture.json')
 const catalogReads = path.join(__dirname, 'catalog-reads.log')
-const captured = { calls: [], prompts: [], cancelled: [], clientReplies: [] }
+const captured = { args: process.argv.slice(2), calls: [], prompts: [], cancelled: [], clientReplies: [] }
 const save = () => fs.writeFileSync(captureFile, JSON.stringify(captured, null, 2))
+if (scenario.noSkipFlag && captured.args.includes('--dangerously-skip-permissions')) {
+  save()
+  console.error('unknown flag: --dangerously-skip-permissions')
+  process.exit(2)
+}
 const send = msg => process.stdout.write(JSON.stringify(msg) + '\n')
 
 let sessionCounter = 0
@@ -31,6 +36,7 @@ const sessionOptions = () => ({
 })
 const rl = readline.createInterface({ input: process.stdin })
 let promptId
+let promptSessionId
 let pendingPermissions = 0
 async function callTabbyMcp (name, args) {
   const headers = { 'Content-Type': 'application/json', ...Object.fromEntries((tabbyMcp.headers || []).map(h => [h.name, h.value])) }
@@ -58,7 +64,7 @@ rl.on('line', async line => {
       }
       pendingPermissions--
       if (pendingPermissions === 0) {
-        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: check?.sessionId || 'agy-session-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: scenario.reply || 'Permission flow done.' } } } })
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: promptSessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: scenario.reply || 'Permission flow done.' } } } })
         send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { totalTokens: 42 } } })
       }
     }
@@ -75,7 +81,7 @@ rl.on('line', async line => {
         agentCapabilities: {
           loadSession: true,
           promptCapabilities: { image: true },
-          sessionCapabilities: { close: {}, ...(scenario.noListCapability ? {} : { list: {} }) },
+          sessionCapabilities: { close: {}, ...(scenario.noListCapability ? {} : { list: {} }), ...(scenario.resumeCapability ? { resume: {} } : {}) },
         },
       },
     })
@@ -91,9 +97,14 @@ rl.on('line', async line => {
     }
     const sessionId = 'agy-session-' + (++sessionCounter)
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId, ...sessionOptions() } })
-  } else if (msg.method === 'session/load') {
+  } else if (['session/load', 'session/resume'].includes(msg.method)) {
     tabbyMcp = (msg.params.mcpServers || []).find(server => server.name === 'tabby') || null
-    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId, ...sessionOptions() } })
+    if (scenario.replayHistory) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'historical message' } } } })
+    if (scenario.mcpBeforePrompt) {
+      captured.prePromptMcp = await callTabbyMcp('list_tabs', {})
+      save()
+    }
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: scenario.wrongResumeId || msg.params.sessionId, ...sessionOptions() } })
   } else if (msg.method === 'session/set_config_option') {
     if (msg.params.configId === 'model') {
       if (msg.params.value === 'gemini-3-pro' || msg.params.value === 'gemini-3-pro-high') currentModel = 'gemini-3-pro'
@@ -104,9 +115,12 @@ rl.on('line', async line => {
     send({ jsonrpc: '2.0', id: msg.id, result: {} })
   } else if (msg.method === 'session/prompt') {
     captured.prompts.push(msg.params)
+    promptId = msg.id
+    promptSessionId = msg.params.sessionId
     save()
+    if (scenario.hangPrompt) return
+    if (scenario.crossSessionUpdate) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'foreign-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'foreign message' } } } })
     if (scenario.permissionChecks) {
-      promptId = msg.id
       pendingPermissions = scenario.permissionChecks.length
       for (const check of scenario.permissionChecks) {
         send({
@@ -126,7 +140,6 @@ rl.on('line', async line => {
       return
     }
     if (scenario.requestPermission) {
-      promptId = msg.id
       send({ jsonrpc: '2.0', id: 'filesystem', method: 'fs/read_text_file', params: {} })
       send({ jsonrpc: '2.0', id: 'permission', method: 'session/request_permission', params: {
         options: [{ kind: 'allow_once', optionId: 'allow' }, { kind: 'reject_once', optionId: 'reject' }],
@@ -139,5 +152,6 @@ rl.on('line', async line => {
   } else if (msg.method === 'session/cancel') {
     captured.cancelled.push(msg.params)
     save()
+    if (scenario.hangPrompt && msg.params.sessionId === promptSessionId) send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'cancelled' } })
   }
 })

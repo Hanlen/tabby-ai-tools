@@ -15,8 +15,8 @@ v0.9.1 修复流程库空闲时普通终端工具被误拦截的问题。普通�
 v0.5.1 起，Pi SDK 及其所需 JavaScript 已打包。通过 Tabby 安装／升级插件不需要系统中存在 `node` 命令，也不会执行 `protobufjs` 等 Pi 依赖的安装脚本；Pi 默认通过 Electron 独立进程复用 Tabby 自带 Node；兼容版本的 Tabby 无需额外安装 Node。旧版宿主应优先升级 Tabby，也可显式选择可选的 Node 22.19+ 兼容路径。v0.5.0 的安装兼容性问题请通过升级 v0.5.1 修复，无需全局关闭安装脚本。
 
 - 本机安装 [Tabby](https://github.com/Eugeny/tabby)，并能访问所选 AI 服务。操作内网服务器时，本机还需能通过 Tabby 连接目标服务器。
-- **ChatGPT 订阅／Codex 登录模式**：本机安装 Codex CLI，选择 **Codex（本机登录）**，在“CLI 会话存储”展开后生成选定空间的登录命令。使用具备 Codex 权限的 ChatGPT 账号完成官方登录，再检查该空间认证，无需填写 API Key。普通 `codex login`／`codex login status` 针对终端当前配置的空间；未使用过的插件连接默认使用 Tabby 独立空间。可用模型、用量和工作区权限以账号实际权益为准。见 [OpenAI 官方认证说明](https://learn.chatgpt.com/docs/auth)。CLI 需支持 `thread/goal/*`；已测试版本见[验证记录](../VALIDATION.md)。
-- **Claude 订阅／Claude Code 本机模式**：本机安装官方 Claude Code，选择 **Claude Code（本机登录）**，在“CLI 会话存储”展开后生成并执行选定空间的 `auth login` 命令，再检查该空间认证。普通 `claude auth login`／`auth status` 可能针对另一份系统配置。独立空间通过官方命令登录，不再复制本机 OAuth 缓存（未发布修复）；账号权益及系统兼容模式的 API／云计费以官方 CLI 状态为准。完整方案、权限、恢复机制与验证限制见 [Claude Code 接入](claude-code.md)。
+- **ChatGPT 订阅／Codex 登录模式**：本机安装 Codex CLI，在 AI Tools 中选择 **Codex（本机登录）**。想沿用终端中已有的 Codex 登录，可在「CLI 会话存储」选 **Tabby 会话（复用系统 Codex 登录）**，保存后在侧栏空闲时重连。Tabby 维护自己的会话列表，Codex 仍将这些会话保存在系统历史中。默认的 **Tabby 独立空间** 使用独立目录，可在设置页生成该空间的登录命令。使用具备 Codex 权限的 ChatGPT 账号即可，无需填写 API Key。可用模型、用量和工作区权限取决于实际账号，目标功能需要 CLI 支持 `thread/goal/*`。 [OpenAI 官方认证说明](https://learn.chatgpt.com/docs/auth) · [验证记录](../VALIDATION.md)
+- **Claude 订阅／Claude Code 本机模式**。在“CLI 会话存储”选择 **Tabby 会话（复用本机 Claude Code 登录）**，使用原有本机登录和独立的 Tabby 会话索引。选择私有空间时，由官方登录命令单独登录。保存后空闲重连，原有会话留在选定前的空间。共享空间的原生记录也可能出现在常规 Claude Code 历史中。 [Claude Code 接入](claude-code.md)
 - **API 模式**：准备 OpenAI、DeepSeek、GLM、Kimi、百炼 Coding Plan 或 Claude 对应的 Key，无需安装 Codex CLI。订阅登录与 API 连接是两种独立配置方式。
 
 ### 安装插件
@@ -129,6 +129,8 @@ AI 会发现并核对各连接与终端，将每一步的实际输出作为下�
 安装官方 Antigravity CLI，在本机运行 `agy acp --login`，再从侧栏选择 **Antigravity（本机登录）**。CLI 路径留空时，Tabby 先查 `PATH`，再查 Windows 的 `%LOCALAPPDATA%\agy\bin\agy.exe` 或 macOS／Linux 的 `~/.local/bin/agy`。
 
 模型与推理强度留空时沿用 CLI 默认值。首次成功读取后，同一 CLI 和工作目录的模型列表缓存 30 分钟。缓存到期后可继续使用上次的列表，后台刷新完成后重新打开即可看到新列表。手动切换成功后，新连接会成为下次启动的默认连接。切换失败时，侧栏保留之前的会话和输入，可重连所选连接或切回原连接。 [Antigravity 配置](antigravity.md)
+
+侧栏按 Tabby 工作目录索引列出会话，原生历史仍保存在 Antigravity 本机目录。若要让 agy 原生工具免审批，在连接设置勾选 **跳过 Antigravity 原生工具审批**，并在侧栏权限选择 **完全访问**。新回合使用 `agy acp --stdio --dangerously-skip-permissions`。该开关默认关闭，Tabby 终端工具继续按侧栏审批策略执行。
 
 ## 按任务难度自动选模
 

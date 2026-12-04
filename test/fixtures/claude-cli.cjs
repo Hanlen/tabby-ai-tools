@@ -4,9 +4,12 @@ const path = require('node:path')
 const scenario = JSON.parse(fs.readFileSync(path.join(__dirname, 'scenario.json'), 'utf8'))
 const args = process.argv.slice(2)
 const flags = ['--tools', '--strict-mcp-config', '--setting-sources', '--disable-slash-commands', '--append-system-prompt-file', '--include-partial-messages', '--system-prompt-snapshot', '--no-session-persistence', '--system-prompt', '--max-turns', '--safe-mode', '--disallowedTools', '--effort', '--input-format']
-if (args[0] === '--help') { console.log(flags.filter(flag => flag !== scenario.missingFlag && flag !== scenario.hiddenFlag).join('\n')); process.exit(0) }
-if (args.length === 2 && args[0] === '-p' && args[1] === '--append-system-prompt-file') {
-  console.error(scenario.missingFlag === args[1] ? "error: unknown option '--append-system-prompt-file'" : "error: option '--append-system-prompt-file <file>' argument missing")
+if (args[0] === '--help') {
+  if (scenario.countHelp) { const counter = path.join(__dirname, 'help-count.json'); fs.writeFileSync(counter, JSON.stringify((fs.existsSync(counter) ? JSON.parse(fs.readFileSync(counter, 'utf8')) : 0) + 1)) }
+  console.log(flags.filter(flag => flag !== scenario.missingFlag && flag !== scenario.hiddenFlag).join('\n')); process.exit(0) }
+if (args.length === 2 && args[0] === '-p' && ['--append-system-prompt-file', '--max-turns'].includes(args[1])) {
+  const [flag, value] = args[1] === '--max-turns' ? ['--max-turns', 'turns'] : ['--append-system-prompt-file', 'file']
+  console.error(scenario.missingFlag === flag ? `error: unknown option '${flag}'` : `error: option '${flag} <${value}>' argument missing`)
   process.exit(1)
 }
 if (args[0] === 'auth') {
@@ -35,6 +38,12 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
   for await (const part of process.stdin) input += part
   if (scenario.classify) {
     fs.writeFileSync(path.join(__dirname, 'capture.json'), JSON.stringify({ args, input, configDir: process.env.CLAUDE_CONFIG_DIR }))
+    if (scenario.classifyError) {
+      // Like the official CLI: --output-format json prints the error result, then exits 1.
+      process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: scenario.classifyError, usage: { input_tokens: 12, output_tokens: 0 } }))
+      process.exitCode = 1
+      return
+    }
     emit({ type: 'result', subtype: 'success', is_error: false, result: '{"complexity":"hard"}', usage: { input_tokens: 12, output_tokens: 3 } })
     return
   }
@@ -58,6 +67,7 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
   }
   await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } })
   const { tools } = await rpc('tools/list')
+  if (scenario.textNotice) process.stdout.write('A newer Claude Code version is available.\n')
   emit({ type: 'system', subtype: 'init', session_id: flag(args.includes('--resume') ? '--resume' : '--session-id') })
   const usage = { input_tokens: 12, cache_read_input_tokens: 3, output_tokens: 2 }
   emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg1', usage } } })
@@ -67,6 +77,7 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
     const confirm = tools.find(tool => tool.name === 'confirm')
     await rpc('tools/call', { name: 'confirm', arguments: { nonce: confirm.inputSchema.properties.nonce.enum[0] } })
   }
+  if (scenario.preamble) emit({ type: 'stream_event', event: { delta: { type: 'text_delta', text: scenario.preamble } } })
   for (const operation of scenario.tools || []) {
     const pending = rpc('tools/call', { name: operation.name, arguments: operation.arguments || {} })
     if (scenario.exitDuringTool) { setTimeout(() => process.exit(0), 100); await new Promise(() => {}) }
@@ -74,8 +85,10 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
   }
   emit({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'Verified ' } } })
   emit({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'result' } } })
-  if (scenario.noResult) { process.exit(0) }
+  if (scenario.noResult) { process.exitCode = scenario.exitCode || 0; return }
   emit({ type: 'result', subtype: scenario.resultSubtype || (scenario.resultError ? 'error_during_execution' : 'success'), is_error: !!scenario.resultError,
-    result: scenario.resultError ? 'Usage limit reached' : 'Verified result', usage,
+    result: scenario.resultError ? (scenario.resultDetail ?? 'Usage limit reached') : 'Verified result', usage,
     session_id: scenario.wrongSession ? '00000000-0000-0000-0000-000000000000' : flag(args.includes('--resume') ? '--resume' : '--session-id') })
+  // The official CLI exits 1 after printing an error result.
+  process.exitCode = scenario.resultError ? 1 : scenario.exitCode || 0
 })().catch(error => { console.error(error.message); process.exitCode = 1 })

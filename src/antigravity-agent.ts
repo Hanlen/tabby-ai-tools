@@ -140,10 +140,10 @@ function selectTabbyPermissionOption (params: any, expectedSessionId: string, al
 export class AntigravityAdapter extends ApiProviderAdapter {
   constructor (
     profile: ApiProfile,
-    private executable: string,
+    private executableSelector: string,
     private sessionState: Pick<ApiSession, 'cwd' | 'antigravitySession'>,
     private call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>,
-    private resolveForInvocation?: (signal: AbortSignal) => Promise<string>,
+    private skipPermissions = false,
   ) { super(profile, '') }
 
   async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void): Promise<ModelResult> {
@@ -161,14 +161,14 @@ export class AntigravityAdapter extends ApiProviderAdapter {
     let fatal: Error | undefined
     let text = ''
     let submitted = false
+    let promptActive = false
     let sessionId = resume?.id || ''
     let bridge: Awaited<ReturnType<typeof createClaudeMcp>> | undefined
     let acp: AntigravityAcpClient | undefined
     try {
       if (controller.signal.aborted) throw new Error('请求已停止')
-      const executable = this.resolveForInvocation ? await this.resolveForInvocation(controller.signal) : this.executable
-      if (controller.signal.aborted) throw new Error('请求已停止')
       bridge = await createClaudeMcp(tools, async call => {
+        if (!promptActive) throw new Error('Antigravity has no active prompt')
         try {
           const output = await this.call(call, controller.signal)
           recorded.push(
@@ -186,12 +186,14 @@ export class AntigravityAdapter extends ApiProviderAdapter {
         headers: Object.entries(tabbyServer.headers || {}).map(([name, value]) => ({ name, value })),
       }]
       const allowedTools = new Set(tools.map(tool => tool.name))
+      if (controller.signal.aborted) throw new Error('请求已停止')
       acp = new AntigravityAcpClient({
-        executable,
+        executable: resolveAntigravityExecutable(this.executableSelector, { cwd: this.sessionState.cwd }),
+        skipPermissions: this.skipPermissions && tools.length > 0,
         cwd: this.sessionState.cwd,
-        onPermissionRequest: params => submitted ? selectTabbyPermissionOption(params, sessionId, allowedTools) : undefined,
+        onPermissionRequest: params => promptActive && !controller.signal.aborted ? selectTabbyPermissionOption(params, sessionId, allowedTools) : undefined,
         onNotification: (method, params) => {
-          if (method !== 'session/update') return
+          if (method !== 'session/update' || !promptActive || controller.signal.aborted || params?.sessionId !== sessionId) return
           const update = params?.update || params
           if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' && update.content.text) {
             text += update.content.text
@@ -201,13 +203,16 @@ export class AntigravityAdapter extends ApiProviderAdapter {
           }
         },
       })
+      let cancelDeadline: ReturnType<typeof setTimeout> | undefined
       const onAbort = () => {
-        if (sessionId) acp?.notify('session/cancel', { sessionId })
-        void acp?.close()
+        if (!promptActive) { void acp?.close(); return }
+        // Give the owned ACP process a chance to cancel its prompt before teardown.
+        acp?.notify('session/cancel', { sessionId })
+        cancelDeadline = setTimeout(() => { void acp?.close() }, 500)
       }
       controller.signal.addEventListener('abort', onAbort, { once: true })
       try {
-        await acp.initialize()
+        const info = await acp.initialize()
         const meta: Record<string, any> = {
           antigravity: {
             systemPrompt: { append: system + '\nUse the tabby MCP tools for Tabby terminal operations.' },
@@ -215,11 +220,14 @@ export class AntigravityAdapter extends ApiProviderAdapter {
         }
         let session: AcpSessionResult
         if (resume) {
-          session = await acp.request('session/load', { sessionId: resume.id, cwd: this.sessionState.cwd, mcpServers, _meta: meta }, 30000)
-          sessionId = resume.id
+          // Prefer resume without update history. Older ACP versions use load,
+          // whose history updates are ignored until the new prompt is sent.
+          const method = info.agentCapabilities?.sessionCapabilities?.resume ? 'session/resume' : 'session/load'
+          session = await acp.request(method, { sessionId: resume.id, cwd: this.sessionState.cwd, mcpServers, _meta: meta }, 30000)
+          if (session?.sessionId !== undefined && session.sessionId !== sessionId) throw new Error('Antigravity 返回了不匹配的会话 ID')
         } else {
           session = await acp.request('session/new', { cwd: this.sessionState.cwd, mcpServers, _meta: meta }, 30000)
-          if (!session?.sessionId) throw new Error('Antigravity ACP 未返回有效的会话 ID')
+          if (typeof session?.sessionId !== 'string' || !session.sessionId.trim()) throw new Error('Antigravity ACP 未返回有效的会话 ID')
           sessionId = session.sessionId
         }
         await applyAntigravityModel(acp, sessionId, session, this.profile.model, this.profile.reasoningEffort)
@@ -232,15 +240,21 @@ export class AntigravityAdapter extends ApiProviderAdapter {
           { type: 'text', text: textInput },
           ...files.flatMap(file => file.kind === 'image' ? [{ type: 'image', mimeType: file.mime, data: file.data }] : []),
         ]
+        if (controller.signal.aborted) throw new Error('请求已停止')
         submitted = true
+        promptActive = true
         const result = await acp.request('session/prompt', { sessionId, prompt }, 30 * 60 * 1000)
+        promptActive = false
         if (fatal) throw fatal
+        if (controller.signal.aborted || result?.stopReason === 'cancelled') throw new Error('请求已停止')
         const totalTokens = Number(result?.usage?.totalTokens || 0)
         if (totalTokens > 0) onUsage?.(totalTokens)
         recorded.push({ role: 'assistant', content: text })
         this.sessionState.antigravitySession = { id: sessionId, messageCount: messages.length + recorded.length }
         return { text, messages: recorded, tools: [], inputTokens: 0, outputTokens: 0, totalTokens, usageReported: totalTokens > 0, stop: 'end' }
       } finally {
+        promptActive = false
+        clearTimeout(cancelDeadline)
         controller.signal.removeEventListener('abort', onAbort)
       }
     } catch (error) {
@@ -256,10 +270,12 @@ export class AntigravityAdapter extends ApiProviderAdapter {
 }
 
 export class AntigravityAgent extends ApiAgent {
-  private executable = ''
   private selectedExecutable = ''
   private selectedCwd = ''
   private discovery?: AbortController
+  private hostWindow?: Window
+  private windowUnloaded = false
+  private readonly onWindowUnload = (): void => { this.windowUnloaded = true; this.close() }
   runtimeInfo = ''
 
   constructor (profile: ApiProfile, store: AgentStore, private configuredExecutable = 'agy') {
@@ -267,6 +283,11 @@ export class AntigravityAgent extends ApiAgent {
   }
 
   async connect (settings: AgentSettings): Promise<void> {
+    if (this.windowUnloaded) throw new Error('Antigravity window has unloaded')
+    if (!this.hostWindow && typeof window !== 'undefined') {
+      this.hostWindow = window
+      window.addEventListener('unload', this.onWindowUnload)
+    }
     const executable = normalizeExecutable(settings.antigravityExecutable ?? this.configuredExecutable) || 'agy'
     const cwd = settings.cwd || os.homedir()
     this.discovery?.abort()
@@ -277,7 +298,6 @@ export class AntigravityAgent extends ApiAgent {
       resolved = resolveAntigravityExecutable(executable, { cwd })
       const { info } = await inspectAntigravity(resolved, cwd, controller.signal, 'authentication')
       if (controller.signal.aborted) throw new Error('请求已停止')
-      this.executable = resolved
       this.selectedExecutable = executable
       this.selectedCwd = cwd
       this.runtimeInfo = `Antigravity ACP${info.agentInfo?.version ? ` ${info.agentInfo.version}` : ''}`
@@ -299,20 +319,22 @@ export class AntigravityAgent extends ApiAgent {
   }
 
   protected async createAdapter (session: ApiSession, _settings: AgentSettings, call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>): Promise<ApiProviderAdapter> {
-    if (!this.executable) throw new Error('Antigravity 尚未连接，请重新连接')
+    if (!this.isConnected) throw new Error('Antigravity 尚未连接，请重新连接')
     const selector = this.selectedExecutable
     const target = _settings.routedModel
     const profile = target ? { ...this.profile, model: target.model, reasoningEffort: target.reasoningEffort } : this.profile
     return new AntigravityAdapter(
       profile,
-      this.executable,
+      selector,
       session,
       call,
-      async signal => (await inspectAntigravity(selector, session.cwd, signal)).executable,
+      _settings.antigravitySkipPermissions === true && _settings.sandbox === 'danger-full-access' && !_settings.decisionOnly,
     )
   }
 
   close (): void {
+    this.hostWindow?.removeEventListener('unload', this.onWindowUnload)
+    this.hostWindow = undefined
     this.discovery?.abort()
     this.discovery = undefined
     super.close()

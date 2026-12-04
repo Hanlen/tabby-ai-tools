@@ -19,7 +19,50 @@
 .codex-heading{display:flex;align-items:baseline;gap:6px;flex:1;min-width:0}
 .codex-heading strong{font-size:13px;flex-shrink:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .codex-connection-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);align-items:center;gap:6px;flex:none;min-width:0}
-.codex-profile-select{min-width:0;width:100%;height:26px;padding:1px 5px;font-size:11px;color:inherit;background:var(--theme-bg-more,transparent)}
+.codex-profile-picker{position:relative;min-width:0}
+.codex-profile-select {
+  appearance: none;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding-block: 1px;
+  padding-inline: 5px 23px;
+  border: 1px solid var(--theme-fg-more, currentColor);
+  border-radius: 6px;
+  font-size: 11px;
+  color: inherit;
+  background: var(--theme-bg-more, transparent);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.codex-profile-chevron {
+  position: absolute;
+  inset-block: 1px;
+  inset-inline-end: 1px;
+  display: grid;
+  place-items: center;
+  width: 21px;
+  border-inline-start: 1px solid rgba(127, 127, 127, .45);
+  border-start-end-radius: 5px;
+  border-end-end-radius: 5px;
+  background: rgba(127, 127, 127, .14);
+  pointer-events: none;
+}
+.codex-profile-chevron::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.codex-profile-select:hover:not(:disabled){border-color:currentColor}
+.codex-profile-select:hover:not(:disabled) + .codex-profile-chevron{background:rgba(127,127,127,.28)}
+.codex-agent .codex-profile-select:focus-visible{outline:2px solid currentColor;outline-offset:1px}
+.codex-profile-select:disabled{opacity:.55;cursor:default}
+.codex-profile-select:disabled + .codex-profile-chevron{opacity:.55}
 .codex-heading small{font-size:11px;opacity:.65;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .codex-actions{display:flex;align-items:center;gap:4px;flex:none;--codex-action-size:32px}
 .codex-connection-control{display:flex;position:relative;align-items:center}

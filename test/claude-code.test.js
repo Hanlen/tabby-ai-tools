@@ -123,7 +123,7 @@ const waitFor = async predicate => {
 }
 
 test('Claude complexity classifier uses an isolated invocation in the selected login space', async t => {
-  const f = await fixture(t, { classify: true })
+  const f = await fixture(t, { classify: true, hiddenFlag: '--max-turns' })
   const space = resolveSessionSpace(f.root, 'claude-code', privateSpaceConfig('claude-code'))
   const usage = []
   const answer = await classifyWithClaudeCode(f.profile, f.executable, 'classify only', '{"task":"inspect"}', new AbortController().signal, tokens => usage.push(tokens), space)
@@ -141,18 +141,16 @@ test('Claude complexity classifier uses an isolated invocation in the selected l
   assert.ok(!args.includes('--resume'))
 })
 
-test('Claude complexity classifier checks --effort and rejects missing --system-prompt even with --system-prompt-snapshot', async t => {
-  const missingEffort = await fixture(t, { classify: true, missingFlag: '--effort' })
-  const space = resolveSessionSpace(missingEffort.root, 'claude-code', privateSpaceConfig('claude-code'))
-  await assert.rejects(
-    classifyWithClaudeCode({ ...missingEffort.profile, reasoningEffort: 'high' }, missingEffort.executable, 'classify only', '{"task":"inspect"}', new AbortController().signal, () => {}, space),
-    /缺少 --effort/,
-  )
-  const missingSystemPrompt = await fixture(t, { classify: true, missingFlag: '--system-prompt' })
-  await assert.rejects(
-    classifyWithClaudeCode(missingSystemPrompt.profile, missingSystemPrompt.executable, 'classify only', '{"task":"inspect"}', new AbortController().signal, () => {}, space),
-    /缺少 --system-prompt；/,
-  )
+test('Claude complexity classifier rejects missing flags before submitting inference', async t => {
+  for (const flag of ['--effort', '--system-prompt', '--max-turns']) {
+    const f = await fixture(t, { classify: true, missingFlag: flag })
+    const space = resolveSessionSpace(f.root, 'claude-code', privateSpaceConfig('claude-code'))
+    await assert.rejects(
+      classifyWithClaudeCode({ ...f.profile, reasoningEffort: 'high' }, f.executable, 'classify only', '{"task":"inspect"}', new AbortController().signal, () => {}, space),
+      new RegExp(`缺少 ${flag}；`),
+    )
+    assert.equal(fs.existsSync(path.join(f.root, 'capture.json')), false)
+  }
 })
 
 test('Claude native execution applies its routed model and effort per turn with the same session', async t => {
@@ -212,6 +210,7 @@ test('native Claude streams through authenticated loopback MCP and records tool 
   assert.equal(saved.turns[0].items.filter(item => item.type === 'commandExecution').length, 2)
   const capture = f.capture()
   assert.equal(capture.args[capture.args.indexOf('--tools') + 1], '')
+  assert.equal(capture.args[capture.args.indexOf('--allowedTools') + 1], 'mcp__tabby', 'server-level rule covers every Tabby MCP tool across CLI versions')
   assert.ok(capture.args.includes('--strict-mcp-config'))
   assert.ok(capture.args.includes('--disable-slash-commands'))
   assert.ok(capture.args.includes('--append-system-prompt-file'))
@@ -776,9 +775,42 @@ test('Claude launcher removal after help is an installation-stage failure rather
   assert.equal(fs.existsSync(path.join(f.root, 'capture.json')), false)
 })
 
+test('Claude launcher removal immediately before spawn keeps the native session without replay', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t)
+  const cp = require('node:child_process'), spawn = cp.spawn
+  const launcher = await fs.promises.readFile(f.executable)
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  let finished = done(f.agent)
+  await f.agent.startTurn(id, 'First successful task', f.root, f.settings)
+  assert.equal((await finished).status, 'completed')
+  const prior = (await f.store.load(id)).claudeSession
+  let attempts = 0
+  t.mock.method(cp, 'spawn', (file, args, options) => {
+    if (file === f.executable && args.includes('--output-format') && ++attempts === 1) fs.unlinkSync(file)
+    return spawn(file, args, options)
+  })
+  finished = done(f.agent)
+  await f.agent.startTurn(id, 'Task interrupted by the missing launcher', f.root, f.settings)
+  const turn = await finished
+  assert.equal(turn.status, 'failed')
+  assert.match(turn.error.message, /ENOENT/)
+  assert.equal(attempts, 1)
+  assert.deepEqual((await f.store.load(id)).claudeSession, prior)
+
+  await fs.promises.writeFile(f.executable, launcher, { mode: 0o700 })
+  finished = done(f.agent)
+  await f.agent.startTurn(id, 'Next requested task', f.root, f.settings)
+  assert.equal((await finished).status, 'completed')
+  assert.equal(attempts, 2)
+  assert.equal(f.capture().args[f.capture().args.indexOf('--resume') + 1], prior.id)
+  const { messages } = JSON.parse(f.capture().input)
+  assert.deepEqual(messages.at(-1), { role: 'user', content: 'Next requested task' })
+})
+
 
 test('Claude max-turn result retains a structured execution limit without retrying inference', async t => {
-  const f = await fixture(t, { resultError: true, resultSubtype: 'error_max_turns' })
+  const f = await fixture(t, { invocations: [{ resultError: true, resultSubtype: 'error_max_turns', resultDetail: '' }] })
   await f.agent.connect(f.settings)
   const id = await f.agent.openThread(f.root, f.settings)
   const finished = done(f.agent)
@@ -786,9 +818,11 @@ test('Claude max-turn result retains a structured execution limit without retryi
   const turn = await finished
   assert.equal(turn.status, 'failed')
   assert.equal(turn.terminationReason, 'execution_limit')
+  assert.match(turn.error.message, /error_max_turns/)
   const saved = await f.store.load(id)
   assert.equal(saved.turns.at(-1).terminationReason, 'execution_limit')
   assert.equal(saved.turns.length, 1)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.root, 'invocations.json'), 'utf8')), 1)
 })
 
 
@@ -821,4 +855,88 @@ test('Claude login recovery rejects active turns and preserves native session on
   assert.ok((await f.agent.authenticationCommand({ ...f.settings, claudeExecutable: custom })).includes(custom))
   await fs.promises.unlink(custom)
   await assert.rejects(f.agent.authenticationCommand({ ...f.settings, claudeExecutable: custom }), /找不到/)
+})
+
+test('Claude error results that exit 1 keep their reason instead of a bare exit status', async t => {
+  const f = await fixture(t, { invocations: [{ resultError: true, resultDetail: 'Usage limit reached (token=fixture-secret)' }] })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  const finished = done(f.agent)
+  await f.agent.startTurn(id, 'Work', f.root, f.settings)
+  const turn = await finished
+  assert.equal(turn.status, 'failed')
+  assert.match(turn.error.message, /Usage limit reached/)
+  assert.doesNotMatch(turn.error.message, /CLI 退出|fixture-secret/)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.root, 'invocations.json'), 'utf8')), 1)
+  assert.equal((await f.store.load(id)).claudeSession, undefined)
+})
+
+test('Claude finishes a structured success despite notices and a nonzero exit', async t => {
+  const f = await fixture(t, { textNotice: true, exitCode: 1 })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  const finished = done(f.agent)
+  await f.agent.startTurn(id, 'Work', f.root, f.settings)
+  assert.equal((await finished).status, 'completed')
+  assert.ok((await f.store.load(id)).claudeSession)
+})
+
+test('Claude CLI exits without results retain the exit code and stdout diagnostic', async t => {
+  const f = await fixture(t, { noResult: true, textNotice: true, exitCode: 1 })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  const finished = done(f.agent)
+  await f.agent.startTurn(id, 'Work', f.root, f.settings)
+  const turn = await finished
+  assert.equal(turn.status, 'failed')
+  assert.match(turn.error.message, /CLI 退出（1）\nA newer Claude Code version is available/)
+})
+
+test('Claude assistant text streamed before a tool call is kept in history with that call', async t => {
+  const f = await fixture(t, { preamble: 'Checking the tabs first.', tools: [{ name: 'list_tabs' }] })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  answerTools(f.agent)
+  const finished = done(f.agent)
+  await f.agent.startTurn(id, 'Inspect', f.root, f.settings)
+  assert.equal((await finished).status, 'completed')
+  const saved = await f.store.load(id)
+  const call = saved.messages.find(message => Array.isArray(message.content) && message.content.some(block => block.type === 'tool_use'))
+  assert.deepEqual(call.content[0], { type: 'text', text: 'Checking the tabs first.' })
+  assert.equal(call.content[1].name, 'list_tabs')
+  assert.equal(saved.messages.at(-1).content, 'Verified result')
+  assert.equal(saved.turns.at(-1).items.find(item => item.type === 'agentMessage').text, 'Checking the tabs first.\n\nVerified result')
+})
+
+test('Claude classifier reports the error result printed before exit 1', async t => {
+  const f = await fixture(t, { classify: true, classifyError: 'Model unavailable for this account' })
+  const space = resolveSessionSpace(f.root, 'claude-code', privateSpaceConfig('claude-code'))
+  await assert.rejects(classifyWithClaudeCode(f.profile, f.executable, 'classify only', '{}', new AbortController().signal, () => {}, space), /Model unavailable for this account/)
+  await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ classify: true, classifyError: '401 Unauthorized: OAuth token has expired' }))
+  await assert.rejects(classifyWithClaudeCode(f.profile, f.executable, 'classify only', '{}', new AbortController().signal, () => {}, space), /authentication_required/)
+})
+
+test('Claude flag checks are cached per CLI file identity and rerun after an update', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t, { countHelp: true })
+  const entry = path.join(f.root, 'claude-native')
+  const cp = require('node:child_process'), spawn = cp.spawn
+  await fs.promises.writeFile(entry, Buffer.from('7f454c46', 'hex'), { mode: 0o700 })
+  t.mock.method(cp, 'spawn', (file, args, options) => file === entry ? spawn(f.executable, args, options) : spawn(file, args, options))
+  const helpCount = () => JSON.parse(fs.readFileSync(path.join(f.root, 'help-count.json'), 'utf8'))
+  const signal = new AbortController().signal
+  assert.equal(await inspectClaudeCode(entry, f.root, signal), entry)
+  assert.equal(await inspectClaudeCode(entry, f.root, signal), entry)
+  assert.equal(helpCount(), 1, 'unchanged CLI entry reuses verified flags')
+  await inspectClaudeCode(entry, f.root, signal, undefined, ['--effort'])
+  assert.equal(helpCount(), 2, 'an unverified flag is checked against the CLI')
+  await fs.promises.appendFile(entry, 'updated')
+  await inspectClaudeCode(entry, f.root, signal, undefined, ['--effort'])
+  assert.equal(helpCount(), 3, 'an updated CLI file is inspected again')
+  // Shell launchers can point at a changed target, so they are always inspected.
+  await inspectClaudeCode(f.executable, f.root, signal)
+  await inspectClaudeCode(f.executable, f.root, signal)
+  assert.equal(helpCount(), 5)
+  // Auth status still runs every time, so a logout is never hidden by the cache.
+  await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ countHelp: true, loggedIn: false }))
+  await assert.rejects(inspectClaudeCode(entry, f.root, signal), /尚未登录/)
 })

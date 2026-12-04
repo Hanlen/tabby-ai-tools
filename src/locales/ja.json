@@ -1193,5 +1193,20 @@
   "保存后重新加载 MCP 服务器或打开新的 Antigravity 会话。无需重启 Tabby；本机连接自动覆盖当前终端。": "保存後、MCP サーバーを再読み込みするか新しい Antigravity セッションを開いてください。Tabby の再起動は不要で、ローカル接続は現在のターミナルを自動的に対象とします。",
   "先用 agy mcp list 确认条目，再验证 MCP 握手及工具发现，调用 get_capabilities、read_skill、list_tabs 并读取已授权终端。": "まず agy mcp list で項目を確認し、MCP ハンドシェイクとツール検出を検証して get_capabilities、read_skill、list_tabs を呼び出し、許可されたターミナルを読み取ってください。",
   "Antigravity（本机登录）": "Antigravity（ローカルログイン）",
-  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Antigravity CLI パス（任意、デフォルトで agy を自動検出）"
+  "Antigravity CLI 路径（可选，默认自动查找 agy）": "Antigravity CLI パス（任意、デフォルトで agy を自動検出）",
+  "Tabby sessions with system Codex login": "Tabby sessions with system Codex login",
+  "Shared-login mode reuses your system Codex login. Run codex login in a local terminal if needed.": "Shared-login mode reuses your system Codex login. Run codex login in a local terminal if needed.",
+  "System Codex is not logged in. Run codex login in a local terminal.": "System Codex is not logged in. Run codex login in a local terminal.",
+  "Tabby uses your system Codex login and shows only this space’s conversations. These conversations can also appear in your regular Codex history.": "Tabby はシステムの Codex ログインを使い、このスペースの会話だけを表示します。これらの会話は通常の Codex 履歴にも表示される場合があります。",
+  "Saved. Reconnect when idle to use the system Codex login. Original sessions stay in their current space.": "保存しました。システムの Codex ログインを使うには、処理が終わってから再接続してください。既存のセッションは元のスペースに残ります。",
+  "System Codex login is available. Model access is unverified.": "システムの Codex ログインを利用できます。モデルへのアクセスは未確認です。",
+  "The configured Codex provider does not require OpenAI login. Model access is unverified.": "設定されている Codex プロバイダーでは OpenAI へのログインは不要です。モデルへのアクセスは未確認です。",
+  "Tabby sessions with system Claude Code login": "Claude Code のローカルログインを使う Tabby セッション",
+  "Tabby uses your system Claude Code login and shows only this space’s conversations. These conversations can also appear in your regular Claude Code history.": "Tabby は Claude Code のローカルログインを使い、このスペースの会話だけを表示します。会話は通常の Claude Code の履歴にも表示される場合があります。",
+  "Saved. Reconnect when idle to use the system Claude Code login. Original sessions stay in their current space.": "保存しました。処理が終わってから再接続すると Claude Code のローカルログインが使われます。既存のセッションは元のスペースに残ります。",
+  "System Claude Code login is available. Model access is unverified.": "Claude Code のローカルログインを利用できます。モデルへのアクセスは未確認です。",
+  "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "ローカル端末でこのコマンドを実行して Claude Code CLI にログインし、ここで確認してください。",
+  "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity はローカル CLI のログインを使います。サイドバーに表示される Tabby の会話は、Antigravity の履歴にも表示される場合があります。",
+  "Skip native Antigravity tool approvals": "Antigravity のネイティブツールの承認を省略",
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "フルアクセスでの新しいターンに適用されます。ネイティブツールは確認なしで動作できます。Tabby の端末ツールには引き続き Tabby の承認が適用されます。"
 }

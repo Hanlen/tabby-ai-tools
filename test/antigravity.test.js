@@ -52,6 +52,7 @@ const done = agent => new Promise(resolve => {
 test('Tabby config exposes the Antigravity CLI, model, reasoning and persistent thread fields', () => {
   const settings = new CodexConfigProvider().defaults.codexAgent
   assert.equal(settings.antigravityExecutable, '')
+  assert.equal(settings.antigravitySkipPermissions, false)
   assert.equal(settings.antigravityModel, '')
   assert.equal(settings.antigravityReasoningEffort, '')
   assert.deepEqual(settings.antigravityThreads, { __nonStructural: true })
@@ -98,7 +99,7 @@ test('macOS discovers the official agy installation without a shell PATH', async
 })
 
 test('Antigravity ACP backend initializes, streams text and image attachments, and resumes sessions without replay', async t => {
-  const f = await fixture(t, { reply: 'Observed screenshot cleanly.' })
+  const f = await fixture(t, { reply: 'Observed screenshot cleanly.', replayHistory: true, crossSessionUpdate: true, mcpBeforePrompt: true })
   const inspected = await inspectAntigravity(f.executable, f.root, new AbortController().signal)
   assert.equal(inspected.info.protocolVersion, 1)
   await f.agent.connect(f.settings)
@@ -126,11 +127,19 @@ test('Antigravity ACP backend initializes, streams text and image attachments, a
   assert.equal(firstCapture.prompts[0].prompt[1].data, 'iVBORw0KGgo=')
   assert.match(firstCapture.prompts[0].prompt[0].text, /extra context/)
 
+  let toolCalls = 0
+  f.agent.on('event', event => {
+    if (event.method === 'item/tool/call') { toolCalls++; f.agent.respond(event.id, { success: true }) }
+  })
   const second = done(f.agent)
   await f.agent.startTurn(id, 'Follow up', f.root, f.settings)
-  assert.equal((await second).status, 'completed')
+  const secondTurn = await second
+  assert.equal(secondTurn.status, 'completed')
+  assert.equal(toolCalls, 0)
+  assert.doesNotMatch(JSON.stringify(secondTurn), /historical message|foreign message/)
   const secondCapture = f.capture()
   assert.ok(secondCapture.calls.some(c => c.method === 'session/load'))
+  assert.match(secondCapture.prePromptMcp.error.message, /停止或失败/)
   assert.doesNotMatch(JSON.stringify(secondCapture.prompts[0]), /iVBORw0KGgo=|extra context/)
 })
 
@@ -261,7 +270,7 @@ test('Antigravity still enforces Tabby approval policy when a Tabby mutation MCP
         mcpCall: { name: 'agent_goal_update', arguments: { status: 'blocked', evidence: 'User rejected send_input' } },
       },
     ],
-  }, { sandbox: 'workspace-write', approvalPolicy: 'on-request' })
+  }, { sandbox: 'danger-full-access', antigravitySkipPermissions: true, approvalPolicy: 'on-request' })
   await f.agent.connect(f.settings)
   const id = await f.agent.openThread(f.root, f.settings)
   await f.agent.setGoal(id, 'Run command with approval', 0)
@@ -283,8 +292,82 @@ test('Antigravity still enforces Tabby approval policy when a Tabby mutation MCP
   assert.equal(toolExecutions, 0)
   assert.equal((await f.agent.getGoal(id)).status, 'blocked')
   const captured = f.capture()
+  assert.ok(captured.args.includes('--dangerously-skip-permissions'))
   assert.equal(captured.mcpReplies[0].reply.result.isError, true)
   assert.match(captured.mcpReplies[0].reply.result.content[0].text, /用户拒绝/)
+})
+
+test('Antigravity passes the native bypass only to opted-in full-access turns', async t => {
+  const f = await fixture(t, { resumeCapability: true })
+  f.settings.antigravitySkipPermissions = true
+  const flag = '--dangerously-skip-permissions'
+  await f.agent.connect(f.settings)
+  assert.deepEqual(f.capture().args, ['acp', '--stdio'])
+  await f.agent.listModels()
+  assert.deepEqual(f.capture().args, ['acp', '--stdio'])
+  const id = await f.agent.openThread(f.root, f.settings)
+  for (const [settings, active] of [
+    [{ sandbox: 'read-only' }, false],
+    [{ sandbox: 'workspace-write' }, false],
+    [{ sandbox: 'danger-full-access', antigravitySkipPermissions: false }, false],
+    [{ sandbox: 'danger-full-access', decisionOnly: true }, false],
+    [{ sandbox: 'danger-full-access' }, true],
+  ]) {
+    const result = done(f.agent)
+    await f.agent.startTurn(id, 'Single prompt', f.root, { ...f.settings, ...settings })
+    assert.equal((await result).status, 'completed')
+    assert.equal(f.capture().args.includes(flag), active)
+    assert.equal(f.capture().prompts.length, 1)
+  }
+  const before = (await f.store.load(id)).antigravitySession
+  assert.equal(f.capture().calls.find(call => call.method === 'session/resume').params.sessionId, before.id)
+  await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ noSkipFlag: true }))
+  const rejected = done(f.agent)
+  await f.agent.startTurn(id, 'An unsupported CLI must fail before this prompt', f.root, { ...f.settings, sandbox: 'danger-full-access' })
+  const failed = await rejected
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.error.message, /unknown flag: --dangerously-skip-permissions/)
+  assert.equal(f.capture().prompts.length, 0)
+  assert.deepEqual((await f.store.load(id)).antigravitySession, before)
+  await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ resumeCapability: true, wrongResumeId: 'external-id' }))
+  const mismatch = done(f.agent)
+  await f.agent.startTurn(id, 'Refuse a mismatched session ID', f.root, f.settings)
+  assert.match((await mismatch).error.message, /不匹配的会话 ID/)
+  assert.equal(f.capture().prompts.length, 0)
+  assert.deepEqual((await f.store.load(id)).antigravitySession, before)
+})
+
+test('Antigravity locks old indexed sessions and only stops the occupied turn', async t => {
+  const f = await fixture(t)
+  const peer = new AntigravityAgent(antigravityProfile(f.settings), f.store, f.executable)
+  t.after(() => peer.close())
+  await f.agent.connect(f.settings)
+  await peer.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  await peer.resumeThread(id, f.root, f.settings)
+  assert.deepEqual((await peer.listSessions(f.root)).data.map(row => row.id), [id])
+  await assert.rejects(peer.resumeThread('native-external-id', f.root, f.settings))
+  await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ hangPrompt: true }))
+  const interrupted = done(f.agent)
+  const turnId = await f.agent.startTurn(id, 'Stop this turn', f.root, f.settings)
+  const timeout = Date.now() + 5000
+  while (!f.capture().prompts.length && Date.now() < timeout) await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(f.capture().prompts.length, 1)
+  await assert.rejects(peer.startTurn(id, 'Concurrent prompt must be blocked', f.root, f.settings), /another window/)
+  await peer.interrupt(id, turnId)
+  assert.deepEqual(f.capture().cancelled, [])
+  await f.agent.interrupt(id, turnId)
+  assert.equal((await interrupted).status, 'interrupted')
+  assert.deepEqual(f.capture().cancelled, [{ sessionId: f.capture().prompts[0].sessionId }])
+  await fs.promises.writeFile(path.join(f.root, 'scenario.json'), '{}')
+  await assert.rejects(peer.startTurn(id, 'Stale prompt must be blocked', f.root, f.settings), /changed in another window/)
+  await peer.resumeThread(id, f.root, f.settings)
+  const finished = done(peer)
+  await peer.startTurn(id, 'Only this new request', f.root, f.settings)
+  assert.equal((await finished).status, 'completed')
+  assert.equal(f.capture().prompts.length, 1)
+  assert.ok(!f.capture().calls.some(call => call.method === 'session/load'))
+  assert.deepEqual((await f.store.load(id)).turns.map(turn => turn.status), ['interrupted', 'completed'])
 })
 
 test('Antigravity rejects an incompatible ACP protocol before accessing sessions', async t => {

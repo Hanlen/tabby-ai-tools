@@ -199,6 +199,12 @@ export class AgentStore {
     validateInstructionsSnapshot(instructions)
     return this.write(path.join(this.root, 'native-index', createHash('sha256').update(id).digest('hex') + '.json'), JSON.stringify({ version: 1, id, cwd, spaceKey, instructions }))
   }
+  /** Records lightweight ownership in the root store so legacy system mode (and
+   * older downgraded builds) cannot adopt a shared-login scoped thread. */
+  recordSpaceOwnership (id: string, cwd: string, spaceKey: string): Promise<void> {
+    const empty: InstructionsSnapshot = { version: 1, source: 'none', hash: createHash('sha256').update('').digest('hex'), text: '', createdAt: 0 }
+    return this.saveNativeSession(id, cwd, spaceKey, empty)
+  }
   private write (file: string, data: string): Promise<void> {
     if (Buffer.byteLength(data) > 32 * 1024 * 1024) return Promise.reject(new Error('API 会话文件过大，请新建会话'))
     const write = this.writes.then(async () => {
