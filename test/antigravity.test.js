@@ -350,13 +350,16 @@ test('Antigravity locks old indexed sessions and only stops the occupied turn', 
   await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ hangPrompt: true }))
   const interrupted = done(f.agent)
   const turnId = await f.agent.startTurn(id, 'Stop this turn', f.root, f.settings)
-  const timeout = Date.now() + 5000
-  while (!f.capture().prompts.length && Date.now() < timeout) await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal(f.capture().prompts.length, 1)
-  await assert.rejects(peer.startTurn(id, 'Concurrent prompt must be blocked', f.root, f.settings), /another window/)
-  await peer.interrupt(id, turnId)
-  assert.deepEqual(f.capture().cancelled, [])
-  await f.agent.interrupt(id, turnId)
+  try {
+    const timeout = Date.now() + 5000
+    while (!f.capture().prompts.length && Date.now() < timeout) await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(f.capture().prompts.length, 1)
+    await assert.rejects(peer.startTurn(id, 'Concurrent prompt must be blocked', f.root, f.settings), /another window/)
+    await peer.interrupt(id, turnId)
+    assert.deepEqual(f.capture().cancelled, [])
+  } finally {
+    await f.agent.interrupt(id, turnId)
+  }
   assert.equal((await interrupted).status, 'interrupted')
   assert.deepEqual(f.capture().cancelled, [{ sessionId: f.capture().prompts[0].sessionId }])
   await fs.promises.writeFile(path.join(f.root, 'scenario.json'), '{}')

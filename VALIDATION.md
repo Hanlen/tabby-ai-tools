@@ -2,7 +2,7 @@
 
 Release checks cover the bundled skill, both TypeScript boundaries, production build, the regression suite, and a scripts-enabled installation of the verified archive with no system Node on PATH. The GitHub Release records the exact tarball checksum and the Linux, macOS, and Windows CI for the release commit and tag.
 
-The first Windows branch check stalled in the WorkBuddy tests. A targeted Windows run reproduced an `EBUSY` cleanup error when the fixture tried to remove the active ACP child's working directory. The fixture now closes the child before cleanup and allows a bounded delay for the filesystem to release its handles. The executable re-discovery and no-replay assertions still run.
+The first Windows branch check stalled in the WorkBuddy tests. A targeted Windows run reproduced an `EBUSY` cleanup error when the fixture tried to remove the active ACP child's working directory. The fixture now closes the child before cleanup and allows a bounded delay for the filesystem to release its handles. The executable re-discovery and no-replay assertions still run. A later Windows branch run found that the Antigravity session-lock test could read a partial JSON capture while the ACP fixture was writing it. The fixture now replaces captures atomically, and the test stops the pending turn even if an assertion fails.
 
 Linux desktop validation uses official Tabby 1.0.238 and Electron 43.7.0 with an isolated profile, the standalone WorkBuddy CLI, and a loopback model. It covers discovery, terminal tool round trips, stop, native session resumption, and the sidebar's quota error and manual model switch. WorkBuddy tests also cover login-terminal isolation, reasoning options by model, permission checks, and terminal notices in the target pane.
 

@@ -8,7 +8,11 @@ const scenario = fs.existsSync(scenarioFile) ? JSON.parse(fs.readFileSync(scenar
 const captureFile = path.join(__dirname, 'capture.json')
 const catalogReads = path.join(__dirname, 'catalog-reads.log')
 const captured = { args: process.argv.slice(2), calls: [], prompts: [], cancelled: [], clientReplies: [] }
-const save = () => fs.writeFileSync(captureFile, JSON.stringify(captured, null, 2))
+const pendingCapture = `${captureFile}.${process.pid}.tmp`
+const save = () => {
+  fs.writeFileSync(pendingCapture, JSON.stringify(captured, null, 2))
+  fs.renameSync(pendingCapture, captureFile)
+}
 if (scenario.noSkipFlag && captured.args.includes('--dangerously-skip-permissions')) {
   save()
   console.error('unknown flag: --dangerously-skip-permissions')
