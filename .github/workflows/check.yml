@@ -22,8 +22,8 @@ jobs:
           $result = $LASTEXITCODE
           git checkout HEAD -- src/codex-process.ts src/codex-client.ts
           Get-Content baseline.txt
-          if ($result -eq 0 -or -not (Select-String -Quiet -Path baseline.txt -Pattern "ENOENT.*stdin-closed")) {
-            throw 'The baseline did not fail at the expected EOF marker assertion'
+          if ($result -eq 0 -or -not (Select-String -Quiet -Path baseline.txt -Pattern "ENOENT.*stdin-closed|1 !== 0")) {
+            throw 'The baseline did not fail at the expected graceful close assertion'
           }
       - name: Repeat replacement and owned-process cleanup
         shell: pwsh
