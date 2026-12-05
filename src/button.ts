@@ -7,6 +7,7 @@ import * as os from 'os'
 import { BaseTerminalTabComponent } from 'tabby-terminal'
 import { CodexSidebarService } from './sidebar.service'
 import { translate } from './i18n'
+import { isWorkBuddyLoginTerminal } from './workbuddy-profile'
 
 @Injectable()
 export class CodexToolbarButtonProvider extends ToolbarButtonProvider implements OnDestroy {
@@ -35,7 +36,7 @@ export class CodexToolbarButtonProvider extends ToolbarButtonProvider implements
     let cwd = configured || os.homedir()
     const current = this.app.activeTab
     const active = current instanceof SplitTabComponent ? current.getFocusedTab() : current
-    const sourceTerminal = active instanceof BaseTerminalTabComponent ? active : undefined
+    const sourceTerminal = active instanceof BaseTerminalTabComponent && !isWorkBuddyLoginTerminal(active) ? active : undefined
     if (!configured) {
       try {
         const possible = await sourceTerminal?.session?.getWorkingDirectory()

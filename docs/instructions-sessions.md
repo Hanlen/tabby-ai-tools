@@ -1,6 +1,6 @@
 # Custom instructions and CLI session spaces
 
-In Settings → AI Tools → Connections & models, select a connection and expand **Custom instructions** or **CLI session storage** (unreleased layout). These settings have explicit Save / Discard actions. Saving does not run a model or interrupt an active task.
+In Settings → AI Tools → Connections & models, select a connection and expand **Custom instructions** or **CLI session storage**. These settings have explicit Save / Discard actions. Saving does not run a model or interrupt an active task.
 
 ## Choose instructions
 
@@ -35,7 +35,7 @@ Codex receives an explicit `CODEX_HOME`, SQLite and log location after executabl
 
 Before starting a private Codex app-server, Tabby initializes an absent `native/auth.json` from the local CLI's ChatGPT login cache. It uses the `CODEX_HOME` found during CLI discovery, including the login-shell environment, or `~/.codex` by default. Only the login cache is copied; system configuration and history stay separate. Tabby publishes the imported file atomically with owner-only permissions on POSIX and records the imported login owner, or a fingerprint of the refresh token on older CLI versions. This lets Tabby distinguish a copied login from an independently signed-in space. Codex manages refreshes inside that space.
 
-Claude Code owns authentication in its selected `CLAUDE_CONFIG_DIR`. Tabby no longer reads, imports or replaces its OAuth credential file: copying a rotating grant can leave the system and private logins competing for the same refresh token. Existing private credential files and history are retained. For a new or expired private login, generate and run the official selected-space `claude auth login` command, including when the CLI uses an OS credential store. This is an unreleased fix after v1.0.0.
+Claude Code owns authentication in its selected `CLAUDE_CONFIG_DIR`. Tabby no longer reads, imports or replaces its OAuth credential file: copying a rotating grant can leave the system and private logins competing for the same refresh token. Existing private credential files and history are retained. For a new or expired private login, generate and run the official selected-space `claude auth login` command, including when the CLI uses an OS credential store.
 
 In Tabby private spaces and the Codex and Claude Code shared-login options, the sidebar only lists and resumes sessions recorded for the selected space. Knowing a native ID does not let another Tabby space use it. Spaces and thread references are stable across restarts; sessions are not made ephemeral to hide them. Concurrent writers are rejected rather than sharing one native conversation silently.
 

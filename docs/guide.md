@@ -134,9 +134,11 @@ AI 会发现并核对各连接与终端，将每一步的实际输出作为下�
 
 ## WorkBuddy 本机连接
 
-安装官方独立版 WorkBuddy Code CLI（原 CodeBuddy Code，命令 `codebuddy` / `cbc`），在本机终端通过官方 CLI 完成登录后，在侧栏选择 **WorkBuddy（本机登录）**。路径留空时优先检查 `PATH` 中的 `codebuddy` 与 `cbc`，随后查找 macOS／Linux 的 `~/.local/bin` 或 Windows 的 `%LOCALAPPDATA%\codebuddy\bin` 及用户 npm 目录；独立二进制无需额外安装系统 Node.js。 [WorkBuddy 配置](workbuddy.md)
+安装官方独立版 WorkBuddy Code CLI（原 CodeBuddy Code，命令 `codebuddy` / `cbc`），再在侧栏选择 **WorkBuddy（本机登录）**。CLI 需要认证时，Tabby 会打开本地登录终端并运行检测到的 CLI。按 CLI 提示选择站点并登录，已进入 CLI 提示符时可以输入 `/login`。完成后点击侧栏的 **检查登录并重连**，当前会话和草稿会保留。侧栏和 WorkBuddy 设置均提供 **打开 WorkBuddy 登录终端**。
 
-模型与推理强度（如 CLI 声明支持 `thought_level`）留空时沿用 CLI 默认值，显式填写的值会在发送前按 CLI 返回的选项校验。插件通过所属进程启动 `codebuddy --acp`，保持内置工具与已配置 hooks 禁用、不提供跳过审批选项，并在 CLI 声明 HTTP MCP 能力时经本地回环桥接执行 Tabby 终端工具与审批。侧栏按 Tabby 工作目录索引列出会话，原生记录仍可能出现在 CLI 历史中；若 CLI 未上报可选 token 用量，Goal 预算无法限制未观测到的用量。WorkBuddy 用于侧栏交互。若要从该会话创建定时任务，请明确指定支持定时任务的模型连接。
+路径留空时优先检查 `PATH` 中的 `codebuddy` 与 `cbc`，随后查找 macOS／Linux 的 `~/.local/bin` 或 Windows 的 `%LOCALAPPDATA%\codebuddy\bin` 及用户 npm 目录。独立二进制无需额外安装系统 Node.js。 [WorkBuddy 配置](workbuddy.md)
+
+推理强度可在设置下拉框或侧栏模型选择器中选择。Tabby 读取所选模型的 `thought_level`，选择 **服务商默认** 时沿用 CLI 设置。模型未提供选项时仍可使用默认值。插件通过所属进程启动 `codebuddy --acp`，保持内置工具与已配置 hooks 禁用、不提供跳过审批选项，并在 CLI 声明 HTTP MCP 能力时经本地回环桥接执行 Tabby 终端工具与审批。侧栏按 Tabby 工作目录索引列出会话，原生记录仍可能出现在 CLI 历史中；若 CLI 未上报可选 token 用量，Goal 预算无法限制未观测到的用量。WorkBuddy 用于侧栏交互。若要从该会话创建定时任务，请明确指定支持定时任务的模型连接。
 
 ## 按任务难度自动选模
 
@@ -247,6 +249,8 @@ AI Tools 默认在启动 Tabby 时自动展开侧栏，使用默认连接，无�
 ## 标签访问与终端控制
 
 - Codex 可用 `tabby_tabs` 工具列出当前窗口的全部标签及分屏终端、读取终端屏幕和滚屏、切换标签，并向任意仍在运行的终端发送输入。普通标签可读取其文本和控件，按控件 ID 点击或填写。标签和控件 ID 仅在当前 Tabby 窗口中有效，操作前应重新读取。
+
+- AI 提交 Shell 命令后，命令会显示在目标终端分屏内，释放控制后再保留 5 秒。Tabby 保持当前标签和焦点。可在 **设置 → AI Tools → 通用设置 → 在目标终端显示 AI 命令** 关闭提示。
 
 - 侧栏第二行以“控 N”显示 Codex 当前控制的终端数量，无控制时仅显示短占位。AI 提交命令后，该 Tab 的用户输入会暂时锁定；可靠的 Shell 完成信号确认命令结束时自动释放；仅没有子进程不足以证明结束，无 Shell 集成时需读取返回的提示符与结果后显式释放，Codex 也可调用 `release_tab` 释放。用户可随时点摘要旁的 **释放** 释放全部受控终端，或在 **详情 → 终端控制** 中逐个点 **临时释放** 取回输入权；当前回合结束、连接断开或标签关闭时也会释放。锁定期间终端仍可查看输出。
 

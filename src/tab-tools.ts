@@ -18,9 +18,11 @@ import { AttachmentError } from './attachments'
 import { TransferTarget } from './attachment-transport'
 import { runAttachmentPty } from './attachment-pty'
 import { RemoteProcessIdentity, verifyRemoteProcess } from './remote-process'
+import { isWorkBuddyLoginTerminal } from './workbuddy-profile'
 import { TERMINAL_INPUT_MAX_LENGTH } from './terminal-limits'
 import { randomBytes } from 'crypto'
 import { mcpSftpTransfer, mcpSshExec } from './mcp-ssh'
+import { TerminalCommandNotices } from './terminal-command-notices'
 
 export interface ControlledTab { tabId: string; title: string; owner: string; command: string; startedAt: number }
 export interface TabToolContext {
@@ -56,6 +58,7 @@ export { TAB_TOOLS } from './tab-tool-definitions'
 @Injectable()
 export class TabbyTabToolsService implements OnDestroy {
   readonly controls$ = new BehaviorSubject<ControlledTab[]>([])
+  private readonly commandNotices = new TerminalCommandNotices()
   private streamTokens = new StreamTokens()
   private logs?: TerminalLogStore
   private captures = new Map<string, { owner: string; scope: string; tab: BaseTerminalTabComponent<any>; stream: string; logId: string }>()
@@ -89,10 +92,13 @@ export class TabbyTabToolsService implements OnDestroy {
     this.refresh()
     this.subscriptions.add(this.app.tabsChanged$.subscribe(() => this.refresh()))
     this.subscriptions.add(this.app.activeTabChange$.subscribe(() => this.refresh()))
+    this.subscriptions.add(this.config?.changed$?.subscribe(() => {
+      if (this.config?.store?.codexAgent?.showTerminalCommands === false) this.commandNotices.clear()
+    }))
   }
 
   private allTabs (): BaseTabComponent[] {
-    return this.app.tabs.flatMap(tab => tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab])
+    return this.app.tabs.flatMap(tab => tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab]).filter(tab => !isWorkBuddyLoginTerminal(tab))
   }
 
   private id (tab: BaseTabComponent): string {
@@ -110,11 +116,17 @@ export class TabbyTabToolsService implements OnDestroy {
       let sessionWatcher: Subscription | undefined
       const attach = (session = terminal.session) => {
         sessionWatcher?.unsubscribe()
+        this.commandNotices.remove(terminal)
         this.completedCommands.delete(terminal)
         this.sshPrompts.delete(terminal)
         let pending = ''
         sessionWatcher = new Subscription()
-        const ended = () => { this.completedCommands.delete(terminal); this.sshPrompts.delete(terminal); sessionWatcher?.unsubscribe() }
+        const ended = () => {
+          this.commandNotices.remove(terminal)
+          this.completedCommands.delete(terminal)
+          this.sshPrompts.delete(terminal)
+          sessionWatcher?.unsubscribe()
+        }
         sessionWatcher.add(session?.closed$?.subscribe(ended))
         sessionWatcher.add(session?.destroyed$?.subscribe(ended))
         if (terminal.profile?.type === 'ssh' && session?.middleware?.outputToSession$) {
@@ -155,6 +167,7 @@ export class TabbyTabToolsService implements OnDestroy {
     }
     for (const terminal of this.tracked) if (!current.has(terminal)) {
       this.release(terminal)
+      this.commandNotices.remove(terminal)
       this.output.unwatch(terminal)
       this.completionWatchers.get(terminal)?.unsubscribe()
       this.completionWatchers.delete(terminal)
@@ -235,6 +248,7 @@ export class TabbyTabToolsService implements OnDestroy {
     state.subscriptions.unsubscribe()
     tab.sendInput = state.originalSendInput
     this.controlled.delete(tab)
+    this.commandNotices.finish(tab, state)
     if (state.completion === 'prompt' && state.automaticCompletion && tab.session === state.session && state.session?.open) {
       this.completedCommands.set(tab, state.session)
       this.completionRevisions.set(tab, (this.completionRevisions.get(tab) || 0) + 1)
@@ -961,6 +975,9 @@ export class TabbyTabToolsService implements OnDestroy {
         return { sent: false, blocked: true, reason: 'The SSH prompt is no longer verified idle.' }
       }
       try { this.sendControlled(state, commandText + (args.submit ? '\r' : ''), context) } catch (error) { this.release(tab); throw error }
+      if (args.submit && tab.session === session && session.open && this.config?.store?.codexAgent?.showTerminalCommands !== false) {
+        try { this.commandNotices.show(tab, state, args.text, this.controlled.get(tab) === state) } catch { /* UI feedback must not change the command's send result. */ }
+      }
       if (!args.submit) this.release(tab)
       if (!exit) return { sent: true, tabId: args.tabId, server, submitted: !!args.submit, userInputLocked: !!args.submit }
       const exitCode = await exit
@@ -1011,6 +1028,7 @@ export class TabbyTabToolsService implements OnDestroy {
     this.captures.clear()
     this.subscriptions.unsubscribe()
     for (const tab of Array.from(this.controlled.keys())) this.release(tab)
+    this.commandNotices.destroy()
     for (const terminal of this.tracked) this.output.unwatch(terminal)
     this.tracked.clear()
   }

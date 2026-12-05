@@ -10,6 +10,7 @@ import { McpTerminalReader, McpTerminal } from './mcp-terminals'
 import { McpTerminalExecution } from './mcp-execution'
 import { TabbyTabToolsService } from './tab-tools'
 import { McpLease } from './mcp-types'
+import { isWorkBuddyLoginTerminal } from './workbuddy-profile'
 
 @Injectable()
 export class McpService implements OnDestroy {
@@ -91,7 +92,8 @@ export class McpService implements OnDestroy {
   }
   private refresh (): void {
     if (this.destroyed) return
-    const tabs = this.app.tabs.flatMap(tab => tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab]).filter((tab): tab is BaseTerminalTabComponent<any> => tab instanceof BaseTerminalTabComponent)
+    const tabs = this.app.tabs.flatMap(tab => tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab])
+      .filter((tab): tab is BaseTerminalTabComponent<any> => tab instanceof BaseTerminalTabComponent && !isWorkBuddyLoginTerminal(tab))
     for (const [tab, entry] of this.entries) if (!tabs.includes(tab)) { entry.watchers.unsubscribe(); entry.sessionWatchers.unsubscribe(); this.entries.delete(tab) }
     for (const tab of tabs) {
       if (this.entries.has(tab)) continue

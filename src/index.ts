@@ -23,12 +23,14 @@ import { AgentI18nService } from './i18n.service'
 import { AttachmentTransferService } from './attachment-transfer.service'
 import { McpService } from './mcp.service'
 import { McpSettingsComponent } from './mcp-settings.component'
+import { WorkBuddyLoginService } from './workbuddy-login.service'
 
 @NgModule({
   imports: [CommonModule, FormsModule, TabbyCoreModule],
   declarations: [CodexPanelComponent, CodexSettingsComponent, MarkdownComponent, AgentConversationNavigationComponent, McpSettingsComponent],
   entryComponents: [CodexPanelComponent, CodexSettingsComponent],
   providers: [
+    WorkBuddyLoginService,
     McpService,
     AttachmentTransferService,
     AgentI18nService,

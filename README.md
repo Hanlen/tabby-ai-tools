@@ -16,6 +16,8 @@
 
 </div>
 
+**New in 1.3.0.** Connect WorkBuddy Code using its official local CLI, use separate Tabby conversation lists with your existing Codex or Claude Code login, and see AI-submitted commands in the terminal pane that receives them. [What's new](docs/releases/1.3.0.md)
+
 ## Features
 
 - **Run commands in local and SSH terminals.** Work in one tab or across multiple tabs and split panes. The assistant reads output, runs commands in the selected terminal, and uses the results to decide the next step. [Multi-terminal tasks](docs/guide.md#任务编排与多服务器协作)
@@ -25,7 +27,7 @@
 - **Choose a model by task complexity.** Optionally use a separate classifier to route new tasks to simple, medium, or hard execution tiers. Choose the connections and models for each tier. [Task routing](docs/guide.md#按任务难度自动选模)
 - **Record and reuse workflows.** Start with `/remember` to record commands and verification steps, then run the saved workflow with an alias such as `/check-app`. Workflows can use checks and AI decisions. [Workflows](docs/task-workflows.md)
 - **Schedule AI tasks.** Describe what to check, when to run it, and what to do if the check fails. Set up a one-time, interval, or daily task, then use `/schedules` to see results or pause it. Tasks run while Tabby is open. [Scheduled tasks](docs/scheduled-tasks.md)
-- **Review and resume work.** Expand tool calls to see what ran, use `/resume` to reopen a conversation for the current directory, and optionally save searchable terminal logs for tasks. [Session history](docs/guide.md#工作目录与线程) · [Task logs](docs/terminal-logs.md)
+- **Review and resume work.** See submitted commands in their target terminal and expand tool calls for details. Use `/resume` to reopen a conversation for the current directory, and optionally save searchable terminal logs for tasks. [Terminal controls](docs/guide.md#标签访问与终端控制) · [Task logs](docs/terminal-logs.md)
 - **Connect external AI clients over MCP.** Enable the local MCP service in AI Tools settings so a compatible client can read terminal output and send input to Tabby. [MCP setup](docs/mcp.md)
 
 ## Demos
@@ -68,11 +70,13 @@ Switch connections in the sidebar. A successful switch is saved as your default 
 
 | Connection | Setup |
 | --- | --- |
-| **ChatGPT via Codex CLI** | Install Codex CLI, run `codex login` with a ChatGPT account that has Codex access, and select **Codex (local login)**. This mode uses your ChatGPT entitlement. [Codex sign-in](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT plan access](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
+| **ChatGPT via Codex CLI** | Install Codex CLI, run `codex login`, and complete browser sign-in with a ChatGPT account that has Codex access. Select **Codex (local login)**. In **CLI session storage**, select **Tabby sessions with system Codex login** to reuse that login with a separate Tabby conversation list, or generate the login command for a private space. [Codex sign-in](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT plan access](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code local login** | Install Claude Code. Choose **Tabby sessions with system Claude Code login** to reuse your local login, or generate the official login command for a private space. Save the space and reconnect when idle. [Claude Code setup](docs/claude-code.md) |
 | **Antigravity local login** | Install Google’s Antigravity CLI, run `agy acp --login` locally, and select **Antigravity (local login)**. Leave the CLI path blank to discover the official install even if Tabby’s `PATH` omits it. Leaving model and reasoning blank uses the CLI defaults. The model picker refreshes its cached catalog after 30 minutes. Native tool approval bypass is an opt-in for **Full access** turns. [Antigravity setup](docs/antigravity.md) |
-| **WorkBuddy local login** | Install WorkBuddy Code CLI (`codebuddy` / `cbc`), sign in locally through the official CLI, and select **WorkBuddy (local login)**. Leave the CLI path blank to discover `codebuddy` or `cbc` from `PATH`, `~/.local/bin`, `%LOCALAPPDATA%\codebuddy\bin`, or user npm directories. Built-in CLI tools and hooks stay disabled; terminal actions run through Tabby MCP tools and approvals. [WorkBuddy setup](docs/workbuddy.md) |
+| **WorkBuddy local login** | Install WorkBuddy Code CLI (`codebuddy` / `cbc`) and select **WorkBuddy (local login)**. Leave the CLI path blank for automatic discovery. If prompted, sign in through the official CLI in the local terminal that Tabby opens, then select **Check login and reconnect**. The sidebar offers the reasoning levels reported for the selected model. WorkBuddy supports interactive turns. Choose a supported connection for scheduled tasks. [WorkBuddy setup](docs/workbuddy.md) |
 | **OpenAI, DeepSeek, GLM, or Claude API** | Add the provider in AI Tools and enter its API key and model ID. |
 | **Kimi, Alibaba Cloud Coding Plan, or a custom endpoint** | Choose a provider preset or configure an endpoint and model. [Coding plans](docs/coding-plans.md) · [Pi and custom connections](docs/pi.md) |
+
+With the Codex or Claude Code shared-login option, the sidebar lists conversations from the selected Tabby space. Native transcripts can also appear in the original CLI's history. [Session spaces](docs/instructions-sessions.md)
 
 [Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png) · [Development](docs/development.md)

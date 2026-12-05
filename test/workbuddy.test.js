@@ -21,6 +21,7 @@ const {
   resolveWorkBuddyExecutable,
   inspectWorkBuddy,
   startWorkBuddyClient,
+  workBuddyReasoningOptions,
   WorkBuddyAuthError,
 } = require('../src/workbuddy-client.ts')
 const { isNativeAuthenticationError } = require('../src/cli-auth.ts')
@@ -30,6 +31,8 @@ const { ScheduledTasksService } = require('../src/scheduled-tasks.service.ts')
 const { CodexPanelComponent } = require('../src/codex-panel.component.ts')
 const { CodexSettingsComponent } = require('../src/settings.ts')
 const { CodexConfigProvider } = require('../src/config.ts')
+const { WorkBuddyLoginService, workBuddyLoginLaunch } = require('../src/workbuddy-login.service.ts')
+const { isWorkBuddyLoginTerminal } = require('../src/workbuddy-profile.ts')
 Module._load = originalLoad
 require.extensions['.ts'] = originalTsLoader
 
@@ -268,6 +271,70 @@ test('WorkBuddy classifies RPC -32000 data.category=auth without mislabeling pro
   })
 })
 
+test('WorkBuddy distinguishes model quota, credentials, access, rate limits and unknown failures without exposing provider data', async t => {
+  const f = await fixture(t)
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  const scenarios = [
+    [{ statusCode: 429, type: 'insufficient_quota' }, /模型额度不足/],
+    [{ statusCode: 401, message: 'No API key configured' }, /缺少 API Token/],
+    [{ statusCode: 401, code: 'invalid_api_key' }, /API Token 无效或已过期/],
+    [{ statusCode: 401, message: 'Missing or invalid API key' }, /模型鉴权失败/],
+    [{ statusCode: 401 }, /模型鉴权失败/],
+    [{ statusCode: 404, code: 'model_not_found' }, /模型不可用/],
+    [{ statusCode: 429 }, /触发请求限流/],
+    [{ statusCode: 503, details: 'apiKey=fixture-secret-token', headers: { Authorization: 'fixture-secret-header' } }, /无法确认 Token 或额度状态/],
+  ]
+  for (const [promptError, expected] of scenarios) {
+    await f.setScenario({ promptError: { ...promptError, requestId: 'fixture-request-1' } })
+    const finished = done(f.agent)
+    await f.agent.startTurn(id, 'Check the selected model', f.root, f.settings)
+    const turn = await finished
+    assert.equal(turn.status, 'failed')
+    assert.equal(turn.error.code, 'workbuddy_model_error')
+    assert.match(turn.error.message, expected)
+    assert.equal(turn.error.additionalDetails, `ACP session/prompt · RPC -32603 · HTTP ${promptError.statusCode} · request ID fixture-request-1`)
+    assert.doesNotMatch(JSON.stringify(turn.error), /fixture-secret/)
+    assert.equal(f.capture().prompts.length, 1)
+    assert.equal(f.capture().cancelled.length, 0)
+  }
+})
+
+test('login uses an ephemeral local terminal and focuses it for concurrent requests', async t => {
+  const f = await fixture(t)
+  const { Subject } = require('rxjs')
+  const opened = [], focused = [], profiles = []
+  const app = {
+    openNewTabRaw ({ inputs }) {
+      const tab = { ...inputs, destroyed$: new Subject() }
+      opened.push(tab)
+      return tab
+    },
+    selectTab: tab => focused.push(tab),
+  }
+  const login = new WorkBuddyLoginService(app, {
+    async newTabParametersForProfile (profile) { profiles.push(profile); return { inputs: { profile } } },
+  })
+
+  await login.open(f.executable, f.root, () => false)
+  assert.equal(opened.length, 0, 'ignore a stale auth warning')
+  await Promise.all([login.open(f.executable, f.root), login.open(f.executable, f.root)])
+  assert.equal(opened.length, 1)
+  assert.deepEqual(focused, opened)
+  assert.equal(profiles[0].type, 'local')
+  assert.equal(profiles[0].options.cwd, f.root)
+  assert.equal(profiles[0].options.runAsAdministrator, false)
+  assert.deepEqual(workBuddyLoginLaunch('/opt/Official CLI/cbc', 'linux'), { command: '/opt/Official CLI/cbc', args: [] })
+  const batch = workBuddyLoginLaunch("C:\\User's tools\\cbc.cmd", 'win32', { SystemRoot: 'D:\\Windows' })
+  assert.match(batch.command, /^D:\\Windows\\.+\\powershell\.exe$/)
+  assert.equal(Buffer.from(batch.args[3], 'base64').toString('utf16le'), "& 'C:\\User''s tools\\cbc.cmd'")
+  assert.equal(isWorkBuddyLoginTerminal(opened[0]), true)
+  assert.equal(await opened[0].getRecoveryToken(), null)
+  opened[0].destroyed$.next()
+  await login.open(f.executable, f.root)
+  assert.equal(opened.length, 2)
+})
+
 test('WorkBuddy selects models from advertised configOptions or legacy models without name inference, and validates before prompting', async t => {
   // Default blank preserves custom-local:tabby-smoke without calling set_config_option.
   const f = await fixture(t, { reply: 'Default model ok' })
@@ -286,8 +353,8 @@ test('WorkBuddy selects models from advertised configOptions or legacy models wi
   assert.equal(f.capture().calls.some(c => c.method === 'session/set_config_option' || c.method === 'session/set_model'), false)
 
   // Explicit model & thought_level call session/set_config_option.
-  f.agent.profile.model = 'glm-4.7-workbuddy'
-  f.agent.profile.reasoningEffort = 'disabled'
+  f.settings.workbuddyModel = 'glm-4.7-workbuddy'
+  f.settings.workbuddyReasoningEffort = 'disabled'
   const configuredTurn = done(f.agent)
   await f.agent.startTurn(id, 'Switch model and thought', f.root, f.settings)
   assert.equal((await configuredTurn).status, 'completed')
@@ -298,8 +365,8 @@ test('WorkBuddy selects models from advertised configOptions or legacy models wi
 
   // Invalid explicit model rejected before prompt; prior session ID preserved.
   const savedBefore = (await f.store.load(id)).workbuddySession
-  f.agent.profile.model = 'nonexistent-model'
-  f.agent.profile.reasoningEffort = ''
+  f.settings.workbuddyModel = 'nonexistent-model'
+  f.settings.workbuddyReasoningEffort = ''
   const invalidTurn = done(f.agent)
   await f.agent.startTurn(id, 'Must not send', f.root, f.settings)
   const failed = await invalidTurn
@@ -320,11 +387,33 @@ test('WorkBuddy selects models from advertised configOptions or legacy models wi
   assert.deepEqual(legacy.capture().calls.filter(c => c.method === 'session/set_model').map(c => c.params.modelId), ['legacy-model-b'])
 
   // Explicit thought_level without thought_level configOption fails cleanly (no name mangling).
-  legacy.agent.profile.reasoningEffort = 'high'
+  legacy.settings.workbuddyReasoningEffort = 'high'
   const badEffort = done(legacy.agent)
   await legacy.agent.startTurn(legacyId, 'Must reject effort', legacy.root, legacy.settings)
   assert.equal((await badEffort).status, 'failed')
   assert.deepEqual(legacy.capture().prompts, [])
+})
+
+test('WorkBuddy settings load only the selected model’s advertised reasoning choices and keep saved values', async t => {
+  const f = await fixture(t, { alternateModelThought: true }, { workbuddyModel: 'glm-4.7-workbuddy', workbuddyReasoningEffort: 'disabled', defaultProfileId: 'workbuddy' })
+  const config = { store: { codexAgent: f.settings }, save: async () => {} }
+  const component = new CodexSettingsComponent(config, {}, { run: fn => fn() })
+  t.after(() => component.ngOnDestroy())
+  const defaults = await workBuddyReasoningOptions(f.executable, f.root, '')
+  assert.deepEqual(defaults.options.map(item => item.value), ['enabled', 'disabled'])
+
+  await component.loadWorkBuddyReasoning()
+  assert.deepEqual(component.workBuddyReasoning.map(item => item.value), ['adaptive'])
+  assert.equal(component.workBuddySavedReasoningUnavailable, true)
+  assert.equal(f.settings.workbuddyReasoningEffort, 'disabled', 'keep older configured values until the user chooses')
+  assert.deepEqual(f.capture().calls.find(call => call.method === 'session/set_config_option').params, { sessionId: 'wb-session-1', configId: 'model', value: 'glm-4.7-workbuddy' })
+  assert.deepEqual(f.capture().prompts, [])
+
+  await f.setScenario({ noThoughtOption: true })
+  await component.loadWorkBuddyReasoning()
+  assert.deepEqual(component.workBuddyReasoning, [])
+  assert.equal(component.workBuddyReasoningError, '')
+  assert.match(fs.readFileSync(path.join(__dirname, '../src/settings.pug'), 'utf8'), /select#workbuddy-effort\.form-control/)
 })
 
 test('WorkBuddy streams current session, de-dups resumed history, handles max_tokens as unfinished with cursor persistence, and separates history on fresh session', async t => {
@@ -585,23 +674,39 @@ test('sidebar switching, model reconnect, both normal send paths, auth dialog la
   assert.equal(probe.ok, false)
   assert.match(probe.error, /WorkBuddy/)
 
-  const panel = new CodexPanelComponent(config, codexStub, zone, { read: () => ({ cursor: 0, message: '' }) }, tabTools, factory)
+  const launchRequests = []
+  const login = { async open (executable, cwd) { launchRequests.push({ executable, cwd }) } }
+  const panel = new CodexPanelComponent(config, codexStub, zone, { read: () => ({ cursor: 0, message: '' }) }, tabTools, factory, undefined, undefined, undefined, login)
   t.after(() => panel.ngOnDestroy())
   panel.cwd = f.root
   panel.loading = false
 
+  await f.setScenario({ loggedIn: false })
+  panel.prompt = 'Unsent draft'
   await panel.selectConnection('workbuddy')
+  assert.equal(panel.profileId, '', 'the earlier connection stays selected until login succeeds')
+  assert.equal(panel.workBuddyAuthWarning, true)
+  assert.deepEqual(launchRequests, [{ executable: f.executable, cwd: f.root }])
+  await panel.reconnectWorkBuddyAfterLogin()
+  assert.equal(panel.workBuddyAuthWarning, true)
+  assert.equal(launchRequests.length, 1, 'rechecking a signed-out CLI does not reopen the terminal')
+  await f.setScenario(goalCompleteScenario)
+  await panel.reconnectWorkBuddyAfterLogin()
   assert.equal(panel.connectionError, '')
   assert.equal(panel.profileId, 'workbuddy')
   assert.equal(panel.workbuddyMode, true)
   assert.equal(panel.connected, true)
   assert.equal(panel.authAgentLabel, 'WorkBuddy')
   assert.equal(persisted.defaultProfileId, 'workbuddy')
+  assert.equal(panel.workBuddyAuthWarning, false)
+  assert.equal(panel.prompt, 'Unsent draft')
+  assert.deepEqual(f.capture().prompts, [])
 
   // Selecting a model and thought_level reconnects and persists across restart.
   await panel.openModelPicker()
   await panel.selectModel('glm-4.7-workbuddy')
-  await panel.chooseModel('glm-4.7-workbuddy', 'disabled', true)
+  assert.deepEqual(panel.pendingModel.supportedReasoningEfforts.map(option => option.reasoningEffort), ['enabled', 'disabled'])
+  await panel.chooseModel('glm-4.7-workbuddy', 'disabled')
   assert.equal(panel.modelError, '')
   assert.equal(persisted.workbuddyModel, 'glm-4.7-workbuddy')
   assert.equal(persisted.workbuddyReasoningEffort, 'disabled')
@@ -621,11 +726,51 @@ test('sidebar switching, model reconnect, both normal send paths, auth dialog la
   assert.doesNotMatch(panel.status, /已移除/)
   assert.equal((await contDone).status, 'completed')
 
-  // Auth failure while switching shows WorkBuddy in authAgentLabel.
-  await f.setScenario({ loggedIn: false })
-  await panel.selectConnection('workbuddy', true)
-  assert.equal(panel.authWarning, true)
-  assert.equal(panel.authAgentLabel, 'WorkBuddy')
+  // A model failure leaves the conversation in place and offers a manual model change.
+  await f.setScenario({ promptError: { statusCode: 429, type: 'insufficient_quota', requestId: 'quota-request' } })
+  const failed = done(panel.codex)
+  const savedThread = panel.threadId
+  panel.prompt = 'Use the selected model'
+  await panel.send()
+  assert.equal((await failed).error.code, 'workbuddy_model_error')
+  assert.match(panel.sendNotice, /模型额度不足/)
+  assert.match(panel.sendNotice, /切换模型|switch models/i)
+  assert.match(panel.sendNotice, /quota-request/)
+  assert.doesNotMatch(panel.sendNotice, /限流或用量限制|Internal error/)
+  assert.equal(panel.workBuddyAuthWarning, false)
+  assert.equal(launchRequests.length, 1)
+  assert.equal(panel.threadId, savedThread)
+  assert.equal(f.capture().prompts.length, 1)
+  await f.setScenario(goalCompleteScenario)
+  await panel.openModelPicker()
+  await panel.chooseModel('custom-local:tabby-smoke', 'disabled')
+  assert.equal(panel.modelError, '')
+  assert.equal(persisted.workbuddyModel, 'custom-local:tabby-smoke')
+  assert.ok(panel.entries.some(entry => entry.kind === 'user' && entry.text === 'Use the selected model'), 'the new model inherits the failed turn in conversation history')
+  assert.deepEqual(f.capture().prompts, [], 'switching models does not submit the failed turn')
+  const recovered = done(panel.codex)
+  panel.prompt = 'Check the other model'
+  await panel.send()
+  assert.equal((await recovered).status, 'completed')
+  assert.equal(f.capture().prompts.length, 1)
+  await panel.openModelPicker()
+  await panel.chooseModel('glm-4.7-workbuddy', 'disabled')
+
+  // An expired login during a turn reaches the same recovery UI with the structured auth code.
+  await f.setScenario({ authErrorOnPrompt: true })
+  const expired = done(panel.codex)
+  const threadBeforeExpiry = panel.threadId
+  panel.prompt = 'Expires during a turn'
+  await panel.send()
+  assert.equal((await expired).error.code, 'authentication_required')
+  assert.equal(panel.workBuddyAuthWarning, true)
+  assert.equal(launchRequests.length, 2)
+  assert.equal(panel.threadId, threadBeforeExpiry)
+  await f.setScenario(goalCompleteScenario)
+  await panel.reconnectWorkBuddyAfterLogin()
+  assert.equal(panel.workBuddyAuthWarning, false)
+  assert.equal(panel.threadId, threadBeforeExpiry)
+  assert.deepEqual(f.capture().prompts, [])
 
   // Restart restores WorkBuddy default connection and model.
   await f.setScenario({ reply: 'Restarted ok' })

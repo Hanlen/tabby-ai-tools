@@ -60,8 +60,8 @@ const configOptions = () => [
     id: 'thought_level',
     category: 'thought_level',
     type: 'select',
-    currentValue: currentThought,
-    options: [
+    currentValue: scenario.alternateModelThought && currentModel === 'glm-4.7-workbuddy' ? 'adaptive' : currentThought,
+    options: scenario.alternateModelThought && currentModel === 'glm-4.7-workbuddy' ? [{ value: 'adaptive', name: 'Adaptive' }] : [
       { value: 'enabled', name: 'Enabled' },
       { value: 'disabled', name: 'Disabled' },
     ],
@@ -196,6 +196,10 @@ rl.on('line', async line => {
     }
     if (scenario.authErrorOnPrompt) {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Session expired', data: { category: 'auth' } } })
+      return
+    }
+    if (scenario.promptError) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'Internal error', data: scenario.promptError } })
       return
     }
     if (scenario.hangPrompt) return

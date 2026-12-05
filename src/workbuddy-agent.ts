@@ -10,6 +10,7 @@ import { ApiProviderAdapter, ModelResult, ModelToolCall, ToolResult, ToolDefinit
 import { createClaudeMcp } from './claude-code-mcp'
 import {
   AcpSessionResult,
+  applyWorkBuddyModel,
   acpSelectOption,
   acpSelectValues,
   classifyWorkBuddyError,
@@ -122,41 +123,6 @@ async function loadWorkBuddyModels (
     void cached.pending.catch(() => undefined)
   }
   return cached.models ?? cached.pending!
-}
-
-/** Validate and apply explicit model / thought_level strictly against ACP-advertised selectors. */
-async function applyWorkBuddyModel (client: WorkBuddyAcpClient, sessionId: string, session: AcpSessionResult, model: string, effort: string): Promise<void> {
-  if (!model && !effort) return
-  const selector = acpSelectOption(session, 'model')
-  let expectedModel = selector?.currentValue || ''
-  if (selector) {
-    if (model && model !== expectedModel) {
-      const options = acpSelectValues(selector)
-      if (!options.some(option => option.value === model)) throw new Error(`WorkBuddy CLI 无法选择模型：${model}`)
-      session = await client.request('session/set_config_option', { sessionId, configId: selector.id, value: model }, 15000)
-      if (acpSelectOption(session, 'model')?.currentValue !== model) throw new Error(`WorkBuddy CLI 无法选择模型：${model}`)
-      expectedModel = model
-    }
-  } else if (model) {
-    const legacy = session?.models
-    if (!legacy) throw new Error(`WorkBuddy CLI 未提供模型选择能力，无法选择模型：${model}`)
-    const available = Array.isArray(legacy.availableModels) ? legacy.availableModels : []
-    if (model !== legacy.currentModelId) {
-      if (!available.some(option => option.modelId === model)) throw new Error(`WorkBuddy CLI 无法选择模型：${model}`)
-      await client.request('session/set_model', { sessionId, modelId: model }, 15000)
-    }
-  }
-  if (effort) {
-    const thinking = acpSelectOption(session, 'thought_level')
-    if (!thinking) throw new Error(`WorkBuddy CLI 不支持推理强度设置：${effort}`)
-    if (thinking.currentValue !== effort) {
-      if (!acpSelectValues(thinking).some(level => level.value === effort)) throw new Error(`WorkBuddy CLI 不支持此推理强度：${effort}`)
-      const updated = await client.request('session/set_config_option', { sessionId, configId: thinking.id, value: effort }, 15000)
-      if (acpSelectOption(updated, 'thought_level')?.currentValue !== effort) throw new Error(`WorkBuddy CLI 不支持此推理强度：${effort}`)
-      const afterModel = acpSelectOption(updated, 'model')
-      if (selector && afterModel && afterModel.currentValue !== expectedModel) throw new Error(`WorkBuddy CLI 无法选择模型：${expectedModel}`)
-    }
-  }
 }
 
 /**
@@ -423,7 +389,11 @@ export class WorkBuddyAgent extends ApiAgent {
     if (!this.isConnected) throw new Error('WorkBuddy 尚未连接，请重新连接')
     const selector = this.selectedExecutable ?? this.configuredExecutable
     const target = _settings.routedModel
-    const profile = target ? { ...this.profile, model: target.model, reasoningEffort: target.reasoningEffort } : this.profile
+    const profile = {
+      ...this.profile,
+      model: target?.model ?? _settings.workbuddyModel?.trim() ?? this.profile.model,
+      reasoningEffort: target?.reasoningEffort ?? _settings.workbuddyReasoningEffort ?? this.profile.reasoningEffort,
+    }
     return new WorkBuddyAdapter(profile, selector, session, call, this.clientOverrides)
   }
 

@@ -2,7 +2,9 @@ import { conversationOutcome, restoredOutcome, ConversationOutcome } from './age
 import { isRateLimitError, retryDeadline, retryDuration } from './turn-retry'
 import { CLAUDE_CODE_ID } from './claude-code-profile'
 import { ANTIGRAVITY_ID } from './antigravity-profile'
-import { WORKBUDDY_ID } from './workbuddy-profile'
+import { isWorkBuddyLoginTerminal, WORKBUDDY_ID } from './workbuddy-profile'
+import { WorkBuddyLoginService } from './workbuddy-login.service'
+import { workBuddyReasoningOptions } from './workbuddy-client'
 import { AfterViewInit, ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, NgZone, OnDestroy, Output, ViewChild } from '@angular/core'
 import { ConfigService, PlatformService } from 'tabby-core'
 import { CodexModel, CodexService, SavedSession } from './codex.service'
@@ -80,6 +82,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   authWarning = false
   authRecovering = false
   authRecoveryError = ''
+  workBuddyLoginOpening = false
   claudeLoginCommand = ''
   authMenuOpen = false
   codexSignedIn = false
@@ -125,6 +128,41 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   get authAgentLabel (): string {
     const runtime = (this.authBackend || this.codex).profile?.runtime
     return runtime === 'claude-code' ? 'Claude Code' : runtime === 'antigravity' ? 'Antigravity' : runtime === 'workbuddy' ? 'WorkBuddy' : 'Codex'
+  }
+
+  get workBuddyAuthWarning (): boolean { return this.authWarning && this.authProfileId === WORKBUDDY_ID }
+
+  async openWorkBuddyLogin (): Promise<void> {
+    if (!this.workBuddyAuthWarning || this.workBuddyLoginOpening || this.panelDestroyed) return
+    const version = this.authWarningVersion
+    const current = () => !this.panelDestroyed && version === this.authWarningVersion
+    this.workBuddyLoginOpening = true
+    this.authRecoveryError = ''
+    try {
+      if (!this.workBuddyLogin) throw new Error('无法打开 WorkBuddy 登录终端')
+      await this.workBuddyLogin.open(this.settings.workbuddyExecutable, this.cwd || this.settings.cwd || os.homedir(), current)
+    } catch (error: any) {
+      if (current()) this.authRecoveryError = error.message
+    } finally {
+      this.workBuddyLoginOpening = false
+      if (!this.panelDestroyed) this.changeDetector?.detectChanges()
+    }
+  }
+
+  async reconnectWorkBuddyAfterLogin (): Promise<void> {
+    if (!this.workBuddyAuthWarning || this.loading || this.busy || this.request || this.workBuddyLoginOpening || this.authRecovering) return
+    const backend = this.authBackend!
+    this.authRecovering = true
+    this.authRecoveryError = ''
+    try {
+      await this.reconnectAfterAuthentication(backend, WORKBUDDY_ID)
+      if (!this.panelDestroyed) this.clearAuthWarning()
+    } catch (error: any) {
+      if (!this.panelDestroyed && this.workBuddyAuthWarning) this.authRecoveryError = error.message
+    } finally {
+      this.authRecovering = false
+      if (!this.panelDestroyed) this.changeDetector?.detectChanges()
+    }
   }
 
   get canRecoverNativeAuth (): boolean {
@@ -244,17 +282,22 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private warnAuthentication (error: any, backend = this.codex, profileId = this.profileId): boolean {
-    if (backend.profile && backend.profile.runtime !== 'claude-code' && backend.profile.runtime !== 'antigravity' && backend.profile.runtime !== 'workbuddy' || !isNativeAuthenticationError(error)) return false
+    const runtime = backend.profile?.runtime
+    const authenticationFailure = runtime === 'workbuddy' ? error?.code === 'authentication_required' : isNativeAuthenticationError(error)
+    if (this.panelDestroyed || !authenticationFailure || (backend.profile && runtime !== 'claude-code' && runtime !== 'antigravity' && runtime !== 'workbuddy')) return false
     if (backend === this.codex && (this.models.length || this.pendingModel)) this.resetModelPicker()
     if (backend === this.codex && this.privateCodexLogin) this.codexSignedIn = false
-    if (!this.authWarning) {
+    if (!this.authWarning || this.authProfileId !== profileId) {
       this.authWarningVersion++
       this.claudeLoginCommand = ''
       this.authBackend = backend
       this.authProfileId = profileId
       this.authWarning = true
       this.authRecoveryError = ''
-      this.showAuthWarningDialog()
+      if (runtime === 'workbuddy') {
+        this.authWarningDialog?.nativeElement.close()
+        void this.openWorkBuddyLogin()
+      } else this.showAuthWarningDialog()
     }
     return true
   }
@@ -262,7 +305,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   showAuthWarningDialog (): void {
     this.changeDetector?.detectChanges()
     const dialog = this.authWarningDialog?.nativeElement
-    if (this.authWarning && dialog && !dialog.open) dialog.showModal()
+    if (this.authWarning && !this.workBuddyAuthWarning && dialog && !dialog.open) dialog.showModal()
   }
 
   dismissAuthWarning (): void { if (!this.authRecovering) this.authWarningDialog?.nativeElement.close() }
@@ -917,12 +960,14 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   get otherModels (): CodexModel[] { return this.models.filter(model => !model.isDefault) }
   get canEnterModelId (): boolean { return this.apiMode && !this.modelLoginRequired }
   get currentModel (): string {
+    if (this.workbuddyMode) return this.settings.model
     if (this.codex.profile) return this.codex.profile.model
     const runtime = this.codex.getThreadConfiguration?.(this.threadId)
     const reported = runtime?.model || (this.threadStatus?.threadId === this.threadId ? this.threadStatus.model : '')
     return (this.busy ? reported || this.settings.model : this.settings.model || reported) || 'Codex 默认'
   }
   get currentReasoningEffort (): string {
+    if (this.workbuddyMode) return this.settings.reasoningEffort || '服务商默认'
     if (this.codex.profile) return this.codex.profile.reasoningEffort || '服务商默认'
     const runtime = this.codex.getThreadConfiguration?.(this.threadId)
     const reported = runtime?.reasoningEffort || (this.threadStatus?.threadId === this.threadId ? this.threadStatus.reasoningEffort : '')
@@ -935,6 +980,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     return this.settings.model || reported ? this.currentModel : this.t(this.currentModel)
   }
   get reasoningLabel (): string {
+    if (this.workbuddyMode) return this.settings.reasoningEffort || this.t('服务商默认')
     if (this.codex.profile) return this.codex.profile.reasoningEffort || this.t('服务商默认')
     const reported = this.codex.getThreadConfiguration?.(this.threadId)?.reasoningEffort || (this.threadStatus?.threadId === this.threadId && this.threadStatus.reasoningEffort)
     return this.settings.reasoningEffort || reported ? this.currentReasoningEffort : this.t(this.currentReasoningEffort)
@@ -1103,6 +1149,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private resetModelPicker (): void {
+    this.workBuddyModelProbe?.abort()
     this.modelListSequence++
     this.modelPickerOpen = false
     this.modelLoading = false
@@ -1114,8 +1161,13 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.apiEffortDraft = ''
   }
 
+  closeModelPicker (): void { this.resetModelPicker() }
+
+  private workBuddyModelProbe?: AbortController
+
   async openModelPicker (): Promise<void> {
     if (this.connectionSelectionPending || this.loading) return
+    this.workBuddyModelProbe?.abort()
     const backend = this.codex
     const sequence = ++this.modelListSequence
     const current = () => sequence === this.modelListSequence && this.codex === backend
@@ -1147,6 +1199,26 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     if (this.codex.profile) {
       if (!selected && !model) return
       selected = selected || withModelReasoning(this.codex.profile, { model, displayName: model, description: '', isDefault: false, defaultReasoningEffort: '', supportedReasoningEfforts: [] })
+      if (this.workbuddyMode) {
+        const controller = new AbortController()
+        const sequence = ++this.modelListSequence
+        const current = () => !this.panelDestroyed && sequence === this.modelListSequence
+        this.workBuddyModelProbe = controller
+        this.modelLoading = true
+        try {
+          const result = await workBuddyReasoningOptions(this.settings.workbuddyExecutable || '', this.cwd || this.settings.cwd || os.homedir(), model, controller.signal)
+          if (current()) this.pendingModel = { ...selected, defaultReasoningEffort: result.defaultValue, supportedReasoningEfforts: result.options.map(option => ({ reasoningEffort: option.value, description: option.description || option.name })) }
+        } catch (error: any) {
+          if (current()) {
+            this.modelError = error.message
+            this.warnAuthentication(error)
+          }
+        } finally {
+          if (this.workBuddyModelProbe === controller) this.workBuddyModelProbe = undefined
+          if (current()) this.zone.run(() => { this.modelLoading = false; this.changeDetector?.detectChanges() })
+        }
+        return
+      }
       this.apiEffortDraft = selected.model === this.settings.model ? this.settings.reasoningEffort || '' : ''
       this.zone.run(() => { this.pendingModel = selected })
       return
@@ -1171,7 +1243,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
     const selected = this.pendingModel?.model === model ? this.pendingModel : this.models.find(item => item.model === model)
     const supported = selected?.supportedReasoningEfforts || []
-    if (effort !== undefined && !(this.apiMode && (effort === '' || manualEffort)) && !supported.some(option => option.reasoningEffort === effort)) {
+    if (effort !== undefined && !(this.apiMode && (effort === '' || manualEffort && !this.workbuddyMode)) && !supported.some(option => option.reasoningEffort === effort)) {
       this.modelError = '此模型不支持所选推理强度，请重新选择'
       return
     }
@@ -1324,6 +1396,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     private changeDetector?: ChangeDetectorRef,
     private attachments?: AttachmentTransferService,
     private platform?: PlatformService,
+    private workBuddyLogin?: WorkBuddyLoginService,
   ) {
     this.profileId = agents?.defaultProfileId || ''
     this.codex = agents ? agents.create(this.profileId) : codex
@@ -1550,6 +1623,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   bindSource (terminal: BaseTerminalTabComponent<any>): void {
+    if (isWorkBuddyLoginTerminal(terminal)) return
     if (terminal === this.sourceTerminal && this.sourceBound) return
     if (this.sourceTerminal && this.sourceBound) this.terminalOutput.unwatch(this.sourceTerminal)
     this.sourceTerminal = terminal
@@ -1645,6 +1719,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.restoreNavigationGoal()
       this.connected = true
       this.connectionError = ''
+      if (this.workbuddyMode && this.workBuddyAuthWarning) this.clearAuthWarning()
       this.status = recovery === 'new-session' ? '新会话已创建' : upgraded && !recovery ? '已创建支持访问所有 Tabby 标签的新会话' : this.busy ? '已恢复正在执行的任务' : this.goalStatus === 'active' ? '已恢复未完成任务' : '就绪'
       return true
     } catch (error: any) {
@@ -2673,12 +2748,13 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   private showSendError (error: any, label: string, turnId = this.turnId, willRetry = false, endTurn = true): void {
     const message = String(error?.message || '未知错误')
     const info = error?.codexErrorInfo
+    const workBuddyModelError = this.workbuddyMode && error?.code === 'workbuddy_model_error'
     let hint = ''
     const authenticationFailure = this.warnAuthentication(error)
-    if (authenticationFailure) hint = this.canGenerateClaudeLogin ? '请完成所选 Claude Code 空间的官方登录，再检查并重连。' : this.canRecoverNativeAuth ? '登录已失效，请重新复制本机登录并重连。' : '登录已失效，请在本机重新登录后重连。'
+    if (authenticationFailure) hint = this.workbuddyMode ? this.t('请在 WorkBuddy 登录终端完成登录，再检查登录并重连。') : this.canGenerateClaudeLogin ? '请完成所选 Claude Code 空间的官方登录，再检查并重连。' : this.canRecoverNativeAuth ? '登录已失效，请重新复制本机登录并重连。' : '登录已失效，请在本机重新登录后重连。'
     else if (info === 'contextWindowExceeded' || /context.{0,20}(exceeded|limit|full|long)/i.test(message)) hint = '上下文已超出限制，请使用 /new 创建新会话后重试。'
     else if (info === 'sessionBudgetExceeded' || /budget.{0,20}(exceeded|limit)/i.test(message)) hint = '当前会话已达到预算上限，请调整预算或使用 /new 创建新会话。'
-    else if (isRateLimitError(error)) {
+    else if (!workBuddyModelError && isRateLimitError(error)) {
       const exhausted = [this.statusRateLimits?.primary, this.statusRateLimits?.secondary].filter(window => window && window.usedPercent >= 100)
       const reset = exhausted.map(window => this.rateLimitValue(window)).join('；')
       hint = '请求受到限流或用量限制；429 本身不能证明长期额度耗尽。' + (reset ? `\n额度信息：${reset}。` : '')
@@ -2689,7 +2765,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
     else if (endTurn) this.retryState = undefined
     const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails : ''
-    this.sendNotice = `${label}：${hint}${hint ? '\n' : ''}${message}${details ? `\n${details}` : ''}${willRetry ? '\nCodex 正在自动重试…' : ''}`
+    const nextStep = workBuddyModelError ? this.t('可点击侧栏中的模型名称切换模型，再发送下一条消息。') : ''
+    this.sendNotice = `${label}：${hint}${hint ? '\n' : ''}${message}${nextStep ? `\n${nextStep}` : ''}${details ? `\n${details}` : ''}${willRetry ? '\nCodex 正在自动重试…' : ''}`
     this.status = willRetry ? this.retryState?.rateLimited ? '请求限流，等待后台自动重试' : '等待后台自动重试' : hint || `${label}：${message}`
     this.replace(`send-error-${this.threadId}-${turnId || `start-${this.sendAttempt}`}`, 'system', this.sendNotice)
     if (!willRetry && endTurn) {
@@ -2954,6 +3031,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.retryState = undefined
     this.scheduleSubscriptions.unsubscribe()
     this.agents?.memory?.activeLibrary?.forgetRun(this.threadId)
+    this.workBuddyModelProbe?.abort()
     this.modelListSequence++
     this.chatScroll?.destroy()
     this.cancelWorkflowOperations()

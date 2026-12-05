@@ -397,7 +397,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
   private async run (session: ApiSession, job: RunningTurn, settings: AgentSettings): Promise<void> {
     const { signal } = job.controller
     const { turn } = job
-    let failure: string | undefined
+    let failure: { message: string; code?: string; additionalDetails?: string } | undefined
     this.event(session.id, 'turn/started', { turn: { id: turn.id } })
     try {
       const definitions = settings.decisionOnly ? [] : this.definitions().filter(tool => settings.sandbox !== 'read-only' || !TABBY_MUTATIONS.has(tool.name))
@@ -565,7 +565,13 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
     } catch (error: any) {
       turn.status = signal.aborted ? 'interrupted' : 'failed'
       if (!signal.aborted && ['execution_limit', 'unfinished', 'external'].includes(error.terminationReason)) turn.terminationReason = error.terminationReason
-      failure = signal.aborted ? undefined : String(error.message || 'API Agent 执行失败')
+      if (!signal.aborted) {
+        failure = { message: String(error.message || 'API Agent 执行失败') }
+        if (this.profile.runtime === 'workbuddy') {
+          if (error.code === 'authentication_required' || error.code === 'workbuddy_model_error') failure.code = error.code
+          if (error.code === 'workbuddy_model_error') failure.additionalDetails = error.additionalDetails
+        }
+      }
       // Include observed outcomes in the next prompt; never resend an unmatched tool request.
       session.messages.push({ role: 'user', content: '上一回合中断或失败。不要自动重复终端操作；先检查实际状态。\n' + turn.items.filter(item => item.type === 'commandExecution').map(item => item.command + '\n' + (item.aggregatedOutput || '结果未知')).join('\n').slice(-12000) })
     } finally {
@@ -576,10 +582,10 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
         turn.items.push({ id: agentId(), type: 'userMessage', content: [{ type: 'text', text: input }] })
       }
       session.updatedAt = Math.max(Date.now(), session.updatedAt + 1)
-      try { await this.store.save(session) } catch { turn.status = 'failed'; failure = '保存 API 会话失败；请检查配置目录权限和磁盘空间' }
-      try { await job.release?.() } catch { turn.status = 'failed'; failure = 'Unable to release the session lock; inspect the session before continuing' }
+      try { await this.store.save(session) } catch { turn.status = 'failed'; failure = { message: '保存 API 会话失败；请检查配置目录权限和磁盘空间' } }
+      try { await job.release?.() } catch { turn.status = 'failed'; failure = { message: 'Unable to release the session lock; inspect the session before continuing' } }
       this.running.delete(session.id)
-      this.event(session.id, 'turn/completed', { turn: { id: turn.id, status: turn.status, ...(turn.terminationReason ? { terminationReason: turn.terminationReason } : {}), ...(failure ? { error: { message: failure } } : {}) } })
+      this.event(session.id, 'turn/completed', { turn: { id: turn.id, status: turn.status, ...(turn.terminationReason ? { terminationReason: turn.terminationReason } : {}), ...(failure ? { error: failure } : {}) } })
     }
   }
 }

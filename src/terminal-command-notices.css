@@ -1,0 +1,29 @@
+.tabby-ai-terminal-command {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+  max-inline-size: calc(100% - 16px);
+  box-sizing: border-box;
+  padding: 5px 9px 6px;
+  border: 1px solid #6e85ac;
+  border-radius: 6px;
+  background: #1a2435;
+  color: #f0f5ff;
+  font: 12px / 1.45 system-ui, sans-serif;
+  pointer-events: none;
+}
+
+.tabby-ai-terminal-command strong {
+  color: #bed5fc;
+}
+
+.tabby-ai-terminal-command code {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: inherit;
+}

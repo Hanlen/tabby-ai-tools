@@ -1,3 +1,13 @@
+# 1.3.0 validation
+
+Release checks cover the bundled skill, both TypeScript boundaries, production build, the regression suite, and a scripts-enabled installation of the verified archive with no system Node on PATH. The GitHub Release records the exact tarball checksum and the Linux, macOS, and Windows CI for the release commit and tag.
+
+Linux desktop validation uses official Tabby 1.0.238 and Electron 43.7.0 with an isolated profile, the standalone WorkBuddy CLI, and a loopback model. It covers discovery, terminal tool round trips, stop, native session resumption, and the sidebar's quota error and manual model switch. WorkBuddy tests also cover login-terminal isolation, reasoning options by model, permission checks, and terminal notices in the target pane.
+
+Default Codex discovery and shared-login session indexing were exercised with the actual Linux CLI and a loopback model. The checks cover a native tool round trip, retained session history, and stop without replay. Claude local is checked independently with the actual Linux CLI and a loopback model, including native CLI discovery, MCP tool calls, and native resumption. Regression fixtures cover changed entrypoints, supported flags and launchers, concurrent work, and the absence of replay.
+
+Live WorkBuddy and Claude accounts, login renewal, Windows/macOS desktop operation, ARM64 WorkBuddy, and user SSH acceptance remain pending. Local loopback verification does not consume provider model quota.
+
 # 1.2.3 validation
 
 Linux on Node 22.23.5 validates automatic Antigravity CLI discovery using filesystem fixtures for the Windows and macOS install locations. The actual Linux `agy 1.5.18` completed ACP v1 initialization and shutdown through the blank selector with its install directory removed from `PATH`. Process fixtures cover UTF-8 frames, permissions, timeout and cleanup. Sidebar tests cover the saved default connection, rollback after a failed switch and restoration of the selected model.

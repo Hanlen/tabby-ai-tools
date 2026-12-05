@@ -1,7 +1,7 @@
 import * as os from 'os'
 import * as path from 'path'
 import { executableFile, environmentValue, normalizeExecutable, ExecutableContext } from './codex-executable'
-import { AcpClient, AcpClientOptions, AcpInitializeResult, AcpRpcError, AcpSessionResult } from './acp-client'
+import { AcpClient, AcpClientOptions, AcpInitializeResult, AcpRpcError, AcpSessionResult, acpSelectOption, acpSelectValues } from './acp-client'
 import { isNativeAuthenticationError } from './cli-auth'
 
 export { AcpInitializeResult, AcpRpcError, AcpSessionResult, acpSelectOption, acpSelectValues } from './acp-client'
@@ -9,19 +9,53 @@ export { AcpInitializeResult, AcpRpcError, AcpSessionResult, acpSelectOption, ac
 export class WorkBuddyAuthError extends Error {
   readonly code = 'authentication_required'
   readonly category = 'auth'
-  constructor (message = 'WorkBuddy CLI 未登录；请先在本机终端运行 codebuddy 完成登录后重试。') {
+  constructor (message = 'WorkBuddy CLI 未登录或登录已过期。') {
     super(message)
     this.name = 'WorkBuddyAuthError'
   }
 }
 
+const loginRequired = /\b(?:please (?:log|sign) ?in|(?:log|sign) ?in required|not logged in)\b|请先登录|未登录|登录已过期/i
+
 export function classifyWorkBuddyError (error: unknown): Error {
   if (error instanceof WorkBuddyAuthError) return error
-  if (error instanceof AcpRpcError && ((error.code === -32000 && error.category === 'auth') || isNativeAuthenticationError(error))) {
-    const detail = error.message && error.message !== 'Authentication required' ? `（${error.message}）` : ''
-    return new WorkBuddyAuthError(`WorkBuddy CLI 未登录或认证已失效${detail}；请先在本机终端运行 codebuddy 完成登录后重试。`)
+  if (error instanceof AcpRpcError && (isNativeAuthenticationError(error) || loginRequired.test(error.message))) {
+    return new WorkBuddyAuthError()
   }
   return error instanceof Error ? error : new Error(String(error))
+}
+
+function formatWorkBuddyRpcError (error: AcpRpcError, data: unknown): Error {
+  if (error.method !== 'session/prompt' || (error.code === -32000 && error.category === 'auth') || loginRequired.test(error.message)) return error
+
+  // The CLI can put the provider's error in data while the JSON-RPC message is just "Internal error".
+  const provider = data as { message?: unknown; details?: unknown; code?: unknown; type?: unknown; statusCode?: unknown; requestId?: unknown } | undefined
+  const evidence = [provider?.code, provider?.type, provider?.message, provider?.details, error.message]
+    .filter((value): value is string => typeof value === 'string')
+    .map(value => value.slice(0, 2_000).replace(/[_-]+/g, ' ')).join('\n')
+  const status = typeof provider?.statusCode === 'number' || typeof provider?.statusCode === 'string' ? String(provider.statusCode) : ''
+  const credential = '(?:api (?:key|token)|access token|token)'
+  const uncertainCredential = /\bmissing or (?:invalid|expired)\b|\b(?:invalid|expired) or missing\b|缺失或无效|无效或缺失/i.test(evidence)
+  let message = 'WorkBuddy 未能完成模型请求，无法确认 Token 或额度状态。'
+  if (/\binsufficient (?:quota|balance|credits?|tokens)\b|\b(?:quota|credits?|balance) (?:exceeded|exhausted|depleted)\b|\bexceeded (?:your )?(?:current )?quota\b|\bout of (?:quota|credits|tokens)\b|\b(?:no|not enough) (?:remaining )?(?:credits|tokens|balance)\b|(?:额度|配额|积分|余额|token)(?:已)?\s*(?:不足|耗尽|用完)|欠费/i.test(evidence)) {
+    message = '当前 WorkBuddy 模型额度不足。请到服务商处查看剩余额度。'
+  } else if (!uncertainCredential && new RegExp(`\\b(?:missing|no) ${credential}\\b|\\b${credential} (?:is )?(?:missing|required|not (?:set|configured|provided))\\b|(?:未配置|缺少)\\s*(?:API\\s*(?:Key|Token|密钥)|Token)|(?:API\\s*(?:Key|Token|密钥)|Token)\\s*(?:未配置|缺失)`, 'i').test(evidence)) {
+    message = '当前 WorkBuddy 模型缺少 API Token。请检查模型的密钥配置。'
+  } else if (!uncertainCredential && new RegExp(`\\b(?:invalid|incorrect|expired|revoked) ${credential}\\b|\\b${credential} (?:is )?(?:invalid|expired|revoked)\\b|(?:API\\s*(?:Key|Token|密钥)|Token)\\s*(?:无效|已过期|过期)`, 'i').test(evidence)) {
+    message = '当前 WorkBuddy 模型的 API Token 无效或已过期。请检查模型的密钥配置。'
+  } else if (uncertainCredential || status === '401' || /\bHTTP 401\b|\bunauthorized\b|\bauthentication (?:failed|error|required)\b/i.test(evidence)) {
+    message = '当前 WorkBuddy 模型鉴权失败。请检查 API Token 和模型权限。'
+  } else if (/\bmodel (?:not found|not available|access denied)\b|\b(?:no|do not have) access to (?:this|the) model\b|模型(?:不存在|不可用|无权访问)/i.test(evidence)) {
+    message = '当前 WorkBuddy 模型不可用。请检查模型名称和账号权限。'
+  } else if (status === '429' || /\bHTTP 429\b|\brate limit(?:ed| exceeded)?\b|\btoo many requests\b|请求限流/i.test(evidence)) {
+    message = '当前 WorkBuddy 模型触发请求限流。可以稍后再试。'
+  }
+
+  // Show only protocol metadata. Provider text can contain keys, URLs or request bodies.
+  const details = [`ACP ${error.method}`, `RPC ${error.code}`]
+  if (/^[45]\d{2}$/.test(status)) details.push(`HTTP ${status}`)
+  if (typeof provider?.requestId === 'string' && /^[a-zA-Z0-9_-]{1,96}$/.test(provider.requestId)) details.push(`request ID ${provider.requestId}`)
+  return Object.assign(new Error(message), { code: 'workbuddy_model_error', additionalDetails: details.join(' · ') })
 }
 
 export function isDefaultWorkBuddySelector (configured = ''): boolean {
@@ -108,7 +142,7 @@ export function resolveWorkBuddyExecutable (configured = '', context: Executable
 }
 
 export class WorkBuddyAcpClient extends AcpClient {
-  constructor (options: Omit<AcpClientOptions, 'name' | 'args' | 'env' | 'includeRemoteDiagnostics'> & {
+  constructor (options: Omit<AcpClientOptions, 'name' | 'args' | 'env' | 'includeRemoteDiagnostics' | 'formatRpcError'> & {
     systemPromptFile?: string
   }) {
     const { systemPromptFile, ...client } = options
@@ -118,6 +152,7 @@ export class WorkBuddyAcpClient extends AcpClient {
       env: workbuddyEnvironment(),
       args: workbuddyLaunchArgs(systemPromptFile),
       includeRemoteDiagnostics: true,
+      formatRpcError: formatWorkBuddyRpcError,
     })
   }
 
@@ -186,32 +221,86 @@ export async function startWorkBuddyClient (options: WorkBuddyClientStartOptions
   }
 }
 
+/** Validate and apply explicit model / thought_level strictly against ACP-advertised selectors. */
+export async function applyWorkBuddyModel (client: WorkBuddyAcpClient, sessionId: string, session: AcpSessionResult, model: string, effort: string): Promise<AcpSessionResult> {
+  if (!model && !effort) return session
+  const selector = acpSelectOption(session, 'model')
+  let expectedModel = selector?.currentValue || ''
+  if (selector) {
+    if (model && model !== expectedModel) {
+      const options = acpSelectValues(selector)
+      if (!options.some(option => option.value === model)) throw new Error(`WorkBuddy CLI 无法选择模型：${model}`)
+      session = await client.request('session/set_config_option', { sessionId, configId: selector.id, value: model }, 15000)
+      if (acpSelectOption(session, 'model')?.currentValue !== model) throw new Error(`WorkBuddy CLI 无法选择模型：${model}`)
+      expectedModel = model
+    }
+  } else if (model) {
+    const legacy = session?.models
+    if (!legacy) throw new Error(`WorkBuddy CLI 未提供模型选择能力，无法选择模型：${model}`)
+    const available = Array.isArray(legacy.availableModels) ? legacy.availableModels : []
+    if (model !== legacy.currentModelId) {
+      if (!available.some(option => option.modelId === model)) throw new Error(`WorkBuddy CLI 无法选择模型：${model}`)
+      await client.request('session/set_model', { sessionId, modelId: model }, 15000)
+    }
+  }
+  if (effort) {
+    const thinking = acpSelectOption(session, 'thought_level')
+    if (!thinking) throw new Error(`WorkBuddy CLI 不支持推理强度设置：${effort}`)
+    if (thinking.currentValue !== effort) {
+      if (!acpSelectValues(thinking).some(level => level.value === effort)) throw new Error(`WorkBuddy CLI 不支持此推理强度：${effort}`)
+      const updated = await client.request('session/set_config_option', { sessionId, configId: thinking.id, value: effort }, 15000)
+      if (acpSelectOption(updated, 'thought_level')?.currentValue !== effort) throw new Error(`WorkBuddy CLI 不支持此推理强度：${effort}`)
+      const afterModel = acpSelectOption(updated, 'model')
+      if (selector && afterModel && afterModel.currentValue !== expectedModel) throw new Error(`WorkBuddy CLI 无法选择模型：${expectedModel}`)
+      session = updated
+    }
+  }
+  return session
+}
+
 export async function inspectWorkBuddy (
   configured: string,
   cwd: string,
   signal?: AbortSignal,
-  overrides?: Pick<WorkBuddyClientStartOptions, 'resolveExecutable' | 'createClient' | 'platform'>,
+  options?: Pick<WorkBuddyClientStartOptions, 'resolveExecutable' | 'createClient' | 'platform'> & { model?: string },
 ): Promise<{ executable: string; info: AcpInitializeResult; session: AcpSessionResult }> {
   if (signal?.aborted) throw new Error('请求已停止')
-  const { executable, client, info } = await startWorkBuddyClient({ configured, cwd, signal, ...overrides })
+  const { executable, client, info } = await startWorkBuddyClient({ ...options, configured, cwd, signal })
   const abort = () => { void client.close() }
   signal?.addEventListener('abort', abort, { once: true })
   try {
     if (signal?.aborted) throw new Error('请求已停止')
     const session: AcpSessionResult = await client.request('session/new', { cwd, mcpServers: [] }, 15000)
-    if (typeof session?.sessionId !== 'string' || !session.sessionId.trim()) {
+    const sessionId = session?.sessionId
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
       throw new Error('WorkBuddy ACP 未返回有效的会话 ID')
     }
-    if (info.agentCapabilities?.sessionCapabilities?.close) {
-      await client.request('session/close', { sessionId: session.sessionId }, 3000).catch(() => undefined)
+    let selected = session
+    try {
+      if (options?.model) selected = await applyWorkBuddyModel(client, sessionId, session, options.model, '')
+    } finally {
+      if (!signal?.aborted && info.agentCapabilities?.sessionCapabilities?.close) {
+        await client.request('session/close', { sessionId }, 3000).catch(() => undefined)
+      }
     }
     if (signal?.aborted) throw new Error('请求已停止')
-    return { executable, info, session }
+    return { executable, info, session: { ...selected, sessionId } }
   } catch (error) {
     if (signal?.aborted) throw new Error('请求已停止')
     throw classifyWorkBuddyError(error)
   } finally {
     signal?.removeEventListener('abort', abort)
     await client.close()
+  }
+}
+
+export async function workBuddyReasoningOptions (configured: string, cwd: string, model: string, signal?: AbortSignal) {
+  const selectedModel = model.trim()
+  const { session } = await inspectWorkBuddy(configured, cwd, signal, { model: selectedModel })
+  if (selectedModel && !acpSelectOption(session, 'model') && session.models?.currentModelId !== selectedModel) return { options: [] }
+  const thinking = acpSelectOption(session, 'thought_level')
+  return {
+    defaultValue: thinking?.currentValue,
+    options: acpSelectValues(thinking),
   }
 }

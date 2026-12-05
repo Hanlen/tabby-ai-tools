@@ -2,6 +2,11 @@ import type { ApiProfile } from './agent-types'
 import type { AgentSettings } from './config'
 
 export const WORKBUDDY_ID = 'workbuddy'
+export const workBuddyLoginTerminal = Symbol('WorkBuddy login terminal')
+
+export function isWorkBuddyLoginTerminal (tab: object): boolean {
+  return workBuddyLoginTerminal in tab
+}
 
 export function workbuddyProfile (settings: AgentSettings): ApiProfile {
   if (!settings.workbuddyThreads) settings.workbuddyThreads = {}

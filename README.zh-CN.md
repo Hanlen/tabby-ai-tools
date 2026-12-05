@@ -16,6 +16,8 @@
 
 </div>
 
+**1.3.0 新功能。** 可通过官方本机 CLI 接入 WorkBuddy Code，复用已有的 Codex 或 Claude Code 登录并使用独立的 Tabby 会话列表，也可在收到命令的终端分屏内查看 AI 提交的命令。 [版本说明](docs/releases/1.3.0.md)
+
 ## 主要功能
 
 - **操作本地和 SSH 终端。** 可以使用单个终端，也可以跨多个标签页或分屏协作。AI 在指定终端读取输出、运行命令，并根据结果判断下一步。 [多终端协作](docs/guide.md#任务编排与多服务器协作)
@@ -25,7 +27,7 @@
 - **按任务难度自动选模。** 可选用独立模型判断新任务难度，再交给简单、中等或困难档对应的连接和模型执行。 [任务分配](docs/guide.md#按任务难度自动选模)
 - **录制并复用工作流。** 用 `/remember` 开始录制命令和验证步骤，完成后设置别名，下次直接发送 `/check-app` 之类的命令。流程可执行预设检查，也能在需要时交给 AI 判断。 [工作流](docs/task-workflows.md)
 - **设置定时 AI 任务。** 在对话中说明执行时间、检查目标和异常处理规则，支持单次、按间隔或每日执行。用 `/schedules` 查看记录或暂停。任务在 Tabby 打开时运行。 [定时任务](docs/scheduled-tasks.md)
-- **查看记录并恢复会话。** 展开工具调用查看执行过程，用 `/resume` 恢复当前目录的历史会话，也可开启任务终端日志，供以后查看和搜索。 [会话历史](docs/guide.md#工作目录与线程) · [终端日志](docs/terminal-logs.md)
+- **查看记录并恢复会话。** 在目标终端内查看 AI 提交的命令，也可展开工具调用查看详情。用 `/resume` 恢复当前目录的历史会话，或开启可搜索的任务终端日志。 [终端控制](docs/guide.md#标签访问与终端控制) · [终端日志](docs/terminal-logs.md)
 - **通过 MCP 接入外部 AI。** 在 AI Tools 设置中启用本地 MCP 服务，兼容的客户端即可读终端输出并向 Tabby 发送输入。 [MCP 配置](docs/mcp.md)
 
 ## 操作演示
@@ -68,11 +70,13 @@
 
 | 连接方式 | 配置 |
 | --- | --- |
-| **ChatGPT 订阅 → Codex CLI** | 安装 Codex CLI，运行 `codex login`，用有 Codex 权限的 ChatGPT 账号登录，然后选择 **Codex（本机登录）**。此模式使用 ChatGPT 账号权益。 [Codex 登录说明](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT 套餐权益](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
+| **ChatGPT 账号 → Codex CLI** | 安装 Codex CLI，运行 `codex login`，在浏览器用有 Codex 权限的 ChatGPT 账号登录，然后选择 **Codex（本机登录）**。在 **CLI 会话存储** 中可选择 **Tabby 会话（复用系统 Codex 登录）**，沿用已有登录并单独管理 Tabby 会话列表，也可为独立空间生成登录命令。 [Codex 登录说明](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT 套餐权益](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code 本机登录** | 安装 Claude Code。在 AI Tools 选择 **Tabby 会话（复用本机 Claude Code 登录）**，或为独立空间生成官方登录命令。保存空间后空闲重连。 [Claude Code 配置](docs/claude-code.md) |
 | **Antigravity 本机登录** | 安装 Google Antigravity CLI，在本机运行 `agy acp --login` 后选择 **Antigravity（本机登录）**。CLI 路径留空时，即使 Tabby 的 `PATH` 缺少官方安装目录，也能自动找到。模型和推理强度留空时沿用 CLI 默认值。模型列表缓存 30 分钟。**完全访问**模式可手动开启原生工具免审批。 [Antigravity 配置](docs/antigravity.md) |
-| **WorkBuddy 本机登录** | 安装 WorkBuddy Code CLI（`codebuddy` / `cbc`），通过官方 CLI 在本机完成登录，再选择 **WorkBuddy（本机登录）**。路径留空自动查找 `PATH`、`~/.local/bin`、`%LOCALAPPDATA%\codebuddy\bin` 及用户 npm 目录。CLI 内置工具与 hooks 保持禁用，终端操作经 Tabby MCP 工具和审批执行。 [WorkBuddy 配置](docs/workbuddy.md) |
+| **WorkBuddy 本机登录** | 安装 WorkBuddy Code CLI（`codebuddy` / `cbc`）后选择 **WorkBuddy（本机登录）**。CLI 路径留空可自动查找。需要登录时，在 Tabby 打开的本地终端中使用官方 CLI 登录，然后在侧栏点击 **检查登录并重连**。侧栏按所选模型显示 CLI 提供的推理强度选项。WorkBuddy 支持交互对话，定时任务使用受支持的连接。 [WorkBuddy 配置](docs/workbuddy.md) |
 | **OpenAI、DeepSeek、GLM、Claude API** | 在 AI Tools 添加对应供应商，填写 API Key 和模型 ID。 |
 | **Kimi、阿里云 Coding Plan 或自定义服务** | 选择供应商预设，或填写自定义服务地址和模型。 [Coding Plan 配置](docs/coding-plans.md) · [Pi 和自定义连接](docs/pi.md) |
+
+Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间的会话。原生对话也可能出现在对应 CLI 的历史记录里。 [会话空间](docs/instructions-sessions.md)
 
 [界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png) · [开发说明](docs/development.md)

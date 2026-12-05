@@ -59,6 +59,7 @@ export interface AcpClientOptions {
   args: string[]
   name: string
   includeRemoteDiagnostics?: boolean
+  formatRpcError?: (error: AcpRpcError, data: unknown) => Error
   onNotification?: (method: string, params: any) => void
   onPermissionRequest?: (params: any) => string | null | undefined
 }
@@ -171,7 +172,6 @@ export class AcpClient {
     if (message.id !== undefined && !message.method) {
       const pending = this.pending.get(message.id)
       if (!pending) return
-      this.pending.delete(message.id)
       clearTimeout(pending.timer)
       if (message.error) {
         const code = Number.isInteger(message.error.code) ? message.error.code : -32603
@@ -180,8 +180,10 @@ export class AcpClient {
         const isAuth = (code === -32000 && category === 'auth') || isNativeAuthenticationError(message.error)
         const messageText = this.options.includeRemoteDiagnostics ? redactMemory(String(message.error.message || summary), 2000)
           : isAuth ? 'Authentication required' : summary
-        pending.reject(new AcpRpcError(code, pending.method, messageText, category))
+        const error = new AcpRpcError(code, pending.method, messageText, category)
+        pending.reject(this.options.formatRpcError?.(error, message.error.data) ?? error)
       } else pending.resolve(message.result)
+      this.pending.delete(message.id)
       return
     }
     if (typeof message.method !== 'string') return

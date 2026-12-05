@@ -1,4 +1,4 @@
-import { ChangeDetectorRef, Component, Injectable, NgZone, OnDestroy } from '@angular/core'
+import { ChangeDetectorRef, Component, Injectable, NgZone, OnDestroy, OnInit } from '@angular/core'
 import { ConfigService, PlatformService } from 'tabby-core'
 import { SettingsTabProvider } from 'tabby-settings'
 import { AgentSettings } from './config'
@@ -27,10 +27,13 @@ import { COMPLEXITY_LABELS, defaultTaskRouting, nativeTaskRoute, readTaskRouting
 import { CLAUDE_CODE_ID } from './claude-code-profile'
 import { ANTIGRAVITY_ID } from './antigravity-profile'
 import { WORKBUDDY_ID } from './workbuddy-profile'
+import { WorkBuddyLoginService } from './workbuddy-login.service'
+import { workBuddyReasoningOptions } from './workbuddy-client'
 import * as path from 'path'
+import * as os from 'os'
 
 @Component({ host: { class: 'ai-tools-settings-host' }, template: require('./settings.pug'), styles: [require('./settings.css')] })
-export class CodexSettingsComponent implements OnDestroy {
+export class CodexSettingsComponent implements OnInit, OnDestroy {
   readonly t = translate
   readonly languages = SUPPORTED_LANGUAGES
   get direction (): string { return textDirection() }
@@ -459,13 +462,77 @@ export class CodexSettingsComponent implements OnDestroy {
   get claudeCodeSelected (): boolean { return this.selectedProfileId === CLAUDE_CODE_ID }
   get antigravitySelected (): boolean { return this.selectedProfileId === ANTIGRAVITY_ID }
   get workbuddySelected (): boolean { return this.selectedProfileId === WORKBUDDY_ID }
+  workBuddyLoginOpening = false
+  workBuddyLoginError = ''
+  workBuddyReasoning: Awaited<ReturnType<typeof workBuddyReasoningOptions>>['options'] = []
+  workBuddyReasoningLoading = false
+  workBuddyReasoningError = ''
+  private workBuddyReasoningProbe?: AbortController
+  private workBuddyReasoningTimer?: ReturnType<typeof setTimeout>
+
+  get workBuddySavedReasoningUnavailable (): boolean {
+    const saved = this.settings.workbuddyReasoningEffort
+    return !!saved && !this.workBuddyReasoning.some(option => option.value === saved)
+  }
+
+  private cancelWorkBuddyReasoning (): void {
+    clearTimeout(this.workBuddyReasoningTimer)
+    this.workBuddyReasoningProbe?.abort()
+    this.workBuddyReasoningProbe = undefined
+    this.workBuddyReasoningLoading = false
+  }
+
+  workBuddyTargetChanged (): void {
+    this.save()
+    this.cancelWorkBuddyReasoning()
+    this.workBuddyReasoning = []
+    this.workBuddyReasoningError = ''
+    this.workBuddyReasoningLoading = true
+    this.workBuddyReasoningTimer = setTimeout(() => { void this.loadWorkBuddyReasoning() }, 350)
+  }
+
+  async loadWorkBuddyReasoning (): Promise<void> {
+    this.cancelWorkBuddyReasoning()
+    if (this.destroyed || !this.workbuddySelected || this.settingsSection !== 'connections') return
+    const controller = new AbortController()
+    const current = () => !this.destroyed && this.workBuddyReasoningProbe === controller
+    this.workBuddyReasoningProbe = controller
+    this.workBuddyReasoning = []
+    this.workBuddyReasoningLoading = true
+    this.workBuddyReasoningError = ''
+    try {
+      const result = await workBuddyReasoningOptions(this.settings.workbuddyExecutable || '', this.settings.cwd || os.homedir(), this.settings.workbuddyModel || '', controller.signal)
+      if (current()) this.workBuddyReasoning = result.options
+    } catch (error: any) {
+      if (current()) this.workBuddyReasoningError = error.message
+    } finally {
+      if (current()) this.zone.run(() => {
+        this.workBuddyReasoningProbe = undefined
+        this.workBuddyReasoningLoading = false
+        this.changeDetector?.detectChanges()
+      })
+    }
+  }
+
+  async openWorkBuddyLogin (): Promise<void> {
+    if (this.workBuddyLoginOpening || !this.workBuddyLogin) return
+    this.workBuddyLoginOpening = true
+    this.workBuddyLoginError = ''
+    try {
+      await this.workBuddyLogin.open(this.settings.workbuddyExecutable, this.settings.cwd || undefined, () => !this.destroyed && this.workbuddySelected)
+    } catch (error: any) { this.workBuddyLoginError = error.message }
+    finally {
+      this.workBuddyLoginOpening = false
+      if (!this.destroyed) this.changeDetector?.detectChanges()
+    }
+  }
   get selectedProfile (): ApiProfile | undefined {
     const profile = this.profiles.find(profile => profile.id === this.selectedProfileId)
     if (!profile) return undefined
     if (!this.drafts.has(profile.id)) this.drafts.set(profile.id, JSON.parse(JSON.stringify(profile)))
     return this.drafts.get(profile.id)
   }
-  constructor (public config: ConfigService, private secrets: AgentSecretsService, private zone: NgZone, private changeDetector?: ChangeDetectorRef, private memory?: TaskMemoryService, private schedules?: ScheduledTasksService, private platform?: PlatformService) {
+  constructor (public config: ConfigService, private secrets: AgentSecretsService, private zone: NgZone, private changeDetector?: ChangeDetectorRef, private memory?: TaskMemoryService, private schedules?: ScheduledTasksService, private platform?: PlatformService, private workBuddyLogin?: WorkBuddyLoginService) {
     this.resetTaskRouting()
     let migrated = false
     for (const profile of this.profiles) if (Number(profile.maxIterations) === 20 && !profile.toolRoundLimitConfigured) {
@@ -484,13 +551,17 @@ export class CodexSettingsComponent implements OnDestroy {
       this.changeDetector?.markForCheck()
     }))
   }
+  ngOnInit (): void { if (this.workbuddySelected) void this.loadWorkBuddyReasoning() }
+
   selectSection (section: 'connections' | 'tasks' | 'mcp' | 'general'): void {
     if (section === this.settingsSection) return
+    this.cancelWorkBuddyReasoning()
     if (section === 'connections') this.selectProfile(this.selectedProfileId)
     else if (section === 'tasks') { void this.openMemory() }
     else this.settingsSection = section
   }
   selectProfile (id: string): void {
+    this.cancelWorkBuddyReasoning()
     this.settingsSection = 'connections'
     this.instructionGeneration++; this.instructionNotice = ''; this.instructionPreview = undefined; this.nativeNotice = ''; this.nativeCommand = ''
     this.memoryOpen = false
@@ -502,6 +573,7 @@ export class CodexSettingsComponent implements OnDestroy {
     this.providerSearch = ''
     this.draftErrors = []
     this.advancedOpen = false
+    if (this.workbuddySelected) void this.loadWorkBuddyReasoning()
   }
   async openMemory (): Promise<void> {
     this.settingsSection = 'tasks'
@@ -784,6 +856,7 @@ export class CodexSettingsComponent implements OnDestroy {
   cancelTest (profile: ApiProfile): void { this.testing.get(profile.id)?.abort() }
   ngOnDestroy (): void {
     this.destroyed = true
+    this.cancelWorkBuddyReasoning()
     this.nativeCheck?.abort()
     this.scheduleSubscription?.unsubscribe()
     for (const controller of this.testing.values()) controller.abort()

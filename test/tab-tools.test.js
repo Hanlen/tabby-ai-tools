@@ -97,6 +97,73 @@ test('Codex dynamic tool definitions contain the Tabby operations', () => {
   assert.equal(names.length, new Set(names).size)
 })
 
+test('submitted commands show only in their target pane and the toggle clears the notice without changing execution', async t => {
+  const elements = []
+  const document = {
+    getElementById: id => elements.find(element => element.id === id),
+    createElement (tag) {
+      const element = {
+        tag, ownerDocument: document, children: [], textContent: '',
+        setAttribute () {},
+        appendChild (child) { child.parent = this; this.children.push(child) },
+        append (...children) { children.forEach(child => this.appendChild(child)) },
+        remove () { this.parent.children = this.parent.children.filter(child => child !== this) },
+      }
+      elements.push(element)
+      return element
+    },
+  }
+  document.head = document.createElement('head')
+  const stylesheet = document.createElement('style')
+  stylesheet.id = 'tabby-ai-terminal-command-style'
+  document.head.appendChild(stylesheet)
+  const first = new FakeTerminal('Active pane', []), second = new FakeTerminal('Target pane', [])
+  const panes = [first, second].map(terminal => {
+    const content = document.createElement('div')
+    terminal.hostView.rootNodes = [{ querySelector: () => content }]
+    return content
+  })
+  const split = new FakeSplit([first, second])
+  const app = { tabs: [split], activeTab: split, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const config = { store: { codexAgent: {} }, changed$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app), undefined, undefined, undefined, config)
+  t.after(() => tools.ngOnDestroy())
+  const [, target] = await tools.call('list_tabs', {})
+  const run = async (text, submit = true) => tools.call('send_input', { tabId: target.id, text, submit }, { owner: 'review' })
+
+  assert.equal((await run('echo draft', false)).sent, true)
+  assert.deepEqual(panes[1].children, [])
+  const command = 'DEMO_TOKEN=example-value printf "<demo>"'
+  assert.equal((await run(command)).sent, true)
+  assert.equal(second.sent.at(-1), command + '\r')
+  assert.equal(first.sent.length, 0)
+  assert.equal(split.getFocusedTab(), first)
+  assert.equal(panes[0].children.length, 0)
+  const notice = panes[1].children[0]
+  assert.equal(notice.className, 'tabby-ai-terminal-command')
+  assert.match(notice.children[1].textContent, /printf "<demo>"/)
+  assert.doesNotMatch(notice.children[1].textContent, /example-value/)
+  tools.releaseOwner('review')
+  assert.deepEqual(panes[1].children, [notice], 'fast commands stay visible briefly after release')
+
+  config.store.codexAgent.showTerminalCommands = false
+  config.changed$.next()
+  assert.equal(panes[1].children.length, 0)
+  assert.equal((await run('echo hidden')).sent, true)
+  assert.equal(second.sent.at(-1), 'echo hidden\r')
+  assert.equal(panes[1].children.length, 0)
+  assert.equal(tools.controls$.value[0].tabId, target.id)
+  tools.releaseOwner('review')
+
+  config.store.codexAgent.showTerminalCommands = true
+  config.changed$.next()
+  assert.equal((await run('echo visible')).sent, true)
+  assert.equal(panes[1].children.length, 1)
+  second.session = { ...second.session, output$: new Subject() }
+  second.sessionChanged$.next(second.session)
+  assert.equal(panes[1].children.length, 0, 'no notice survives replacement of its terminal session')
+})
+
 function snapshotLatencyFixture (t) {
   const terminal = new FakeTerminal('Observe', ['ready'])
   let text = '', unmask

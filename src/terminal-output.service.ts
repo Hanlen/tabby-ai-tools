@@ -5,6 +5,7 @@ import { Subject, Subscription } from 'rxjs'
 import { randomBytes } from 'crypto'
 import { TerminalTextFilter } from './terminal-stream'
 import { IncrementalOutputBuffer, OutputSlice } from './output-buffer'
+import { isWorkBuddyLoginTerminal } from './workbuddy-profile'
 
 interface WatchedTerminal {
   streamId: string
@@ -156,7 +157,7 @@ export class CodexTerminalOutputService {
   /** Recovery may bind by cwd only when there is exactly one matching terminal. */
   async findSource (cwd: string): Promise<BaseTerminalTabComponent<any> | undefined> {
     const candidates = this.app.tabs.flatMap(tab => tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab])
-      .filter((tab): tab is BaseTerminalTabComponent<any> => tab instanceof BaseTerminalTabComponent)
+      .filter((tab): tab is BaseTerminalTabComponent<any> => tab instanceof BaseTerminalTabComponent && !isWorkBuddyLoginTerminal(tab))
     const matches: BaseTerminalTabComponent<any>[] = []
     for (const tab of candidates) {
       try {

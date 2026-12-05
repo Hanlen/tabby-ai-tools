@@ -29,6 +29,11 @@
         select#agent-language.form-control([ngModel]='settings.language || "auto"', (ngModelChange)='settings.language = $event; save()', aria-describedby='agent-language-hint')
           option(value='auto') {{t("跟随 Tabby")}}
           option(*ngFor='let language of languages', [value]='language.code', [attr.lang]='language.code') {{language.name}}
+      .settings-default
+        .settings-default-label
+          label(for='agent-show-terminal-commands') {{t("在目标终端显示 AI 命令")}}
+          span#agent-show-terminal-commands-hint.settings-muted {{t("AI 提交命令时，在目标终端内显示命令，不切换标签。")}}
+        input#agent-show-terminal-commands(type='checkbox', [ngModel]='settings.showTerminalCommands !== false', (ngModelChange)='settings.showTerminalCommands = $event; save()', aria-describedby='agent-show-terminal-commands-hint')
       details.settings-disclosure
         summary
           span.disclosure-title {{t("启动与日志")}}
@@ -466,15 +471,21 @@
               .editor-body
                 .form-group
                   label(for='workbuddy-executable') {{t("WorkBuddy CLI 路径（可选，默认自动查找 codebuddy / cbc）")}}
-                  input#workbuddy-executable.form-control(dir='ltr', [(ngModel)]='settings.workbuddyExecutable', (ngModelChange)='save()', placeholder='codebuddy', aria-describedby='workbuddy-login-hint')
+                  input#workbuddy-executable.form-control(dir='ltr', [(ngModel)]='settings.workbuddyExecutable', (ngModelChange)='workBuddyTargetChanged()', placeholder='codebuddy', aria-describedby='workbuddy-login-hint')
                 .form-group
                   label(for='workbuddy-model') {{t("模型 ID")}}
-                  input#workbuddy-model.form-control(dir='ltr', [(ngModel)]='settings.workbuddyModel', (ngModelChange)='save()', [attr.placeholder]='t("服务商默认")')
+                  input#workbuddy-model.form-control(dir='ltr', [(ngModel)]='settings.workbuddyModel', (ngModelChange)='workBuddyTargetChanged()', [attr.placeholder]='t("服务商默认")')
                 .form-group
                   label(for='workbuddy-effort') {{t("推理强度（可选）")}}
-                  input#workbuddy-effort.form-control(dir='ltr', [(ngModel)]='settings.workbuddyReasoningEffort', (ngModelChange)='save()', [attr.placeholder]='t("服务商默认")', aria-describedby='workbuddy-effort-hint')
-                  small#workbuddy-effort-hint.settings-muted {{t("留空沿用 CLI 默认；仅在 WorkBuddy 声明支持时填写可选值（如 enabled）。")}}
+                  select#workbuddy-effort.form-control([ngModel]='settings.workbuddyReasoningEffort || ""', (ngModelChange)='settings.workbuddyReasoningEffort = $event; save()', aria-describedby='workbuddy-effort-hint')
+                    option(value='') {{t("服务商默认")}}
+                    option(*ngIf='workBuddySavedReasoningUnavailable', [value]='settings.workbuddyReasoningEffort', disabled) {{t("已保存值：{0}", [settings.workbuddyReasoningEffort])}}
+                    option(*ngFor='let option of workBuddyReasoning', [value]='option.value') {{option.name || option.value}}
+                  small#workbuddy-effort-hint.settings-muted(role='status') {{workBuddyReasoningLoading ? t("正在读取模型…") : workBuddyReasoningError ? t(workBuddyReasoningError) : !workBuddyReasoning.length ? t("当前模型未提供推理强度选项。") : ""}}
+                  button.btn.btn-link.btn-sm(type='button', (click)='loadWorkBuddyReasoning()', [disabled]='workBuddyReasoningLoading', [attr.aria-label]='t("刷新推理强度选项")') {{t("刷新")}}
                 p#workbuddy-login-hint.settings-muted {{t("WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.")}}
+                button.btn.btn-outline-secondary(type='button', (click)='openWorkBuddyLogin()', [disabled]='workBuddyLoginOpening') {{t("打开 WorkBuddy 登录终端")}}
+                p.field-notice(*ngIf='workBuddyLoginError', role='alert') {{t(workBuddyLoginError)}}
                 p.settings-muted {{t("Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals.")}}
           ng-template(#codexSettings)
             .editor-heading

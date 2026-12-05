@@ -75,8 +75,14 @@
       option(value='default') {{t("服务商默认")}}
       option(value='enabled') {{t("开启")}}
       option(value='disabled') {{t("关闭")}}
-  small.codex-detail-error(*ngIf='selectedConnectionError', role='status') {{t(selectedConnectionError)}}
-  button.btn.btn-outline-warning.btn-sm(type='button', *ngIf='authWarning', (click)='showAuthWarningDialog()') {{t("{0} 认证失败", [authAgentLabel])}}
+  small.codex-detail-error(*ngIf='selectedConnectionError && !workBuddyAuthWarning', role='status') {{t(selectedConnectionError)}}
+  button.btn.btn-outline-warning.btn-sm(type='button', *ngIf='authWarning && !workBuddyAuthWarning', (click)='showAuthWarningDialog()') {{t("{0} 认证失败", [authAgentLabel])}}
+  ng-container(*ngIf='workBuddyAuthWarning')
+    small.codex-detail-error(role='status') {{t("WorkBuddy CLI 未登录或登录已过期。")}} {{t("请在登录终端选择登录方式。若已进入 CLI 提示符，输入 /login。也可手动运行 codebuddy 或 cbc。")}}
+    small.codex-detail-error(*ngIf='authRecoveryError', role='alert') {{t(authRecoveryError)}}
+    .codex-auth-warning-actions
+      button.btn.btn-outline-secondary.btn-sm(type='button', (click)='openWorkBuddyLogin()', [disabled]='workBuddyLoginOpening || authRecovering') {{t("打开 WorkBuddy 登录终端")}}
+      button.btn.btn-outline-secondary.btn-sm(type='button', (click)='reconnectWorkBuddyAfterLogin()', [disabled]='loading || busy || !!request || authRecovering || workBuddyLoginOpening') {{t("检查登录并重连")}}
   small.codex-detail-error(*ngIf='apiMode && modelError', role='alert') {{t(modelError)}}
   .codex-summary
     button.codex-status(type='button', [class.codex-done]='status === "任务已完成"', (click)='toggleStatus()', [attr.title]='t(t(status))', [attr.aria-expanded]='statusOpen', [attr.aria-label]='t("任务状态：{0}；展开或收起详情", [t(status)])') {{t(status)}}
@@ -336,7 +342,7 @@
       .codex-model-heading
         strong {{pendingModel ? t("选择推理强度（Thinking level）") : t("选择模型")}}
         button.btn.btn-link.btn-sm(type='button', (click)='openModelPicker()', [disabled]='modelLoading || modelSaving', [attr.aria-label]='t("刷新模型列表")') {{t("刷新")}}
-        button.btn.btn-link.btn-sm(type='button', (click)='modelPickerOpen = false', [attr.aria-label]='t("关闭模型选择")') ×
+        button.btn.btn-link.btn-sm(type='button', (click)='closeModelPicker()', [attr.aria-label]='t("关闭模型选择")') ×
       small(*ngIf='modelLoading', role='status') {{t("正在读取模型…")}}
       small.codex-model-error(*ngIf='modelError') {{t(modelError)}}
       small(*ngIf='!modelLoading && !pendingModel') {{t("当前：{0} · {1}", [modelLabel, reasoningLabel])}}
@@ -355,8 +361,9 @@
         button.codex-model-option(type='button', *ngFor='let option of pendingModel.supportedReasoningEfforts', [class.codex-model-selected]='settings.model === pendingModel.model && settings.reasoningEffort === option.reasoningEffort', [disabled]='modelSaving || permissionsSaving', [attr.title]='option.description', (click)='chooseModel(pendingModel.model, option.reasoningEffort)')
           span {{option.reasoningEffort}}
           small {{option.reasoningEffort === pendingModel.defaultReasoningEffort ? t("模型默认") : option.description}}
-      label(*ngIf='pendingModel && apiMode', [attr.for]='"api-effort-draft-" + threadId') {{t("推理强度（可选）")}}
-      .codex-model-manual(*ngIf='pendingModel && apiMode')
+      small(*ngIf='pendingModel && workbuddyMode && !pendingModel.supportedReasoningEfforts?.length') {{t("当前模型未提供推理强度选项。")}}
+      label(*ngIf='pendingModel && apiMode && !workbuddyMode', [attr.for]='"api-effort-draft-" + threadId') {{t("推理强度（可选）")}}
+      .codex-model-manual(*ngIf='pendingModel && apiMode && !workbuddyMode')
         input.form-control.form-control-sm([id]='"api-effort-draft-" + threadId', [(ngModel)]='apiEffortDraft', [attr.placeholder]='t("服务商默认")', [attr.aria-label]='t("Thinking 推理强度")', [disabled]='modelSaving', maxlength='100')
         button.btn.btn-outline-secondary.btn-sm(type='button', (click)='chooseModel(pendingModel.model, apiEffortDraft.trim(), true)', [disabled]='modelSaving || permissionsSaving') {{t("应用")}}
       button.btn.btn-link.btn-sm(type='button', *ngIf='pendingModel', (click)='pendingModel = undefined', [disabled]='modelSaving') {{t("返回模型列表")}}

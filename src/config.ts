@@ -47,6 +47,7 @@ export interface AgentSettings {
   defaultProfileId?: string
   apiProfiles?: ApiProfile[]
   terminalLogsEnabled?: boolean
+  showTerminalCommands?: boolean
   taskMemoryEnabled?: boolean
   openOnStartup?: boolean
   language?: string
@@ -81,6 +82,7 @@ export class CodexConfigProvider extends ConfigProvider {
       defaultProfileId: '',
       apiProfiles: [],
       terminalLogsEnabled: true,
+      showTerminalCommands: true,
       taskMemoryEnabled: true,
       // The settings editor replaces this policy atomically, including omitted tiers.
       taskRouting: { ...defaultTaskRouting(), __nonStructural: true } as TaskRoutingPolicy,
