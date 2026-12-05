@@ -47,7 +47,7 @@ async function writeLauncher (root, name, script) {
 
 async function fixture (t, scenario = {}, overrides = {}, clientOverrides = undefined) {
   const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tabby-workbuddy-'))
-  t.after(() => fs.promises.rm(root, { recursive: true, force: true }))
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 75 }))
   const script = path.join(root, 'workbuddy-acp.cjs')
   await fs.promises.copyFile(path.join(__dirname, 'fixtures', 'workbuddy-acp.cjs'), script)
   await fs.promises.writeFile(path.join(root, 'scenario.json'), JSON.stringify(scenario))
@@ -182,10 +182,14 @@ test('WorkBuddy refreshes default executable on each launch and retries once on 
     cwd: f.root,
     resolveExecutable: () => (attempts++ === 0 ? stalePath : binB),
   })
-  t.after(() => started.client.close())
-  assert.equal(attempts, 2)
-  assert.equal(started.executable, binB)
-  assert.equal(started.info.protocolVersion, 1)
+  try {
+    assert.equal(attempts, 2)
+    assert.equal(started.executable, binB)
+    assert.equal(started.info.protocolVersion, 1)
+  } finally {
+    // Windows holds the fixture directory open while the ACP child uses it as cwd.
+    await started.client.close()
+  }
 
   // Explicit custom path must NOT retry on ENOENT.
   let explicitAttempts = 0

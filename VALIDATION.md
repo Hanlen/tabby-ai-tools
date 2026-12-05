@@ -2,6 +2,8 @@
 
 Release checks cover the bundled skill, both TypeScript boundaries, production build, the regression suite, and a scripts-enabled installation of the verified archive with no system Node on PATH. The GitHub Release records the exact tarball checksum and the Linux, macOS, and Windows CI for the release commit and tag.
 
+The first Windows branch check stalled in the WorkBuddy tests. A targeted Windows run reproduced an `EBUSY` cleanup error when the fixture tried to remove the active ACP child's working directory. The fixture now closes the child before cleanup and allows a bounded delay for the filesystem to release its handles. The executable re-discovery and no-replay assertions still run.
+
 Linux desktop validation uses official Tabby 1.0.238 and Electron 43.7.0 with an isolated profile, the standalone WorkBuddy CLI, and a loopback model. It covers discovery, terminal tool round trips, stop, native session resumption, and the sidebar's quota error and manual model switch. WorkBuddy tests also cover login-terminal isolation, reasoning options by model, permission checks, and terminal notices in the target pane.
 
 Default Codex discovery and shared-login session indexing were exercised with the actual Linux CLI and a loopback model. The checks cover a native tool round trip, retained session history, and stop without replay. Claude local is checked independently with the actual Linux CLI and a loopback model, including native CLI discovery, MCP tool calls, and native resumption. Regression fixtures cover changed entrypoints, supported flags and launchers, concurrent work, and the absence of replay.
