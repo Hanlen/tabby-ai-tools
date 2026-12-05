@@ -14,7 +14,7 @@ if (!files.length) {
   console.error('No test/*.test.js files found')
   process.exitCode = 1
 } else {
-  const result = spawnSync(process.execPath, ['--test', ...files], {
+  const result = spawnSync(process.execPath, ['--test', '--test-timeout=90000', ...files], {
     cwd: root,
     stdio: 'inherit',
     shell: false,

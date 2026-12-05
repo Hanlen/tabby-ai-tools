@@ -1,4 +1,4 @@
-name: Diagnose Windows WorkBuddy tests
+name: Diagnose Windows full suite
 
 on: [push]
 
@@ -13,4 +13,5 @@ jobs:
           node-version: 22.19.0
           cache: npm
       - run: npm ci
-      - run: node --test --test-timeout=25000 test/workbuddy.test.js
+      - run: npm test
+        timeout-minutes: 5
