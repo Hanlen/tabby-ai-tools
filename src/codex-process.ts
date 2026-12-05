@@ -8,6 +8,7 @@ export interface TerminationContext {
   graceMs?: number
   killTimeoutMs?: number
   closed?: boolean
+  endInputBeforeKill?: boolean
 }
 
 export function windowsTaskkillPath (env: NodeJS.ProcessEnv = process.env): string {
@@ -38,8 +39,15 @@ export async function terminateCodexProcess (child: ChildProcessWithoutNullStrea
   try {
     if (platform === 'win32') {
       if (closed) return
-      // Do not close stdin first: an exiting cmd.exe could orphan its children
-      // before taskkill has traversed the tree. An absolute path works sans PATH.
+      // An initializing batch launcher may still be creating its console child
+      // when taskkill snapshots the tree. EOF also reaches a child that starts
+      // during this grace period. Keep the tree kill for an unresponsive child.
+      if (context.endInputBeforeKill) {
+        child.stdin.end()
+        if (await wait(graceMs)) return
+      }
+      // Established launchers still use taskkill first to reap descendants before
+      // the launcher can exit. An absolute path works without PATH.
       await new Promise<void>((resolve, reject) => {
         let killer: ReturnType<typeof spawn>
         try {

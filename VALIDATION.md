@@ -6,6 +6,8 @@ Linux desktop validation uses official Tabby 1.0.238 and Electron 43.7.0 with an
 
 Default Codex discovery and shared-login session indexing were exercised with the actual Linux CLI and a loopback model. The checks cover a native tool round trip, retained session history, and stop without replay. Claude local is checked independently with the actual Linux CLI and a loopback model, including native CLI discovery, MCP tool calls, and native resumption. Regression fixtures cover changed entrypoints, supported flags and launchers, concurrent work, and the absence of replay.
 
+The Windows check for the 1.3.0 tag exposed a Codex batch-launcher race during initialization. A launcher could start its child while Windows was terminating the old process tree, leaving the pipe open. An initializing launcher now receives a bounded EOF grace period before the existing tree cleanup. The replacement still waits for confirmed cleanup. The Windows tests exercise cooperative EOF and forced termination of an unresponsive child.
+
 Live WorkBuddy and Claude accounts, login renewal, Windows/macOS desktop operation, ARM64 WorkBuddy, and user SSH acceptance remain pending. Local loopback verification does not consume provider model quota.
 
 # 1.2.3 validation

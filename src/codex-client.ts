@@ -355,6 +355,7 @@ export class CodexClient extends EventEmitter {
 
   private disconnect (error: Error, child = this.process, closed = false): void {
     if (!child || this.process !== child) return
+    const initializingLauncher = process.platform === 'win32' && !this.connected && /\.(cmd|bat)$/i.test(this.launch?.executable || '')
     this.idleDisconnected = this.connected && !this.activeTurns.size && !this.pending.size && !this.serverRequests.size
     if (this.connected && installationFailure(error)) this.recordInstallationFault(error)
     this.process = undefined
@@ -368,7 +369,7 @@ export class CodexClient extends EventEmitter {
     }
     this.pending.clear()
     this.serverRequests.clear()
-    const stopping = terminateCodexProcess(child, { closed })
+    const stopping = terminateCodexProcess(child, { closed, endInputBeforeKill: initializingLauncher })
     this.stopping = stopping
     // Retain a failed cleanup as a barrier: a reconnect must not create a
     // second server when termination of the previous one could not be confirmed.
