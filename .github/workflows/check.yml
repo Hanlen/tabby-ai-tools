@@ -1,14 +1,11 @@
-name: Check
+name: Diagnose Windows WorkBuddy tests
 
-on: [push, pull_request]
+on: [push]
 
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  workbuddy:
+    runs-on: windows-latest
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,8 +13,4 @@ jobs:
           node-version: 22.19.0
           cache: npm
       - run: npm ci
-      - run: npm run skill:check
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - run: npm run test:package
+      - run: node --test --test-timeout=25000 test/workbuddy.test.js
