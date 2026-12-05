@@ -17,9 +17,9 @@ const { CodexClient } = require('../src/codex-client.ts')
 const { completionLabel } = require('../src/completion.ts')
 const { IncrementalOutputBuffer } = require('../src/output-buffer.ts')
 
-function waitForEvent (client, method) {
+function waitForEvent (client, method, timeoutMs = 2000) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { client.off('event', handler); reject(new Error(`Timed out waiting for ${method}`)) }, 2000)
+    const timer = setTimeout(() => { client.off('event', handler); reject(new Error(`Timed out waiting for ${method}`)) }, timeoutMs)
     const handler = message => {
       if (message.method === method) {
         clearTimeout(timer)
@@ -267,9 +267,37 @@ test('switching executables during initialization rejects old calls and preserve
     assert.equal(client.process.pid, pid)
     assert.deepEqual(await client.request('ping'), { pid: serverPid })
   } finally {
-    client.close()
+    await client.close()
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('Windows gives an initializing batch launcher EOF before replacing it', { skip: process.platform !== 'win32', timeout: 15000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-codex-init-eof-'))
+  const client = new CodexClient()
+  t.after(async () => {
+    await client.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const marker = path.join(dir, 'stdin-closed')
+  const slow = mockServer(dir, 'slow', String.raw`
+const rl = require('readline').createInterface({ input: process.stdin })
+rl.on('line', line => {
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') console.log(JSON.stringify({ method: 'fixture/initializing' }))
+})
+rl.on('close', () => require('fs').writeFileSync(${JSON.stringify(marker)}, 'EOF'))
+`)
+  const initializing = waitForEvent(client, 'fixture/initializing', 8000)
+  const rejected = assert.rejects(client.connect(slow), /closed/)
+  await initializing
+  const oldChild = client.process
+  await client.connect(mockServer(dir, 'replacement', echoServer))
+  await rejected
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'EOF')
+  assert.equal(oldChild.exitCode, 0)
+  assert.notEqual(client.process.pid, oldChild.pid)
+  assert.equal(typeof (await client.request('ping')).pid, 'number')
 })
 
 test('failed initialization terminates its process and permits a fresh connection', async () => {

@@ -18,6 +18,8 @@ Only the connection is restored. No historical `turn/start`, steering prompt, to
 
 If recovery cannot find an allowed complete installation, it stops with the original helper/CLI/install path, attempted rescan and action to select a complete CLI and reconnect. Background runtime timers do not defeat this limit. An explicit user reconnect may start a fresh lifecycle; this still never replays old actions.
 
+On Windows, closing a connection during initialization gives a batch launcher a short interval to exit on stdin EOF. If the launcher stays open, Tabby uses the existing process-tree termination. A replacement starts only after the previous process and its pipes are confirmed closed.
+
 ## Active writer during session recovery
 
 The unreleased restart fix registers window-unload cleanup for every owned Codex client, including private session spaces. Reconnecting the same space reuses its existing client; a replacement server previously attempted to resume the thread while the original server still held its writer.

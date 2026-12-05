@@ -16,7 +16,7 @@
 
 </div>
 
-**New in 1.3.0.** Connect WorkBuddy Code using its official local CLI, use separate Tabby conversation lists with your existing Codex or Claude Code login, and see AI-submitted commands in the terminal pane that receives them. [What's new](docs/releases/1.3.0.md)
+**New in 1.3.1.** Connect WorkBuddy Code using its official local CLI, use separate Tabby conversation lists with your existing Codex or Claude Code login, and see AI-submitted commands in the terminal pane that receives them. [What's new](docs/releases/1.3.1.md)
 
 ## Features
 
