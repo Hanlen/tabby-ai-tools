@@ -1,17 +1,34 @@
-name: Diagnose Windows full suite
-
+name: Check
 on: [push]
 
 jobs:
-  workbuddy:
+  codex-launcher:
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
           cache: npm
       - run: npm ci
-      - run: npm test
-        timeout-minutes: 5
+      - name: Confirm the Windows regression fails on v1.3.0
+        shell: pwsh
+        run: |
+          git checkout v1.3.0 -- src/codex-process.ts src/codex-client.ts
+          node --test --test-timeout=25000 --test-name-pattern="Windows gives an initializing batch launcher" test/client.test.js > baseline.txt
+          $result = $LASTEXITCODE
+          git checkout HEAD -- src/codex-process.ts src/codex-client.ts
+          Get-Content baseline.txt
+          if ($result -eq 0 -or -not (Select-String -Quiet -Path baseline.txt -Pattern "ENOENT.*stdin-closed")) {
+            throw 'The baseline did not fail at the expected EOF marker assertion'
+          }
+      - name: Repeat replacement and owned-process cleanup
+        shell: pwsh
+        run: |
+          for ($iteration = 1; $iteration -le 6; $iteration++) {
+            node --test --test-timeout=25000 --test-name-pattern="switching executables during initialization|Windows gives an initializing batch launcher|Windows empty PATH closes" test/client.test.js test/process-lifecycle.test.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
