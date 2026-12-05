@@ -1208,5 +1208,10 @@
   "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "شغّل هذا الأمر في طرفية محلية لتسجيل الدخول إلى واجهة Claude Code ثم تحقّق من تسجيل الدخول هنا.",
   "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "يستخدم Antigravity تسجيل دخول CLI المحلي. يعرض الشريط الجانبي محادثات Tabby التي قد تظهر أيضًا في سجل Antigravity.",
   "Skip native Antigravity tool approvals": "تخطي الموافقات للأدوات الأصلية في Antigravity",
-  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "ينطبق على الجولات الجديدة ذات الوصول الكامل. يمكن للأدوات الأصلية العمل دون تأكيد. تظل أدوات طرفية Tabby خاضعة لموافقات Tabby."
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "ينطبق على الجولات الجديدة ذات الوصول الكامل. يمكن للأدوات الأصلية العمل دون تأكيد. تظل أدوات طرفية Tabby خاضعة لموافقات Tabby.",
+  "WorkBuddy（本机登录）": "WorkBuddy (تسجيل الدخول المحلي)",
+  "WorkBuddy CLI 路径（可选，默认自动查找 codebuddy / cbc）": "مسار WorkBuddy CLI (اختياري، يكتشف codebuddy / cbc تلقائيًا افتراضيًا)",
+  "留空沿用 CLI 默认；仅在 WorkBuddy 声明支持时填写可选值（如 enabled）。": "اتركه فارغًا لاستخدام الإعداد الافتراضي في CLI؛ أدخل قيمة فقط (مثل enabled) عندما يعلن WorkBuddy دعمها.",
+  "WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.": "يستخدم WorkBuddy تسجيل الدخول المحلي عبر codebuddy CLI. سجّل الدخول أولًا عبر CLI الرسمي. يعرض Tabby محادثاته الخاصة، وقد تظهر السجلات الأصلية أيضًا في سجل CLI.",
+  "Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals.": "تبقى أدوات WorkBuddy الأصلية والـ hooks المُعدة معطلة؛ وتُنفذ إجراءات الطرفية عبر أدوات وموافقات Tabby."
 }

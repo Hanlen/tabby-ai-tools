@@ -27,7 +27,7 @@ export function acceptsModelAttachment (profile: ApiProfile | undefined, kind: M
   if (kind === 'text') return true
   if (!kind) return false
   if (!profile) return kind === 'image'
-  if (profile.runtime === 'claude-code' || profile.runtime === 'antigravity') return kind === 'image'
+  if (profile.runtime === 'claude-code' || profile.runtime === 'antigravity' || profile.runtime === 'workbuddy') return kind === 'image'
   const selected = model === profile.model ? profile : { ...profile, model: model || '' }
   if (profile.runtime === 'pi') return kind === 'image' && !!piModel(selected)?.input.includes('image')
   if (profile.provider === 'claude' || profile.provider === 'openai') return true

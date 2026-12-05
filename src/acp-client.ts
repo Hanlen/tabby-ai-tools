@@ -21,6 +21,8 @@ export interface AcpInitializeResult {
     }
     mcpCapabilities?: { http?: boolean; sse?: boolean }
     promptCapabilities?: { image?: boolean; audio?: boolean; embeddedContext?: boolean }
+    metaPromptSupport?: boolean
+    multitaskSupport?: boolean
   }
 }
 
@@ -62,7 +64,7 @@ export interface AcpClientOptions {
 }
 
 export class AcpRpcError extends Error {
-  constructor (readonly code: number, readonly method: string, message: string) {
+  constructor (readonly code: number, readonly method: string, message: string, readonly category?: string) {
     super(message)
     this.name = 'AcpRpcError'
   }
@@ -84,8 +86,11 @@ export class AcpClient {
   private nextId = 0
   private readonly pending = new Map<number, PendingRequest>()
   private closed = false
+  private didSpawn = false
   private stopping?: Promise<void>
   private stderr = ''
+
+  get spawned (): boolean { return this.didSpawn }
 
   constructor (private readonly options: AcpClientOptions) {
     const launch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(options.executable) ? spawnWindowsLauncher : spawn
@@ -97,6 +102,7 @@ export class AcpClient {
       windowsHide: true,
       detached: process.platform !== 'win32',
     }) as ChildProcessWithoutNullStreams
+    this.child.once('spawn', () => { this.didSpawn = true })
     this.child.stderr.on('data', chunk => { if (options.includeRemoteDiagnostics) this.stderr = (this.stderr + chunk.toString('utf8')).slice(-8000) })
     this.child.stdin.on('error', error => {
       if (!this.failure && !this.closed) {
@@ -169,10 +175,12 @@ export class AcpClient {
       clearTimeout(pending.timer)
       if (message.error) {
         const code = Number.isInteger(message.error.code) ? message.error.code : -32603
+        const category = typeof message.error.data?.category === 'string' ? message.error.data.category.trim().toLowerCase() : undefined
         const summary = `${this.options.name} ACP ${pending.method} 失败（${code}）`
+        const isAuth = (code === -32000 && category === 'auth') || isNativeAuthenticationError(message.error)
         const messageText = this.options.includeRemoteDiagnostics ? redactMemory(String(message.error.message || summary), 2000)
-          : isNativeAuthenticationError(message.error) ? 'Authentication required' : summary
-        pending.reject(new AcpRpcError(code, pending.method, messageText))
+          : isAuth ? 'Authentication required' : summary
+        pending.reject(new AcpRpcError(code, pending.method, messageText, category))
       } else pending.resolve(message.result)
       return
     }

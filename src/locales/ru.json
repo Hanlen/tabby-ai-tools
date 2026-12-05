@@ -1208,5 +1208,10 @@
   "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "Выполните эту команду в локальном терминале для входа в CLI Claude Code, затем проверьте вход здесь.",
   "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity использует локальный вход CLI. На боковой панели показаны беседы Tabby, которые также могут появиться в истории Antigravity.",
   "Skip native Antigravity tool approvals": "Пропускать подтверждения для встроенных инструментов Antigravity",
-  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "Действует для новых ходов с полным доступом. Встроенные инструменты могут действовать без запроса. Для терминальных инструментов Tabby по-прежнему действуют подтверждения Tabby."
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "Действует для новых ходов с полным доступом. Встроенные инструменты могут действовать без запроса. Для терминальных инструментов Tabby по-прежнему действуют подтверждения Tabby.",
+  "WorkBuddy（本机登录）": "WorkBuddy (локальный вход)",
+  "WorkBuddy CLI 路径（可选，默认自动查找 codebuddy / cbc）": "Путь к WorkBuddy CLI (необязательно, по умолчанию автоматически ищет codebuddy / cbc)",
+  "留空沿用 CLI 默认；仅在 WorkBuddy 声明支持时填写可选值（如 enabled）。": "Оставьте пустым для значения CLI по умолчанию; указывайте значение (например, enabled), только если оно поддерживается WorkBuddy.",
+  "WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.": "WorkBuddy использует ваш локальный вход codebuddy CLI. Сначала выполните вход через официальный CLI. Tabby отображает собственные беседы, однако нативные записи могут также появляться в истории CLI.",
+  "Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals.": "Встроенные инструменты WorkBuddy и настроенные hooks остаются отключёнными; действия в терминале выполняются через инструменты и подтверждения Tabby."
 }

@@ -1208,5 +1208,10 @@
   "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "Execute este comando em um terminal local para entrar na CLI do Claude Code e verifique a autenticação aqui.",
   "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "O Antigravity usa a autenticação local da CLI. A barra lateral mostra as conversas do Tabby, que também podem aparecer no histórico do Antigravity.",
   "Skip native Antigravity tool approvals": "Ignorar aprovações de ferramentas nativas do Antigravity",
-  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "Aplica-se a novos turnos com acesso total. As ferramentas nativas podem agir sem avisar. As ferramentas de terminal do Tabby continuam a usar as aprovações do Tabby."
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "Aplica-se a novos turnos com acesso total. As ferramentas nativas podem agir sem avisar. As ferramentas de terminal do Tabby continuam a usar as aprovações do Tabby.",
+  "WorkBuddy（本机登录）": "WorkBuddy (login local)",
+  "WorkBuddy CLI 路径（可选，默认自动查找 codebuddy / cbc）": "Caminho do WorkBuddy CLI (opcional, detecta codebuddy / cbc automaticamente por padrão)",
+  "留空沿用 CLI 默认；仅在 WorkBuddy 声明支持时填写可选值（如 enabled）。": "Deixe em branco para usar o padrão da CLI; informe um valor (como enabled) apenas quando suportado pelo WorkBuddy.",
+  "WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.": "O WorkBuddy usa seu login local do codebuddy CLI. Faça login primeiro pela CLI oficial. O Tabby lista apenas suas próprias conversas, mas transcrições nativas também podem aparecer no histórico da CLI.",
+  "Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals.": "As ferramentas nativas do WorkBuddy e os hooks configurados permanecem desativados; as ações no terminal passam pelas ferramentas e aprovações do Tabby."
 }

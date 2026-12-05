@@ -1208,5 +1208,10 @@
   "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "在本機終端機執行此指令以登入 Claude Code CLI，再回到此處檢查。",
   "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity 使用本機 CLI 登入。側欄只列出 Tabby 對話，這些對話也可能出現在 Antigravity 記錄中。",
   "Skip native Antigravity tool approvals": "略過 Antigravity 原生工具核准",
-  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "僅適用於完全存取模式下的新回合。原生工具可直接執行，Tabby 終端工具仍須遵循 Tabby 核准設定。"
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "僅適用於完全存取模式下的新回合。原生工具可直接執行，Tabby 終端工具仍須遵循 Tabby 核准設定。",
+  "WorkBuddy（本机登录）": "WorkBuddy（本機登入）",
+  "WorkBuddy CLI 路径（可选，默认自动查找 codebuddy / cbc）": "WorkBuddy CLI 路徑（選填，預設自動尋找 codebuddy / cbc）",
+  "留空沿用 CLI 默认；仅在 WorkBuddy 声明支持时填写可选值（如 enabled）。": "留空沿用 CLI 預設；僅在 WorkBuddy 宣告支援時填寫選填值（如 enabled）。",
+  "WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.": "WorkBuddy 使用本機 codebuddy CLI 登入，請先透過官方 CLI 完成登入。Tabby 只列出自己的對話，原生記錄也可能出現在 CLI 歷史中。",
+  "Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals.": "WorkBuddy 內建工具與已設定的 hooks 維持停用；終端操作透過 Tabby 工具與核准執行。"
 }

@@ -1208,5 +1208,10 @@
   "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "로컬 터미널에서 이 명령을 실행하여 Claude Code CLI에 로그인한 뒤 여기에서 확인하세요.",
   "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity는 로컬 CLI 로그인을 사용합니다. 사이드바에 표시되는 Tabby 대화는 Antigravity 기록에도 나타날 수 있습니다.",
   "Skip native Antigravity tool approvals": "Antigravity 기본 도구 승인 건너뛰기",
-  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "전체 액세스에서 시작한 새 응답에 적용됩니다. 기본 도구는 확인 요청 없이 실행할 수 있습니다. Tabby 터미널 도구에는 Tabby 승인 설정이 계속 적용됩니다."
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "전체 액세스에서 시작한 새 응답에 적용됩니다. 기본 도구는 확인 요청 없이 실행할 수 있습니다. Tabby 터미널 도구에는 Tabby 승인 설정이 계속 적용됩니다.",
+  "WorkBuddy（本机登录）": "WorkBuddy(로컬 로그인)",
+  "WorkBuddy CLI 路径（可选，默认自动查找 codebuddy / cbc）": "WorkBuddy CLI 경로(선택 사항, 기본값으로 codebuddy / cbc 자동 탐색)",
+  "留空沿用 CLI 默认；仅在 WorkBuddy 声明支持时填写可选值（如 enabled）。": "비워 두면 CLI 기본값을 사용합니다. WorkBuddy가 지원하는 경우에만 값(예: enabled)을 입력하세요.",
+  "WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.": "WorkBuddy는 로컬 codebuddy CLI 로그인을 사용합니다. 먼저 공식 CLI에서 로그인하세요. Tabby는 자체 대화만 표시하지만 기본 기록이 CLI 히스토리에도 나타날 수 있습니다.",
+  "Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals.": "WorkBuddy 내장 도구와 구성된 hooks는 비활성화 상태로 유지되며 터미널 작업은 Tabby 도구 및 승인을 통해 실행됩니다."
 }

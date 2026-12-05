@@ -1208,5 +1208,10 @@
   "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "Claude Code CLI में साइन इन करने के लिए स्थानीय टर्मिनल में यह कमांड चलाएँ, फिर यहाँ लॉगिन जाँचें।",
   "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity स्थानीय CLI लॉगिन का उपयोग करता है। साइडबार में दिखने वाले Tabby वार्तालाप Antigravity इतिहास में भी दिख सकते हैं।",
   "Skip native Antigravity tool approvals": "Antigravity के मूल टूल के अनुमोदन छोड़ें",
-  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "पूर्ण पहुँच वाले नए टर्न पर लागू होता है। मूल टूल बिना पूछे काम कर सकते हैं। Tabby के टर्मिनल टूल पर Tabby के अनुमोदन लागू रहते हैं।"
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "पूर्ण पहुँच वाले नए टर्न पर लागू होता है। मूल टूल बिना पूछे काम कर सकते हैं। Tabby के टर्मिनल टूल पर Tabby के अनुमोदन लागू रहते हैं।",
+  "WorkBuddy（本机登录）": "WorkBuddy (लोकल लॉगिन)",
+  "WorkBuddy CLI 路径（可选，默认自动查找 codebuddy / cbc）": "WorkBuddy CLI पथ (वैकल्पिक, डिफ़ॉल्ट रूप से codebuddy / cbc स्वतः खोजता है)",
+  "留空沿用 CLI 默认；仅在 WorkBuddy 声明支持时填写可选值（如 enabled）。": "CLI डिफ़ॉल्ट के लिए खाली छोड़ें; केवल तभी मान (जैसे enabled) दर्ज करें जब WorkBuddy इसका समर्थन घोषित करे।",
+  "WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.": "WorkBuddy आपके स्थानीय codebuddy CLI लॉगिन का उपयोग करता है। पहले आधिकारिक CLI से साइन इन करें। Tabby अपनी बातचीत सूचीबद्ध करता है, जबकि मूल ट्रांसक्रिप्ट CLI इतिहास में भी दिखाई दे सकते हैं।",
+  "Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals.": "WorkBuddy के मूल टूल और कॉन्फ़िगर किए गए hooks अक्षम रहते हैं; टर्मिनल क्रियाएँ Tabby टूल और स्वीकृतियों के माध्यम से चलती हैं।"
 }

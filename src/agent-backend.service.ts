@@ -14,6 +14,7 @@ import { apiUrl, withAbort } from './api-transport'
 import { classifyWithPi, PiBackend, probePiModel } from './pi-agent'
 import { ClaudeCodeAgent, CLAUDE_CODE_ID, claudeCodeProfile, classifyWithClaudeCode, probeClaudeCodeModel } from './claude-code-agent'
 import { AntigravityAgent, ANTIGRAVITY_ID, antigravityProfile } from './antigravity-agent'
+import { WorkBuddyAgent, WORKBUDDY_ID, workbuddyProfile } from './workbuddy-agent'
 import { TaskMemoryService } from './task-memory.service'
 import type { ScheduledTasksService } from './scheduled-tasks.service'
 import type { AgentSettings } from './config'
@@ -132,6 +133,7 @@ export class AgentBackendFactory {
       if (profileId === CLAUDE_CODE_ID) return probeClaudeCodeModel(
         { ...claudeCodeProfile(this.config.store.codexAgent), model: settings.model, reasoningEffort: settings.reasoningEffort },
         settings.claudeExecutable || this.config.store.codexAgent.claudeExecutable || 'claude', testSignal, reportUsage, this.nativeSpace('claude-code'))
+      if (profileId === WORKBUDDY_ID) throw new Error('WorkBuddy 暂不支持定时任务模型探针')
       const configured = (this.config.store.codexAgent.apiProfiles as ApiProfile[] || []).find(profile => profile.id === profileId)
       if (!configured) throw new Error('找不到所选 API 连接')
       const profile = normalizeApiProfile({ ...configured, model: settings.model, reasoningEffort: settings.reasoningEffort })
@@ -173,6 +175,10 @@ export class AgentBackendFactory {
     if (id === ANTIGRAVITY_ID) {
       if (!store) throw new Error('无法定位 Tabby 配置目录，Antigravity 会话需要持久化存储')
       return new AntigravityAgent({ ...antigravityProfile(this.config.store.codexAgent), ...override }, store, this.config.store.codexAgent.antigravityExecutable || 'agy')
+    }
+    if (id === WORKBUDDY_ID) {
+      if (!store) throw new Error('无法定位 Tabby 配置目录，WorkBuddy 会话需要持久化存储')
+      return new WorkBuddyAgent({ ...workbuddyProfile(this.config.store.codexAgent), ...override }, store, this.config.store.codexAgent.workbuddyExecutable || '')
     }
     const configured = (this.config.store.codexAgent.apiProfiles as ApiProfile[] || []).find(profile => profile.id === id)
     if (!configured) throw new Error('找不到所选 API 连接，请重新选择')

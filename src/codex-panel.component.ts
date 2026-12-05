@@ -2,6 +2,7 @@ import { conversationOutcome, restoredOutcome, ConversationOutcome } from './age
 import { isRateLimitError, retryDeadline, retryDuration } from './turn-retry'
 import { CLAUDE_CODE_ID } from './claude-code-profile'
 import { ANTIGRAVITY_ID } from './antigravity-profile'
+import { WORKBUDDY_ID } from './workbuddy-profile'
 import { AfterViewInit, ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, NgZone, OnDestroy, Output, ViewChild } from '@angular/core'
 import { ConfigService, PlatformService } from 'tabby-core'
 import { CodexModel, CodexService, SavedSession } from './codex.service'
@@ -123,7 +124,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
 
   get authAgentLabel (): string {
     const runtime = (this.authBackend || this.codex).profile?.runtime
-    return runtime === 'claude-code' ? 'Claude Code' : runtime === 'antigravity' ? 'Antigravity' : 'Codex'
+    return runtime === 'claude-code' ? 'Claude Code' : runtime === 'antigravity' ? 'Antigravity' : runtime === 'workbuddy' ? 'WorkBuddy' : 'Codex'
   }
 
   get canRecoverNativeAuth (): boolean {
@@ -243,7 +244,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private warnAuthentication (error: any, backend = this.codex, profileId = this.profileId): boolean {
-    if (backend.profile && backend.profile.runtime !== 'claude-code' && backend.profile.runtime !== 'antigravity' || !isNativeAuthenticationError(error)) return false
+    if (backend.profile && backend.profile.runtime !== 'claude-code' && backend.profile.runtime !== 'antigravity' && backend.profile.runtime !== 'workbuddy' || !isNativeAuthenticationError(error)) return false
     if (backend === this.codex && (this.models.length || this.pendingModel)) this.resetModelPicker()
     if (backend === this.codex && this.privateCodexLogin) this.codexSignedIn = false
     if (!this.authWarning) {
@@ -612,6 +613,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       if (!target.profileId) connection = 'Codex'
       else if (target.profileId === CLAUDE_CODE_ID) connection = this.t('Claude Code（本机登录）')
       else if (target.profileId === ANTIGRAVITY_ID) connection = this.t('Antigravity（本机登录）')
+      else if (target.profileId === WORKBUDDY_ID) connection = this.t('WorkBuddy（本机登录）')
       else connection = this.apiProfiles.find(profile => profile.id === target.profileId)?.name || target.profileId
     }
     return `${connection} · ${target.model || this.t('服务商默认')} · ${target.reasoningEffort || this.t('服务商默认')}`
@@ -660,7 +662,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.routingDebugRefresh = undefined
     try { this.changeDetector?.detectChanges() } catch { /* Debug refresh is independent of dispatch. */ }
   }
-  get autoTaskRouting (): boolean { return this.config.store.codexAgent.taskRouting?.enabled === true }
+  get autoTaskRouting (): boolean { return !this.workbuddyMode && this.config.store.codexAgent.taskRouting?.enabled === true }
   get routingTaskActive (): boolean { return !!this.routingTask }
   get routeSummary (): string {
     const route = this.taskRoute
@@ -802,9 +804,10 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   decideScheduledApproval (accept: boolean): void { this.scheduledApproval?.decide(accept) }
   get claudeCodeMode (): boolean { return this.codex.profile?.runtime === 'claude-code' }
   get antigravityMode (): boolean { return this.codex.profile?.runtime === 'antigravity' }
+  get workbuddyMode (): boolean { return this.codex.profile?.runtime === 'workbuddy' }
   get apiMode (): boolean { return !!this.codex.profile }
   get runtimeInfo (): string { return this.codex.runtimeInfo || '' }
-  get agentLabel (): string { return this.claudeCodeMode ? this.t('Claude Code（本机登录）') : this.antigravityMode ? this.t('Antigravity（本机登录）') : this.codex.profile?.name || 'Codex' }
+  get agentLabel (): string { return this.claudeCodeMode ? this.t('Claude Code（本机登录）') : this.antigravityMode ? this.t('Antigravity（本机登录）') : this.workbuddyMode ? this.t('WorkBuddy（本机登录）') : this.codex.profile?.name || 'Codex' }
   get selectedConnectionId (): string { return this.connectingProfileId ?? this.connectionSwitchError?.profileId ?? this.profileId }
   get connectionSelectionPending (): boolean { return this.selectedConnectionId !== this.profileId }
   get selectedConnectionError (): string { return this.connectionSelectionPending ? this.connectionSwitchError?.message || '' : this.connectionError }
@@ -813,6 +816,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     const id = this.selectedConnectionId
     if (id === CLAUDE_CODE_ID) return this.t('Claude Code（本机登录）')
     if (id === ANTIGRAVITY_ID) return this.t('Antigravity（本机登录）')
+    if (id === WORKBUDDY_ID) return this.t('WorkBuddy（本机登录）')
     return this.apiProfiles.find(profile => profile.id === id)?.name || id || 'Codex'
   }
   get settings (): AgentSettings {
@@ -843,6 +847,18 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         set: (target, key: keyof AgentSettings, value) => {
           if (key === 'model') target.antigravityModel = value
           else if (key === 'reasoningEffort') target.antigravityReasoningEffort = value
+          else (target as any)[key] = value
+          return true
+        },
+      })
+    }
+    if (id === WORKBUDDY_ID) {
+      if (!base.workbuddyThreads) base.workbuddyThreads = {}
+      return new Proxy(base, {
+        get: (target, key: keyof AgentSettings) => key === 'model' ? target.workbuddyModel || '' : key === 'reasoningEffort' ? target.workbuddyReasoningEffort || '' : key === 'threads' || key === 'tabToolThreads' ? target.workbuddyThreads : target[key],
+        set: (target, key: keyof AgentSettings, value) => {
+          if (key === 'model') target.workbuddyModel = value
+          else if (key === 'reasoningEffort') target.workbuddyReasoningEffort = value
           else (target as any)[key] = value
           return true
         },
@@ -1930,7 +1946,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     if ((!text && !selected.length) || this.connectionSelectionPending || this.loading || this.request || this.routingTask || this.attachmentBusy || this.attachmentSending) return
     const emptyPrompt = !text
     if (!text) text = this.t('请分析所附文件。')
-    if (this.apiMode && !this.claudeCodeMode && !this.antigravityMode && !this.apiProfiles.some(profile => profile.id === this.profileId)) {
+    if (this.apiMode && !this.claudeCodeMode && !this.antigravityMode && !this.workbuddyMode && !this.apiProfiles.some(profile => profile.id === this.profileId)) {
       this.status = '此 API 连接已移除，请选择其他连接'
       this.updateRoutingDebug(this.beginRoutingDebug(text), { error: this.t(this.status) })
       return
@@ -2203,7 +2219,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.warnAuthentication(new Error('Codex is not logged in to ChatGPT.'))
       return
     }
-    if (this.apiMode && !this.claudeCodeMode && !this.antigravityMode && !this.apiProfiles.some(profile => profile.id === this.profileId)) {
+    if (this.apiMode && !this.claudeCodeMode && !this.antigravityMode && !this.workbuddyMode && !this.apiProfiles.some(profile => profile.id === this.profileId)) {
       this.status = '此 API 连接已移除，请选择其他连接'
       return
     }

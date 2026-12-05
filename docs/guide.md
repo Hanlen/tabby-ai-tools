@@ -71,7 +71,7 @@ API 连接使用草稿，切换连接或分类保留编辑，需“保存连接�
 
 | 配置 | 设置方法与作用 |
 | --- | --- |
-| 默认连接 | 选择本机 Codex、Claude Code 或已添加的 API 连接；也可在侧栏顶部切换，保留当前对话。 |
+| 默认连接 | 选择本机 Codex、Claude Code、Antigravity、WorkBuddy 或已添加的 API 连接；也可在侧栏顶部切换，保留当前对话。 |
 | Codex CLI 可执行文件 | 默认留空自动发现；`codex` 使用相同查找逻辑；指定时只填路径或命令名，不附参数。找不到时见[启动排查](#cli-自动发现与启动排查)。 |
 | Claude Code CLI／模型 | 在连接列表选择 Claude Code，填写 CLI 路径（默认 `claude`）和模型别名／ID（默认 `sonnet`）。订阅登录通过官方 CLI 完成；推理强度可选。 |
 | 固定工作目录 | 留空时读取当前本地终端目录，读取不到则使用用户主目录；可指定本机目录。远程终端目录不会自动成为本机工作目录。 |
@@ -131,6 +131,12 @@ AI 会发现并核对各连接与终端，将每一步的实际输出作为下�
 模型与推理强度留空时沿用 CLI 默认值。首次成功读取后，同一 CLI 和工作目录的模型列表缓存 30 分钟。缓存到期后可继续使用上次的列表，后台刷新完成后重新打开即可看到新列表。手动切换成功后，新连接会成为下次启动的默认连接。切换失败时，侧栏保留之前的会话和输入，可重连所选连接或切回原连接。 [Antigravity 配置](antigravity.md)
 
 侧栏按 Tabby 工作目录索引列出会话，原生历史仍保存在 Antigravity 本机目录。若要让 agy 原生工具免审批，在连接设置勾选 **跳过 Antigravity 原生工具审批**，并在侧栏权限选择 **完全访问**。新回合使用 `agy acp --stdio --dangerously-skip-permissions`。该开关默认关闭，Tabby 终端工具继续按侧栏审批策略执行。
+
+## WorkBuddy 本机连接
+
+安装官方独立版 WorkBuddy Code CLI（原 CodeBuddy Code，命令 `codebuddy` / `cbc`），在本机终端通过官方 CLI 完成登录后，在侧栏选择 **WorkBuddy（本机登录）**。路径留空时优先检查 `PATH` 中的 `codebuddy` 与 `cbc`，随后查找 macOS／Linux 的 `~/.local/bin` 或 Windows 的 `%LOCALAPPDATA%\codebuddy\bin` 及用户 npm 目录；独立二进制无需额外安装系统 Node.js。 [WorkBuddy 配置](workbuddy.md)
+
+模型与推理强度（如 CLI 声明支持 `thought_level`）留空时沿用 CLI 默认值，显式填写的值会在发送前按 CLI 返回的选项校验。插件通过所属进程启动 `codebuddy --acp`，保持内置工具与已配置 hooks 禁用、不提供跳过审批选项，并在 CLI 声明 HTTP MCP 能力时经本地回环桥接执行 Tabby 终端工具与审批。侧栏按 Tabby 工作目录索引列出会话，原生记录仍可能出现在 CLI 历史中；若 CLI 未上报可选 token 用量，Goal 预算无法限制未观测到的用量。WorkBuddy 用于侧栏交互。若要从该会话创建定时任务，请明确指定支持定时任务的模型连接。
 
 ## 按任务难度自动选模
 

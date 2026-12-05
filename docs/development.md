@@ -16,6 +16,14 @@ v0.4.1 已优先加入 `provider: custom`：可选 `apiFormat: chat-completions 
 
 `test/antigravity.test.js` 通过本地 ACP 子进程覆盖认证探测、模型列表、默认及显式选模、附件、会话续接、协议版本拒绝、会话内 Tabby MCP 工具的 `allow_once` 放行与 Tabby 审批策略兜底、原生及其他审批取消，以及 30 分钟模型目录缓存。缓存夹具覆盖切换连接复用、到期后后台去重、旧选项快照及认证失效。`test/user-input.test.js` 验证连接失败时的草稿／会话保留及旧模型列表隔离。`test/task-memory-panel.test.js` 验证顶部新会话入口和重复点击保护。真实账号、桌面与自动化夹具证据分别记录。 [配置说明](antigravity.md)
 
+## WorkBuddy Code CLI（ACP）
+
+WorkBuddy 复用 `AcpClient` 与 `ApiAgent`，通过独立的 `codebuddy --acp` 进程接入。每次启动重新解析配置的命令；默认发现路径只在进程明确以 `ENOENT` 启动失败时重查一次。连接执行 `initialize` 和空工具的 `session/new` 取得模型目录。RPC 错误 `-32000` 且 `data.category=auth` 时提示使用官方 CLI 登录。
+
+回合通过权限受限的临时文件传入系统指令，退出时清理文件。CLI 禁用内置工具、hooks 和后台任务，即时加载当前会话注入的 HTTP MCP。WorkBuddy 的权限请求通过 `toolCall._meta['codebuddy.ai/toolName']` 标识工具。只有当前会话已暴露的 Tabby 工具可以获得 `allow_once`，随后仍由 Tabby 执行读写和审批检查。续聊按握手能力选择 `session/resume` 或 `session/load`。加载历史及其他会话的流式通知会被过滤。停止先发送当前会话的 `session/cancel`，超过短期限则回收所属进程。
+
+`test/workbuddy.test.js` 覆盖发现和启动竞态、认证、模型配置、会话归属、历史过滤、MCP 审批、取消和侧栏入口。官方 Linux x86_64 CLI 2.189.0 也在隔离的 Linux Tabby / Electron 中，以回环模拟模型核验工具往返、停止和重启续聊。真实 WorkBuddy 账号与其他桌面平台待验。 [配置与 Linux 验证](workbuddy.md)
+
 ## Claude 独立空间认证
 
 Claude 的 connect、设置检查、模型探针和认证恢复不再读取或复制系统 OAuth 缓存。过期后通过官方 `auth login` 在同一 `CLAUDE_CONFIG_DIR` 重新登录；认证提示提供可复制命令及检查重连。恢复禁止打断运行中回合，不删除 native session、不重放推理或工具。`test/session-space.test.js`、`test/claude-code.test.js`、`test/task-memory-panel.test.js` 覆盖系统缓存不导入、失败保留会话、原 selector 更新、活动任务保护和切换失败目标的命令／草稿恢复。真实账号、keychain、桌面、多平台及 SSH 仍需实测；离线夹具不代表这些通过。

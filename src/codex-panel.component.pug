@@ -62,13 +62,14 @@
         option(value='') {{t("Codex（本机登录）")}}
         option(value='claude-code') {{t("Claude Code（本机登录）")}}
         option(value='antigravity') {{t("Antigravity（本机登录）")}}
+        option(value='workbuddy') {{t("WorkBuddy（本机登录）")}}
         option(*ngFor='let profile of apiProfiles', [value]='profile.id') {{profile.name}} · {{profile.provider}}
       span.codex-profile-chevron(aria-hidden='true')
     .codex-model-controls
       button.codex-model-summary(type='button', (click)='openModelPicker()', [disabled]='connectionSelectionPending || loading || modelLoading || modelSaving || (apiMode && busy)', [attr.title]='connectionSelectionPending ? modelLabel : t("当前模型：{0}；reasoning：{1}；点击切换，下回合生效", [modelLabel, reasoningLabel])', [attr.aria-label]='connectionSelectionPending ? modelLabel : t("当前模型与 reasoning 等级，点击切换")')
         span.codex-current-model {{modelLabel}}
         span.codex-current-reasoning(*ngIf='!connectionSelectionPending') reasoning: {{reasoningLabel}}
-  .codex-api-thinking(*ngIf='!connectionSelectionPending && apiMode && !claudeCodeMode && !antigravityMode && supportsThinkingToggle')
+  .codex-api-thinking(*ngIf='!connectionSelectionPending && apiMode && !claudeCodeMode && !antigravityMode && !workbuddyMode && supportsThinkingToggle')
     label([attr.for]='"api-thinking-" + threadId') {{t("Thinking")}}
     select.form-control.form-control-sm(*ngIf='supportsThinkingToggle', [id]='"api-thinking-" + threadId', [ngModel]='apiThinking', (ngModelChange)='setApiThinking($event, settings.reasoningEffort)', [disabled]='loading || busy || !!request || modelSaving', [attr.aria-label]='t("Thinking 模式")')
       option(value='default') {{t("服务商默认")}}
@@ -344,7 +345,7 @@
         button.btn.btn-outline-secondary.btn-sm(type='button', (click)='selectModel(apiModelDraft)', [disabled]='modelLoading || modelSaving || !apiModelDraft.trim()') {{t("应用")}}
       small(*ngIf='!modelLoading && !pendingModel && !modelError && !models.length') {{t("未获取到可用模型，请手动填写模型 ID。")}}
       .codex-model-list(*ngIf='!modelLoading && !pendingModel')
-        button.codex-model-option(type='button', *ngIf='defaultModel', [class.codex-model-selected]='settings.model === defaultModel.model', [disabled]='modelSaving || permissionsSaving', (click)='selectModel("")') {{claudeCodeMode ? t("当前 Claude Code 配置") : antigravityMode ? selectedConnectionLabel : apiMode ? t("当前 API 配置") : t("当前 Codex 默认")}}（{{defaultModel.model}}）
+        button.codex-model-option(type='button', *ngIf='defaultModel', [class.codex-model-selected]='settings.model === defaultModel.model', [disabled]='modelSaving || permissionsSaving', (click)='selectModel("")') {{claudeCodeMode ? t("当前 Claude Code 配置") : antigravityMode || workbuddyMode ? selectedConnectionLabel : apiMode ? t("当前 API 配置") : t("当前 Codex 默认")}}（{{defaultModel.model}}）
         button.codex-model-option(type='button', *ngFor='let model of otherModels', [class.codex-model-selected]='settings.model === model.model', [disabled]='modelSaving || permissionsSaving', [attr.title]='model.description || model.model', (click)='selectModel(model.model)')
           span {{model.displayName || model.model}}
           small {{model.model}}

@@ -1208,5 +1208,10 @@
   "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.",
   "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.",
   "Skip native Antigravity tool approvals": "Skip native Antigravity tool approvals",
-  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals."
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.",
+  "WorkBuddy（本机登录）": "WorkBuddy (local login)",
+  "WorkBuddy CLI 路径（可选，默认自动查找 codebuddy / cbc）": "WorkBuddy CLI path (optional, auto-discovers codebuddy / cbc by default)",
+  "留空沿用 CLI 默认；仅在 WorkBuddy 声明支持时填写可选值（如 enabled）。": "Leave blank to use the CLI default; only enter a value (such as enabled) when advertised by WorkBuddy.",
+  "WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.": "WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.",
+  "Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals.": "Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals."
 }

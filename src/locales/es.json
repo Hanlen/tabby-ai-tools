@@ -1208,5 +1208,10 @@
   "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "Ejecuta este comando en un terminal local para iniciar sesión en la CLI de Claude Code y comprueba el acceso aquí.",
   "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity usa la sesión local de la CLI. La barra lateral muestra conversaciones de Tabby, que también pueden aparecer en el historial de Antigravity.",
   "Skip native Antigravity tool approvals": "Omitir aprobaciones de las herramientas nativas de Antigravity",
-  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "Se aplica a los nuevos turnos con acceso completo. Las herramientas nativas pueden actuar sin preguntar. Las herramientas de terminal de Tabby siguen usando las aprobaciones de Tabby."
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "Se aplica a los nuevos turnos con acceso completo. Las herramientas nativas pueden actuar sin preguntar. Las herramientas de terminal de Tabby siguen usando las aprobaciones de Tabby.",
+  "WorkBuddy（本机登录）": "WorkBuddy (inicio de sesión local)",
+  "WorkBuddy CLI 路径（可选，默认自动查找 codebuddy / cbc）": "Ruta de WorkBuddy CLI (opcional, busca codebuddy / cbc automáticamente por defecto)",
+  "留空沿用 CLI 默认；仅在 WorkBuddy 声明支持时填写可选值（如 enabled）。": "Déjalo vacío para usar el valor predeterminado de la CLI; introduce un valor (como enabled) solo si WorkBuddy lo anuncia.",
+  "WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.": "WorkBuddy usa tu inicio de sesión local de codebuddy CLI. Inicia sesión primero desde la CLI oficial. Tabby muestra sus propias conversaciones, aunque las transcripciones nativas también pueden aparecer en el historial de la CLI.",
+  "Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals.": "Las herramientas nativas de WorkBuddy y los hooks configurados permanecen desactivados; las acciones de terminal pasan por las herramientas y aprobaciones de Tabby."
 }

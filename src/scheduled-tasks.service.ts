@@ -11,6 +11,7 @@ import { TabbyTabToolsService } from './tab-tools'
 import { redactMemory } from './task-memory'
 import type { CodexModel } from './codex.service'
 import type { TaskModelCheck } from './model-probe'
+import { WORKBUDDY_ID } from './workbuddy-profile'
 
 class ProbeBudgetExceeded extends Error {}
 
@@ -65,8 +66,9 @@ export class ScheduledTasksService implements OnDestroy {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('定时任务工具参数必须是对象')
     if (args.modelCheck !== undefined) throw new Error('模型测试结果只能由插件实际测试生成')
     let result: any
-    if (name === 'scheduled_task_models') result = await this.availableModels(args.profileId ?? profileId, settings)
+    if (name === 'scheduled_task_models') result = await this.availableModels(args.profileId ?? (profileId === WORKBUDDY_ID ? '' : profileId), settings)
     else if (name === 'scheduled_task_create') {
+      if (profileId === WORKBUDDY_ID && args.profileId === undefined) throw new Error('WorkBuddy 暂不支持定时任务，请明确选择定时任务的模型连接')
       const overriding = ['profileId', 'model', 'reasoningEffort', 'selectionReason'].some(key => args[key] !== undefined)
       if (overriding) {
         const choice = await this.checkedModelChoice(await this.modelChoice(args, profileId, settings), settings, signal)
@@ -123,8 +125,13 @@ export class ScheduledTasksService implements OnDestroy {
     }
     return { profileId, model: model.trim(), reasoningEffort: reasoningEffort.trim(), reason }
   }
+  private supportedDefaultConnection () {
+    const connections = this.agents.modelConnections()
+    const defaultId = this.agents.defaultProfileId === WORKBUDDY_ID ? '' : this.agents.defaultProfileId
+    return connections.find(c => c.profileId === defaultId)
+  }
   private defaultModelChoice (): ModelChoice {
-    const connection = this.agents.modelConnections().find(c => c.profileId === this.agents.defaultProfileId)
+    const connection = this.supportedDefaultConnection()
     if (!connection) throw new Error('插件默认模型连接已移除，无法回退')
     return { profileId: connection.profileId, model: connection.model, reasoningEffort: connection.reasoningEffort, reason: '使用插件默认模型' }
   }
@@ -221,7 +228,7 @@ export class ScheduledTasksService implements OnDestroy {
         const preferred: ModelChoice = previousFallback
           ? { profileId: previousFallback.requestedProfileId, model: previousFallback.requestedModel, reasoningEffort: previousFallback.requestedReasoningEffort, reason: `重新验证任务首选模型。此前选模说明：${task.modelSelectionReason || ''}` }
           : { profileId: task.profileId, model: task.settings.model, reasoningEffort: task.settings.reasoningEffort, reason: task.modelSelectionReason || '沿用任务保存的模型' }
-        const defaults = this.agents.modelConnections().find(c => c.profileId === this.agents.defaultProfileId)
+        const defaults = this.supportedDefaultConnection()
         if (task.modelSelectionReason || !defaults || preferred.profileId !== defaults.profileId || preferred.model !== defaults.model || preferred.reasoningEffort !== defaults.reasoningEffort) {
           await this.store.mutateRun(claim.run.id, this.owner, run => { delete run.modelCheck; run.summary = '正在测试任务模型，尚未开始任务操作' })
           const choice = await this.checkedModelChoice(preferred,

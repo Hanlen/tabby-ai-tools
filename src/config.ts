@@ -30,6 +30,10 @@ export interface AgentSettings {
   antigravityModel?: string
   antigravityReasoningEffort?: string
   antigravityThreads?: Record<string, string>
+  workbuddyExecutable?: string
+  workbuddyModel?: string
+  workbuddyReasoningEffort?: string
+  workbuddyThreads?: Record<string, string>
   executable: string
   cwd: string
   model: string
@@ -61,6 +65,10 @@ export class CodexConfigProvider extends ConfigProvider {
       antigravityModel: '',
       antigravityReasoningEffort: '',
       antigravityThreads: { __nonStructural: true } as unknown as NonNullable<AgentSettings['antigravityThreads']>,
+      workbuddyExecutable: '',
+      workbuddyModel: '',
+      workbuddyReasoningEffort: '',
+      workbuddyThreads: { __nonStructural: true } as unknown as NonNullable<AgentSettings['workbuddyThreads']>,
       cwd: '',
       model: '',
       reasoningEffort: '',

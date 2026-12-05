@@ -26,6 +26,7 @@ import { inspectClaudeCode, resolveClaudeExecutable } from './claude-code-client
 import { COMPLEXITY_LABELS, defaultTaskRouting, nativeTaskRoute, readTaskRouting, TASK_COMPLEXITIES, TaskComplexity, TaskRouteTarget, TaskRoutingPolicy } from './task-routing'
 import { CLAUDE_CODE_ID } from './claude-code-profile'
 import { ANTIGRAVITY_ID } from './antigravity-profile'
+import { WORKBUDDY_ID } from './workbuddy-profile'
 import * as path from 'path'
 
 @Component({ host: { class: 'ai-tools-settings-host' }, template: require('./settings.pug'), styles: [require('./settings.css')] })
@@ -457,6 +458,7 @@ export class CodexSettingsComponent implements OnDestroy {
   get profiles (): ApiProfile[] { const saved = this.settings.apiProfiles || []; return [...saved, ...[...this.drafts.values()].filter(p => !saved.some(s => s.id === p.id))] }
   get claudeCodeSelected (): boolean { return this.selectedProfileId === CLAUDE_CODE_ID }
   get antigravitySelected (): boolean { return this.selectedProfileId === ANTIGRAVITY_ID }
+  get workbuddySelected (): boolean { return this.selectedProfileId === WORKBUDDY_ID }
   get selectedProfile (): ApiProfile | undefined {
     const profile = this.profiles.find(profile => profile.id === this.selectedProfileId)
     if (!profile) return undefined
@@ -472,7 +474,7 @@ export class CodexSettingsComponent implements OnDestroy {
       migrated = true
     }
     if (migrated) this.save()
-    this.selectedProfileId = this.settings.defaultProfileId === CLAUDE_CODE_ID || this.settings.defaultProfileId === ANTIGRAVITY_ID
+    this.selectedProfileId = this.settings.defaultProfileId === CLAUDE_CODE_ID || this.settings.defaultProfileId === ANTIGRAVITY_ID || this.settings.defaultProfileId === WORKBUDDY_ID
       ? this.settings.defaultProfileId
       : this.profiles.find(profile => profile.id === this.settings.defaultProfileId)?.id || this.profiles[0]?.id || ''
     this.scheduleSubscription = this.schedules?.changes$.subscribe(data => this.zone.run(() => {
@@ -628,7 +630,7 @@ export class CodexSettingsComponent implements OnDestroy {
   }
   trackProfile (_index: number, profile: ApiProfile): string { return profile.id }
   setDefault (id: string): void {
-    if (id && id !== CLAUDE_CODE_ID && id !== ANTIGRAVITY_ID && !this.persistedProfiles.some(p => p.id === id)) return
+    if (id && id !== CLAUDE_CODE_ID && id !== ANTIGRAVITY_ID && id !== WORKBUDDY_ID && !this.persistedProfiles.some(p => p.id === id)) return
     this.settings.defaultProfileId = id
     this.save()
   }

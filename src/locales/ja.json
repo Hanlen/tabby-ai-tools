@@ -1208,5 +1208,10 @@
   "Run this command in a local terminal to sign in to your system Claude Code CLI, then check login here.": "ローカル端末でこのコマンドを実行して Claude Code CLI にログインし、ここで確認してください。",
   "Antigravity uses your system CLI login. The sidebar lists Tabby conversations, which may also appear in Antigravity history.": "Antigravity はローカル CLI のログインを使います。サイドバーに表示される Tabby の会話は、Antigravity の履歴にも表示される場合があります。",
   "Skip native Antigravity tool approvals": "Antigravity のネイティブツールの承認を省略",
-  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "フルアクセスでの新しいターンに適用されます。ネイティブツールは確認なしで動作できます。Tabby の端末ツールには引き続き Tabby の承認が適用されます。"
+  "Applies to new turns with Full access. Native tools can act without prompting. Tabby terminal tools still use Tabby approvals.": "フルアクセスでの新しいターンに適用されます。ネイティブツールは確認なしで動作できます。Tabby の端末ツールには引き続き Tabby の承認が適用されます。",
+  "WorkBuddy（本机登录）": "WorkBuddy（ローカルログイン）",
+  "WorkBuddy CLI 路径（可选，默认自动查找 codebuddy / cbc）": "WorkBuddy CLI パス（任意、既定で codebuddy / cbc を自動検出）",
+  "留空沿用 CLI 默认；仅在 WorkBuddy 声明支持时填写可选值（如 enabled）。": "空欄で CLI の既定値を使用します。WorkBuddy がサポートを宣言している場合のみ値（例: enabled）を入力してください。",
+  "WorkBuddy uses your local codebuddy CLI login. Sign in through the vendor CLI first. Tabby lists its own conversations, while native transcripts may also appear in CLI history.": "WorkBuddy はローカルの codebuddy CLI ログインを使用します。先に公式 CLI でログインしてください。Tabby は独自の会話のみ一覧表示しますが、ネイティブ履歴にも記録が残る場合があります。",
+  "Native WorkBuddy tools and configured hooks stay disabled; terminal actions run through Tabby tools and approvals.": "WorkBuddy の組み込みツールと設定済み hooks は無効のままとなり、ターミナル操作は Tabby のツールと承認を通じて実行されます。"
 }

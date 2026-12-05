@@ -71,6 +71,7 @@
 | **ChatGPT 订阅 → Codex CLI** | 安装 Codex CLI，运行 `codex login`，用有 Codex 权限的 ChatGPT 账号登录，然后选择 **Codex（本机登录）**。此模式使用 ChatGPT 账号权益。 [Codex 登录说明](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT 套餐权益](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code 本机登录** | 安装 Claude Code。在 AI Tools 选择 **Tabby 会话（复用本机 Claude Code 登录）**，或为独立空间生成官方登录命令。保存空间后空闲重连。 [Claude Code 配置](docs/claude-code.md) |
 | **Antigravity 本机登录** | 安装 Google Antigravity CLI，在本机运行 `agy acp --login` 后选择 **Antigravity（本机登录）**。CLI 路径留空时，即使 Tabby 的 `PATH` 缺少官方安装目录，也能自动找到。模型和推理强度留空时沿用 CLI 默认值。模型列表缓存 30 分钟。**完全访问**模式可手动开启原生工具免审批。 [Antigravity 配置](docs/antigravity.md) |
+| **WorkBuddy 本机登录** | 安装 WorkBuddy Code CLI（`codebuddy` / `cbc`），通过官方 CLI 在本机完成登录，再选择 **WorkBuddy（本机登录）**。路径留空自动查找 `PATH`、`~/.local/bin`、`%LOCALAPPDATA%\codebuddy\bin` 及用户 npm 目录。CLI 内置工具与 hooks 保持禁用，终端操作经 Tabby MCP 工具和审批执行。 [WorkBuddy 配置](docs/workbuddy.md) |
 | **OpenAI、DeepSeek、GLM、Claude API** | 在 AI Tools 添加对应供应商，填写 API Key 和模型 ID。 |
 | **Kimi、阿里云 Coding Plan 或自定义服务** | 选择供应商预设，或填写自定义服务地址和模型。 [Coding Plan 配置](docs/coding-plans.md) · [Pi 和自定义连接](docs/pi.md) |
 

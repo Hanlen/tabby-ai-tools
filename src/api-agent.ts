@@ -61,7 +61,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
   constructor (readonly profile: ApiProfile, private store: AgentStore, private getKey: () => Promise<string>, readonly sessionSpace?: NativeSessionSpace) { super() }
   protected get hasActiveTurns (): boolean { return this.running.size > 0 }
   get isConnected (): boolean { return this.connected }
-  private get needsSessionLock (): boolean { return !!this.sessionSpace?.native || this.profile.runtime === 'claude-code' || this.profile.runtime === 'antigravity' }
+  private get needsSessionLock (): boolean { return !!this.sessionSpace?.native || this.profile.runtime === 'claude-code' || this.profile.runtime === 'antigravity' || this.profile.runtime === 'workbuddy' }
 
   async connect (_settings: AgentSettings): Promise<void> {
     if (!this.profile.model.trim()) throw new Error('请先在 AI Tools 设置中填写模型 ID')
@@ -138,6 +138,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
         interrupted = true
         if (this.profile.runtime === 'claude-code') delete session.claudeSession
         if (this.profile.runtime === 'antigravity') delete session.antigravitySession
+        if (this.profile.runtime === 'workbuddy') delete session.workbuddySession
         session.messages.push({ role: 'user', content: '上一回合因应用退出而中断。可能已有终端操作发生，请先读取终端核对实际状态，禁止自动重放之前的命令。已记录的操作：\n' + turn.items.filter(item => item.type === 'commandExecution').map(item => item.command + '\n' + item.aggregatedOutput).join('\n').slice(-12000) })
       }
       if (interrupted && this.needsSessionLock) session.updatedAt = Math.max(Date.now(), session.updatedAt + 1)
@@ -375,7 +376,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
       if (TABBY_MUTATIONS.has(call.name)) {
         if (settings.sandbox === 'read-only') throw new Error('只读模式禁止终端输入与控件操作')
         if (settings.approvalPolicy !== 'never') {
-          const approval = await this.ask(session.id, 'item/commandExecution/requestApproval', { reason: `${this.profile.runtime === 'claude-code' ? 'Claude Code' : 'API Agent'} 请求执行 ${call.name}：\n${JSON.stringify(args)}\n终端操作使用该终端账户权限。` }, signal)
+          const approval = await this.ask(session.id, 'item/commandExecution/requestApproval', { reason: `${this.profile.runtime === 'claude-code' ? 'Claude Code' : this.profile.runtime === 'workbuddy' ? 'WorkBuddy' : 'API Agent'} 请求执行 ${call.name}：\n${JSON.stringify(args)}\n终端操作使用该终端账户权限。` }, signal)
           if (approval.decision !== 'accept') throw new Error('用户拒绝执行此操作')
         }
       }
