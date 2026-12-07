@@ -386,6 +386,8 @@ C:\Users\用户名\AppData\Local\OpenAI\Codex\bin
 
 出现 `Codex app-server exited (1)` 时，侧栏会同时显示实际启动路径和 CLI 的错误输出。可在终端运行 `codex app-server --listen stdio://` 查看相同安装的启动错误；命令启动后等待输入是正常现象，按 Ctrl+C 退出。路径、Codex 配置和安装问题应以错误输出为准。
 
+从 1.3.2 起，Codex 断线后点击「发送」会先重连并恢复面板原来的会话。恢复失败或原回合仍在运行时，草稿会保留。Codex 账号状态查询若返回 `workspace routing discovery timed out`，Tabby 会在同一连接上自动重试一次。持续超时时，侧栏会显示账号状态检查失败，并保留原始错误。此前已提交的回合不会自动重新发送。 [版本说明](releases/1.3.2.md)
+
 本地安装后请在 **已安装插件** 中查看；**可用插件** 列表来自 npm 搜索，未发布到 npm 的本地包不会出现在该列表。
 
 

@@ -428,6 +428,102 @@ test('connection stays pending until the thread and history are ready', async ()
   assert.equal(panel.threadId, 'thread-1')
 })
 
+function disconnectedCodexPanel () {
+  const cwd = '/project'
+  const threadId = 'saved-thread'
+  const calls = []
+  const state = { history: 'idle', account: { account: { type: 'chatgpt' } } }
+  const settings = { executable: '', cwd, threads: { [cwd]: 'other-panel-thread' } }
+  const client = {
+    isConnected: false,
+    async request (method, params) {
+      calls.push(method)
+      if (method === 'account/read') {
+        assert.deepEqual(params, { refreshToken: false })
+        if (state.accountError) throw state.accountError
+        return state.account
+      }
+      if (method === 'thread/read') {
+        assert.equal(params.threadId, threadId)
+        if (state.historyError) throw state.historyError
+        return { thread: { status: { type: state.history }, historyMode: 'paginated' } }
+      }
+      if (method === 'thread/turns/list') return { data: [] }
+      assert.fail(`Unexpected RPC ${method}`)
+    },
+  }
+  const backend = {
+    client,
+    sessionSpace: { engine: 'codex', key: 'private:codex', native: '/private/codex' },
+    signIn: async () => assert.fail('No automatic sign-in'),
+    connect: async () => {
+      calls.push('connect')
+      if (state.connectError) throw state.connectError
+      client.isConnected = true
+    },
+    resumeThread: async (id, directory, config) => {
+      calls.push('resume')
+      assert.equal(id, threadId)
+      assert.equal(directory, cwd)
+      assert.equal(config.executable, '')
+      return id
+    },
+    getGoal: async () => null,
+    setGoal: async () => calls.push('goal'),
+    startTurn: async (id, text) => {
+      calls.push('start')
+      assert.equal(id, threadId)
+      assert.equal(text, 'next task')
+      return 'new-turn'
+    },
+    steer: async () => assert.fail('Recovery must never steer a restored turn'),
+  }
+  const panel = new CodexPanelComponent({ store: { codexAgent: settings }, save: async () => {} }, backend,
+    { run: callback => callback() }, { findSource: async () => undefined }, fakeTabTools)
+  Object.assign(panel, { loading: false, connected: true, threadId, cwd, prompt: 'next task' })
+  return { panel, client, state, calls }
+}
+
+test('sending after transport loss reopens the panel thread and submits the draft once', async () => {
+  const { panel, calls } = disconnectedCodexPanel()
+  await Promise.all([panel.send(), panel.send()])
+  assert.deepEqual(calls, ['connect', 'account/read', 'resume', 'thread/read', 'thread/turns/list', 'goal', 'start'])
+  assert.equal(panel.turnId, 'new-turn')
+  assert.equal(panel.prompt, '')
+})
+
+test('recovering an active Codex thread keeps the draft even without a current turn in history', async () => {
+  const { panel, state, calls } = disconnectedCodexPanel()
+  state.history = 'active'
+  await panel.send()
+  assert.equal(panel.connected, true)
+  assert.equal(panel.busy, true)
+  assert.equal(panel.turnId, '')
+  assert.equal(panel.prompt, 'next task')
+  assert.ok(!calls.includes('goal') && !calls.includes('start'))
+})
+
+test('send recovery distinguishes connection, account, and history failures and retains the exact draft', async () => {
+  const { panel, state, calls } = disconnectedCodexPanel()
+  panel.prompt = '  next task  '
+  state.connectError = new Error('launcher unavailable')
+  await panel.send()
+  assert.equal(panel.status, '连接失败：launcher unavailable')
+  delete state.connectError
+  state.accountError = new Error('workspace routing discovery timed out')
+  await panel.send()
+  assert.equal(panel.status, 'Codex 账号状态检查失败：workspace routing discovery timed out')
+  assert.equal(panel.authWarning, false)
+  assert.ok(!calls.includes('resume'))
+  delete state.accountError
+  state.historyError = new Error('saved history unavailable')
+  await panel.send()
+  assert.equal(panel.status, '会话恢复失败：saved history unavailable')
+  assert.equal(panel.threadId, 'saved-thread')
+  assert.equal(panel.prompt, '  next task  ')
+  assert.ok(!calls.includes('goal') && !calls.includes('start'))
+})
+
 test('reconnect renders recovered CLI status and real failures without waiting for a message', async () => {
   const settings = { executable: '', cwd: '/project', threads: { '/project': 'saved-thread' } }
   let failure

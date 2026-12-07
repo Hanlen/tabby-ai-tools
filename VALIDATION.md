@@ -1,3 +1,11 @@
+# 1.3.2 validation
+
+The stdio fixtures reproduce both reported failure paths on 1.3.1. The release restores the original conversation before an explicit send, preserves the draft on recovery failure or an active turn, and submits one new turn after an idle recovery. The client retries a matching read-only account query once on the same transport and leaves unrelated requests running.
+
+The default Linux Codex 0.174.0 launcher and official Claude Code 2.1.332 were checked with isolated loopback model endpoints. Codex checks cover a dynamic tool round trip, reconnection to the original thread, stopping a turn, and a subsequent explicit send. Claude checks cover native MCP tools and resumption. Installation update races and stop behavior are also covered by automated fixtures.
+
+The release records local checks, scripts-enabled installation of the exact archive with no system Node on PATH, three-platform branch and tag CI, and the archive checksum. A live Windows desktop upgrade, real account behavior, and user SSH remain to be verified.
+
 # 1.3.0 validation
 
 Release checks cover the bundled skill, both TypeScript boundaries, production build, the regression suite, and a scripts-enabled installation of the verified archive with no system Node on PATH. The GitHub Release records the exact tarball checksum and the Linux, macOS, and Windows CI for the release commit and tag.

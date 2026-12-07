@@ -151,6 +151,61 @@ rl.on('line', line => {
 })
 `
 
+test('a read-only account routing timeout gets one retry on the same server', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-codex-account-recovery-'))
+  const executable = mockServer(dir, 'server', String.raw`
+let reads = 0
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line)
+  if (id === undefined) return
+  const reply = method === 'account/read' && {
+    code: params.unrelated ? -32601 : -32603,
+    message: 'workspace routing discovery timed out',
+  }
+  const error = reply && (++reads === 1 || params.persistent || params.unrelated || params.refreshToken)
+    ? reply : undefined
+  process.stdout.write(JSON.stringify({ id, error, result: { reads, pid: process.pid } }) + '\n')
+})
+`)
+  const client = new CodexClient()
+  t.after(async () => { await client.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+  await client.connect(executable)
+  const generation = client.generation
+  const initial = await client.request('ping')
+  const account = client.request('account/read', { refreshToken: false })
+  assert.equal((await client.request('thread/read', { threadId: 'other-panel' })).pid, initial.pid)
+  assert.deepEqual(await account, { reads: 2, pid: initial.pid })
+  await assert.rejects(client.request('account/read', { refreshToken: false, persistent: true }), /workspace routing discovery timed out/)
+  await assert.rejects(client.request('account/read', { refreshToken: false, unrelated: true }), { code: -32601 })
+  await assert.rejects(client.request('account/read', { refreshToken: true }), { code: -32603 })
+  assert.deepEqual(await client.request('ping'), { reads: 6, pid: initial.pid })
+  assert.equal(client.generation, generation)
+})
+
+test('account routing retry does not follow a replacement app-server', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-codex-account-replaced-'))
+  const executable = mockServer(dir, 'timing-out', String.raw`
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method } = JSON.parse(line)
+  if (id === undefined) return
+  if (method === 'account/read') {
+    process.stdout.write(JSON.stringify({ id, error: { code: -32603, message: 'workspace routing discovery timed out' } }) + '\n')
+    process.stdout.write(JSON.stringify({ method: 'fixture/rejected' }) + '\n')
+  } else process.stdout.write(JSON.stringify({ id, result: {} }) + '\n')
+})
+`)
+  const replacement = mockServer(dir, 'replacement', echoServer)
+  const client = new CodexClient()
+  t.after(async () => { await client.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+  await client.connect(executable)
+  const rejected = waitForEvent(client, 'fixture/rejected')
+  const account = assert.rejects(client.request('account/read', { refreshToken: false }), { code: -32603 })
+  await rejected
+  await client.connect(replacement)
+  await account
+  assert.equal(client.isConnected, true)
+})
+
 test('startup and panel share discovery when system space metadata arrives later', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-codex-startup-'))
   const client = new CodexClient()

@@ -402,9 +402,11 @@ export class CodexClient extends EventEmitter {
   }
 
   async request (method: string, params: any = {}, beforeSend?: () => void, recoveryTimeoutMs?: number): Promise<any> {
-    if (!this.ready) throw new Error('Codex app-server is not connected')
-    await this.ready
+    const ready = this.ready
+    if (!ready) throw new Error('Codex app-server is not connected')
+    await ready
     if (this.space?.native && (method === 'turn/start' || method === 'turn/steer')) await requirePrivateCodexLogin(this.space)
+    if (this.ready !== ready || !this.connected) throw new Error('Codex app-server connection changed before sending ' + method)
     // Admission is closed after a confirmed fault. The current turn may finish,
     // but another request must not start work on the invalid installation.
     if (this.fault && ['turn/start', 'turn/steer', 'thread/start', 'thread/resume'].includes(method)) throw new Error(`${this.fault.message}\nConnection recovery is pending or exhausted; no new task was sent.`)
@@ -416,11 +418,22 @@ export class CodexClient extends EventEmitter {
       }
     }
     beforeSend?.()
+    const child = this.process
     if (method === 'turn/start') this.activeTurns.add(params.threadId)
     try { return await this.requestRaw(method, params, recoveryTimeoutMs) } catch (error: any) {
       // A transport loss / timeout leaves execution unknown. Only a definite RPC
       // rejection establishes that this admission did not start a turn.
       if (method === 'turn/start' && error.rpcRejected) { this.activeTurns.delete(params.threadId); this.tryRecovery() }
+      // Codex can return this transient routing error after a successful handshake.
+      // Retry only the read on its original transport.
+      if (method === 'account/read' && params?.refreshToken === false && error.rpcRejected && error.code === -32603 &&
+          /^workspace routing discovery timed out\.?$/i.test(error.message.trim())) {
+        await new Promise(resolve => setTimeout(resolve, 750))
+        if (this.ready === ready && this.process === child && this.connected) {
+          beforeSend?.()
+          return this.requestRaw(method, params, recoveryTimeoutMs ?? 60_000)
+        }
+      }
       throw error
     }
   }

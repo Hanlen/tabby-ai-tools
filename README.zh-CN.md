@@ -16,7 +16,7 @@
 
 </div>
 
-**1.3.1 新功能。** 可通过官方本机 CLI 接入 WorkBuddy Code，复用已有的 Codex 或 Claude Code 登录并使用独立的 Tabby 会话列表，也可在收到命令的终端分屏内查看 AI 提交的命令。 [版本说明](docs/releases/1.3.1.md)
+**1.3.2 修复。** Codex 断线后发送消息会先恢复已保存的会话。恢复失败或上一回合仍在运行时，Tabby 会保留草稿。Codex 账号路由查询遇到指定超时会重试一次。 [版本说明](docs/releases/1.3.2.md)
 
 ## 主要功能
 

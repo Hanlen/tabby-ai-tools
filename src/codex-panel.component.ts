@@ -1662,7 +1662,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  async reconnect (preparedThreadId?: string, pendingDebug?: RoutingDebug): Promise<boolean> {
+  async reconnect (preparedThreadId?: string, pendingDebug?: RoutingDebug, resumeThreadId?: string): Promise<boolean> {
     this.resetModelPicker()
     this.cliConfiguration = this.currentCliConfiguration
     this.statusRequest++
@@ -1675,19 +1675,24 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.loading = true
     this.connected = false
     this.status = this.codex.client.isConnected ? '正在恢复会话…' : `正在连接 ${this.agentLabel}…`
+    let failureStatus = '连接失败'
     try {
       await this.codex.connect(this.settings)
       if (this.privateCodexLogin) {
+        failureStatus = 'Codex 账号状态检查失败'
         const auth = await this.codex.client.request('account/read', { refreshToken: false })
         this.codexSignedIn = auth?.account?.type === 'chatgpt'
         if (!this.codexSignedIn) throw new Error('Codex is not logged in to ChatGPT.')
       }
+      failureStatus = '会话恢复失败'
       this.status = '正在恢复会话…'
       this.cwd = this.cwd || this.settings.cwd || os.homedir()
       const savedId = this.settings.threads[this.cwd]
       const settings = this.settings
       const savedToolId = settings.tabToolThreads?.[this.cwd]
-      this.threadId = preparedThreadId || await this.codex.openThread(this.cwd, settings, savedId, notice => { recovery = notice })
+      this.threadId = preparedThreadId || (resumeThreadId
+        ? await this.codex.resumeThread(resumeThreadId, this.cwd, settings)
+        : await this.codex.openThread(this.cwd, settings, savedId, notice => { recovery = notice }))
       const id = this.threadId
       try {
         const goal = await this.codex.getGoal(id)
@@ -1723,9 +1728,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.status = recovery === 'new-session' ? '新会话已创建' : upgraded && !recovery ? '已创建支持访问所有 Tabby 标签的新会话' : this.busy ? '已恢复正在执行的任务' : this.goalStatus === 'active' ? '已恢复未完成任务' : '就绪'
       return true
     } catch (error: any) {
-      const serverConnected = this.codex.client.isConnected
       this.connected = false
-      this.status = `${serverConnected ? '会话恢复失败' : '连接失败'}：${error.message}`
+      this.status = `${this.codex.client.isConnected ? failureStatus : '连接失败'}：${error.message}`
       this.connectionError = this.status
       this.warnAuthentication(error)
       return false
@@ -1779,8 +1783,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
     const lastTurn = turns[turns.length - 1]
     const runtimeState = history.thread.status?.type
-    const busy = lastTurn?.status === 'inProgress' && (!runtimeState || runtimeState === 'active')
-    return { latestTurnStatus: lastTurn?.status, entries, busy, turnId: busy ? lastTurn.id : '', notice, tokenUsage: history.thread.tokenUsage }
+    const busy = runtimeState === 'active' || (!runtimeState && lastTurn?.status === 'inProgress')
+    return { latestTurnStatus: lastTurn?.status, entries, busy, turnId: busy && lastTurn?.status === 'inProgress' ? lastTurn.id : '', notice, tokenUsage: history.thread.tokenUsage }
   }
 
   private inlineHistoryImages (item: any): ChatImage[] {
@@ -1806,7 +1810,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.resetPromptHistory()
     this.sendNotice = ''
     this.entries = history.entries
-    this.navigationTurnId = history.turnId || [...history.entries].reverse().find(entry => entry.kind === 'user')?.turnId || ''
+    this.navigationTurnId = history.busy ? history.turnId : [...history.entries].reverse().find(entry => entry.kind === 'user')?.turnId || ''
     this.latestTurnStatus = history.latestTurnStatus || ''
     this.busy = history.busy
     this.turnId = history.turnId
@@ -2013,8 +2017,30 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       reasoningEffort: route.target.reasoningEffort, routedModel: route.target, routedSignal: job?.controller.signal, checkRoutedDispatch: admit }
   }
 
+  private get needsCodexSessionRecovery (): boolean {
+    return !this.apiMode && (this.codex.client.isConnected === false || !this.connected && !!this.connectionError)
+  }
+
+  private async recoverSessionBeforeSend (debug?: RoutingDebug): Promise<boolean> {
+    const backend = this.codex
+    const threadId = this.threadId
+    this.updateRoutingDebug(debug, { status: '正在恢复会话…' })
+    if (!await this.reconnect(undefined, debug, threadId) || !this.threadId) {
+      this.updateRoutingDebug(debug, { error: redactMemory(this.status, 500) })
+      return false
+    }
+    if (this.panelDestroyed || this.loading || this.connectionSelectionPending || this.codex !== backend ||
+        this.codex.client.isConnected === false) return false
+    if (this.busy || threadId && threadId !== this.threadId) {
+      this.updateRoutingDebug(debug, { status: this.status })
+      return false
+    }
+    return true
+  }
+
   async send (): Promise<void> {
-    let text = this.prompt.trim()
+    const draft = this.prompt
+    let text = draft.trim()
     let remember = false
     let selectedWorkflow: TaskWorkflow | undefined
     const selected = this.selectedModelAttachments
@@ -2062,13 +2088,18 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       return
     }
     const debug = this.beginRoutingDebug(text)
+    if (this.retryState) {
+      this.updateRoutingDebug(debug, { status: '正在等待模型重试…' })
+      return
+    }
+    if (!this.threadId || this.needsCodexSessionRecovery) {
+      if (!await this.recoverSessionBeforeSend(debug)) return
+      if (this.prompt !== draft || this.selectedModelAttachments.length !== selected.length ||
+          selected.some(file => !this.selectedAttachmentIds.has(file.id))) return
+    }
     if (this.privateCodexLogin && !this.codexSignedIn && !this.busy) {
       this.warnAuthentication(new Error('Codex is not logged in to ChatGPT.'))
       this.updateRoutingDebug(debug, { error: this.t('请先登录 ChatGPT') })
-      return
-    }
-    if (this.retryState) {
-      this.updateRoutingDebug(debug, { status: '正在等待模型重试…' })
       return
     }
     this.sendNotice = ''
@@ -2138,13 +2169,6 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
 
   private async submitTask (text: string, remember: boolean, selectedWorkflow: TaskWorkflow | undefined, routing?: RoutingTask, debug?: RoutingDebug,
     attached?: { payload: ModelAttachment[]; check: () => void; accepted: (turnId: string, entry: ChatEntry) => Promise<void>; emptyPrompt?: boolean }): Promise<void> {
-    if (!this.threadId) {
-      this.updateRoutingDebug(debug, { status: '正在恢复会话…' })
-      if (!await this.reconnect(undefined, debug) || !this.threadId) {
-        this.updateRoutingDebug(debug, { error: redactMemory(this.status, 500) })
-        return
-      }
-    }
     // Finish a completed recording before a follow-up goal can discard its run.
     if (!this.busy && this.goalStatus !== 'active' && this.latestTurnStatus === 'completed' && this.agents?.memory?.activeLibrary?.token(this.threadId)) await this.refreshGoal()
     let prepared: Awaited<ReturnType<CodexPanelComponent['prepareTaskRoute']>> | undefined
@@ -2289,7 +2313,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async continueTask (): Promise<void> {
-    if (!this.threadId || this.connectionSelectionPending || this.busy || this.routingTask || this.attachmentSending) return
+    if (!this.threadId || this.connectionSelectionPending || this.loading || this.busy || this.routingTask || this.attachmentSending) return
+    if (this.needsCodexSessionRecovery && (!await this.recoverSessionBeforeSend() || this.goalStatus !== 'active')) return
     if (this.privateCodexLogin && !this.codexSignedIn) {
       this.warnAuthentication(new Error('Codex is not logged in to ChatGPT.'))
       return

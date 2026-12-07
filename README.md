@@ -16,7 +16,7 @@
 
 </div>
 
-**New in 1.3.1.** Connect WorkBuddy Code using its official local CLI, use separate Tabby conversation lists with your existing Codex or Claude Code login, and see AI-submitted commands in the terminal pane that receives them. [What's new](docs/releases/1.3.1.md)
+**Fixed in 1.3.2.** Sending after a Codex disconnect restores the saved conversation first. Tabby keeps the draft if recovery fails or the previous turn is still active. It retries a transient Codex account routing timeout once. [Release notes](docs/releases/1.3.2.md)
 
 ## Features
 

@@ -1,4 +1,5 @@
 {
+  "Codex 账号状态检查失败": "No se pudo comprobar el estado de la cuenta de Codex",
   "上一会话的任务阻塞了恢复，已打开新会话。可在历史中查看原会话。": "Una tarea de la sesión anterior impidió recuperarla, por lo que se abrió una sesión nueva. Puedes consultar la sesión anterior en el historial.",
   "上次任务已中断，聊天历史已恢复。": "La tarea anterior se interrumpió y se recuperó el historial de la conversación.",
   "关闭调试面板": "Cerrar panel de depuración",
