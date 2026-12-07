@@ -84,6 +84,7 @@ export interface AgentBackend {
   signOut?(): Promise<void>
   openThread(cwd: string, settings: AgentSettings, savedId?: string, onRecovery?: (notice: SessionRecoveryNotice) => void): Promise<string>
   resumeThread(threadId: string, cwd: string, settings: AgentSettings): Promise<string>
+  resumeExistingThread?(threadId: string, cwd: string, settings: AgentSettings): Promise<string>
   listSessions(cwd: string, cursor?: string | null): Promise<SessionPage>
   listModels(): Promise<CodexModel[]>
   exportContext?(threadId: string): Promise<AgentContext>

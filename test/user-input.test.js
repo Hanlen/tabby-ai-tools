@@ -461,7 +461,7 @@ function disconnectedCodexPanel () {
       if (state.connectError) throw state.connectError
       client.isConnected = true
     },
-    resumeThread: async (id, directory, config) => {
+    resumeExistingThread: async (id, directory, config) => {
       calls.push('resume')
       assert.equal(id, threadId)
       assert.equal(directory, cwd)

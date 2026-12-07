@@ -236,8 +236,7 @@ export class CodexService {
     this.rememberThreadConfiguration(result, settings)
     if (!settings.tabToolThreads) settings.tabToolThreads = {}
     settings.tabToolThreads[cwd] = result.thread.id
-    if (!settings.tabToolVersions) settings.tabToolVersions = {}
-    settings.tabToolVersions[result.thread.id] = TABBY_TOOL_VERSION
+    settings.tabToolVersions = { ...settings.tabToolVersions, [result.thread.id]: TABBY_TOOL_VERSION }
     return result.thread.id
   }
 
@@ -302,7 +301,11 @@ export class CodexService {
     return models
   }
 
-  async resumeThread (threadId: string, cwd: string, settings: AgentSettings, recovery?: { onRecovery?: (notice: SessionRecoveryNotice) => void }): Promise<string> {
+  resumeExistingThread (threadId: string, cwd: string, settings: AgentSettings): Promise<string> {
+    return this.resumeThread(threadId, cwd, settings, { preserveThread: true })
+  }
+
+  async resumeThread (threadId: string, cwd: string, settings: AgentSettings, recovery?: { onRecovery?: (notice: SessionRecoveryNotice) => void; preserveThread?: boolean }): Promise<string> {
     const snapshot = await this.checkOwnership(threadId, cwd)
     const context = await this.contextStore?.loadCodexContext(threadId)
     const params: any = { threadId, cwd, approvalPolicy: settings.approvalPolicy, sandbox: settings.sandbox, excludeTurns: true,
@@ -325,7 +328,7 @@ export class CodexService {
           if (!this.client.isConnected || this.client.generation !== generation || this.activeTurns.has(threadId)) throw error
           continue
         }
-        if (/not found|no rollout|not materialized/i.test(String(error.message))) {
+        if (!recovery?.preserveThread && /not found|no rollout|not materialized/i.test(String(error.message))) {
           const inherited = await this.contextStore?.loadCodexContext(threadId)
           if (inherited) return this.importContext(inherited, cwd, settings)
         }
@@ -336,9 +339,9 @@ export class CodexService {
     this.rememberThreadConfiguration(result, settings)
     this.threadCwds.set(result.thread.id, cwd)
     if (result.thread.status?.type === 'idle') this.activeTurns.delete(result.thread.id)
-    // dynamicTools can only be registered at thread/start. Preserve the transcript
-    // and goal when upgrading a pre-capabilities thread, without starting inference.
-    if (this.contextStore && settings.tabToolVersions?.[threadId] !== TABBY_TOOL_VERSION) {
+    // Send recovery keeps the live panel's conversation and its registered tools.
+    // An ordinary resume may upgrade a pre-capabilities thread by copying context.
+    if (!recovery?.preserveThread && this.contextStore && settings.tabToolVersions?.[threadId] !== TABBY_TOOL_VERSION) {
       let context: AgentContext
       try { context = await this.exportContext(threadId) } catch (error) {
         if (!(error instanceof BusyCodexThread) || !recovery) throw error

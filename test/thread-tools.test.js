@@ -28,6 +28,11 @@ test('old threads are upgraded and new threads retain Tabby tools on resume', as
     return { thread: { id: 'tool-thread' } }
   }
   const settings = { model: '', approvalPolicy: 'on-request', sandbox: 'workspace-write', threads: { '/project': 'old-thread' } }
+  let persistedVersions
+  Object.defineProperty(settings, 'tabToolVersions', {
+    get: () => persistedVersions || {},
+    set: value => { persistedVersions = value },
+  })
   assert.equal(await service.openThread('/project', settings, 'old-thread'), 'tool-thread')
   assert.equal(calls[0].method, 'thread/start')
   assert.equal(calls[0].params.dynamicTools[0].name, 'tabby_tabs')
@@ -35,6 +40,7 @@ test('old threads are upgraded and new threads retain Tabby tools on resume', as
   assert.equal(calls[0].params.dynamicTools[1].name, 'tabby_tasks')
   assert.ok(calls[0].params.dynamicTools[1].tools.some(tool => tool.name === 'scheduled_task_create'))
   assert.equal(settings.tabToolThreads['/project'], 'tool-thread')
+  assert.equal(persistedVersions['tool-thread'], 6)
   assert.equal(await service.openThread('/project', settings, 'tool-thread'), 'tool-thread')
   assert.equal(calls[1].method, 'thread/resume')
   assert.equal(calls[1].params.excludeTurns, true)
@@ -346,6 +352,11 @@ test('resuming a pre-capabilities thread preserves context and upgrades tools wi
     throw new Error(`Unexpected request ${method}`)
   }
   const settings = { model: '', sandbox: 'workspace-write', approvalPolicy: 'on-request', tabToolThreads: { '/project': 'old' } }
+  assert.equal(await service.resumeExistingThread('old', '/project', settings), 'old')
+  assert.deepEqual(calls.map(call => call.method), ['thread/resume'])
+  assert.equal(settings.tabToolThreads['/project'], 'old')
+  assert.equal(saved.size, 0)
+  calls.length = 0
   assert.equal(await service.resumeThread('old', '/project', settings), 'upgraded')
   assert.equal(saved.get('upgraded').context.messages[0].content, transcript[0].content)
   assert.ok(saved.get('upgraded').context.messages.some(m => m.content === 'Server is running'))

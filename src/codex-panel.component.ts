@@ -760,7 +760,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   })
   private readonly onConnected = () => this.zone.run(() => {
     if (this.status.startsWith('连接中断')) this.status = 'Codex 已重新连接，正在恢复会话…'
-    if (!this.loading) void this.reconnect()
+    if (!this.loading) void this.reconnect(undefined, undefined, this.apiMode ? undefined : this.threadId)
   })
   private readonly onRecovered = () => this.zone.run(() => {
     this.connected = true
@@ -1690,9 +1690,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       const savedId = this.settings.threads[this.cwd]
       const settings = this.settings
       const savedToolId = settings.tabToolThreads?.[this.cwd]
-      this.threadId = preparedThreadId || (resumeThreadId
-        ? await this.codex.resumeThread(resumeThreadId, this.cwd, settings)
-        : await this.codex.openThread(this.cwd, settings, savedId, notice => { recovery = notice }))
+      if (preparedThreadId) this.threadId = preparedThreadId
+      else if (resumeThreadId && this.codex.resumeExistingThread) this.threadId = await this.codex.resumeExistingThread(resumeThreadId, this.cwd, settings)
+      else this.threadId = await this.codex.openThread(this.cwd, settings, savedId, notice => { recovery = notice })
       const id = this.threadId
       try {
         const goal = await this.codex.getGoal(id)
