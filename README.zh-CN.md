@@ -1,22 +1,60 @@
 <div align="center">
 
+<img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/terminal-bot.png?v=20261210" alt="Tabby AI Tools 终端机器人图标" width="72" height="72">
+
 <h1>Tabby AI Tools</h1>
-<p>在 Tabby 的 AI 侧栏操作本地和 SSH 终端，从执行一条命令到协作处理多台服务器。</p>
+<p>在 Tabby 的 AI 侧栏运行命令、读取结果，协调本地和 SSH 终端完成同一项任务。</p>
 
 [![最新版本](https://img.shields.io/github/v/release/Hanlen/tabby-ai-tools?style=flat-square)](https://github.com/Hanlen/tabby-ai-tools/releases/latest)
 [![支持平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-5b5bf7?style=flat-square)](#快速开始)
 [![许可证](https://img.shields.io/github/license/Hanlen/tabby-ai-tools?style=flat-square)](LICENSE)
 
-[主要功能](#主要功能) · [操作演示](#操作演示) · [快速开始](#快速开始) · [模型连接](#模型连接) · [使用指南](docs/guide.md) · [发布说明](https://github.com/Hanlen/tabby-ai-tools/releases) · [English](README.md)
+[操作演示](#操作演示) · [快速开始](#快速开始) · [主要功能](#主要功能) · [模型连接](#模型连接) · [使用指南](docs/guide.md) · [发布说明](https://github.com/Hanlen/tabby-ai-tools/releases) · [English](README.md)
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/robot-multitask.png">
-  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/robot-multitask.gif" alt="小机器人正在协调多个终端的工作" width="176" height="88">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/robot-multitask.png?v=20261210">
+  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/robot-multitask.gif?v=20261210" alt="机器人在 Staging SSH 终端检查服务，在 App SSH 终端读取日志，再把结果写入本地报告。" width="640">
 </picture>
+<br>
+<sub>多终端协作示意</sub>
 
 </div>
 
-**1.3.2 修复。** Codex 断线后发送消息会先恢复已保存的会话。恢复失败或上一回合仍在运行时，Tabby 会保留草稿。Codex 账号路由查询遇到指定超时会重试一次。 [版本说明](docs/releases/1.3.2.md)
+## 操作演示
+
+### 让 AI 协调两个终端
+
+在 Tabby 打开两个终端，让 **AI Tools** 在两边传递文件并核对副本。
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/two-terminal-demo.png">
+  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/two-terminal-demo.gif" alt="Tabby 侧栏将 brief.md 从终端 1 复制到终端 2，再将 checks.txt 从终端 2 复制回终端 1，并验证两份副本。" width="1100">
+</picture>
+
+*这段 Tabby 实录使用本地测试后端。AI 将 `brief.md` 从 Tab 1 复制到 Tab 2，将 `checks.txt` 复制回来，并核对两份副本。*
+
+<details>
+<summary>在 SSH 终端运行并核验命令</summary>
+
+先在 Tabby 打开一个 SSH 标签页，再打开 **AI Tools**。发送下面的指令，把 `staging` 换成你的 SSH 标签页名称。若出现审批，确认后执行。
+
+> 在 `staging` SSH 标签页执行 `pwd`，然后告诉我结果。
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/ssh-command-demo.png">
+  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/ssh-command-demo.gif" alt="用户在 AI Tools 发出指令，Tabby 在 staging 的 SSH Shell 执行 ./check-health，读回并报告 HTTP 200。" width="1080">
+</picture>
+
+*实录通过 Tabby 的真实 SSH 连接在回环测试服务器上执行 `./check-health`。侧栏使用本地测试后端，从 Shell 读回 HTTP 200 并报告结果。*
+
+</details>
+
+## 快速开始
+
+1. 在 [Tabby](https://github.com/Eugeny/tabby) 打开 **设置 → 插件**，安装 `tabby-ai-tools` 后重启。
+2. 点击机器人图标打开 **AI Tools**。选择已有连接，或在 **设置 → AI Tools → 连接与模型** 中添加。
+3. 打开需要使用的终端，在侧栏描述任务，按 **Ctrl+Enter** 或 **Cmd+Enter** 发送。
+4. 侧栏空闲时，点击顶部的 **新会话** 开始新对话。输入 `/resume` 可回到之前的会话。
 
 ## 主要功能
 
@@ -30,53 +68,21 @@
 - **查看记录并恢复会话。** 在目标终端内查看 AI 提交的命令，也可展开工具调用查看详情。用 `/resume` 恢复当前目录的历史会话，或开启可搜索的任务终端日志。 [终端控制](docs/guide.md#标签访问与终端控制) · [终端日志](docs/terminal-logs.md)
 - **通过 MCP 接入外部 AI。** 在 AI Tools 设置中启用本地 MCP 服务，兼容的客户端即可读终端输出并向 Tabby 发送输入。 [MCP 配置](docs/mcp.md)
 
-## 操作演示
-
-### 在 SSH 终端运行命令
-
-先在 Tabby 打开一个 SSH 标签页，再打开 **AI Tools**。发送下面的指令，把 `staging` 换成你的 SSH 标签页名称。若出现审批，确认后执行。
-
-> 在 `staging` SSH 标签页执行 `pwd`，然后告诉我结果。
-
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/ssh-command-demo.png">
-  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/ssh-command-demo.gif" alt="用户在 AI Tools 发出指令，Tabby 在 staging 的 SSH Shell 执行 ./check-health，读回并报告 HTTP 200。" width="1080">
-</picture>
-
-*实录通过 Tabby 的真实 SSH 连接在回环测试服务器上执行 `./check-health`。侧栏使用本地测试后端，从 Shell 读回 HTTP 200 并报告结果。*
-
-<details>
-<summary>另一个例子 · 两个标签页双向交接文件</summary>
-
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/two-terminal-demo.png">
-  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/two-terminal-demo.gif" alt="Tabby 侧栏将 brief.md 从终端 1 复制到终端 2，再将 checks.txt 从终端 2 复制回终端 1，并验证两份副本。" width="1100">
-</picture>
-
-*这段 6 秒实录使用本地测试后端。AI 将 `brief.md` 从 Tab 1 复制到 Tab 2，再将 `checks.txt` 复制回来，最后核对两份副本。*
-
-</details>
-
-## 快速开始
-
-1. 在 [Tabby](https://github.com/Eugeny/tabby) 打开 **设置 → 插件**，安装 `tabby-ai-tools` 后重启。
-2. 点击机器人图标打开 **AI Tools**。选择已有连接，或在 **设置 → AI Tools → 连接与模型** 中添加。
-3. 打开需要使用的终端，在侧栏描述任务，按 **Ctrl+Enter** 或 **Cmd+Enter** 发送。
-4. 侧栏空闲时，点击顶部的 **新会话** 开始新对话。输入 `/resume` 可回到之前的会话。
-
 ## 模型连接
 
-在侧栏切换连接，切换成功后会保存为下次启动的默认连接。用 `/model` 选择模型和它支持的推理强度。
+在侧栏切换连接，切换成功后会保存为下次启动的默认连接。用旁边的模型选择器或 `/model` 选择模型和它支持的推理强度。
 
 | 连接方式 | 配置 |
 | --- | --- |
 | **ChatGPT 账号 → Codex CLI** | 安装 Codex CLI，运行 `codex login`，在浏览器用有 Codex 权限的 ChatGPT 账号登录，然后选择 **Codex（本机登录）**。在 **CLI 会话存储** 中可选择 **Tabby 会话（复用系统 Codex 登录）**，沿用已有登录并单独管理 Tabby 会话列表，也可为独立空间生成登录命令。 [Codex 登录说明](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT 套餐权益](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code 本机登录** | 安装 Claude Code。在 AI Tools 选择 **Tabby 会话（复用本机 Claude Code 登录）**，或为独立空间生成官方登录命令。保存空间后空闲重连。 [Claude Code 配置](docs/claude-code.md) |
-| **Antigravity 本机登录** | 安装 Google Antigravity CLI，在本机运行 `agy acp --login` 后选择 **Antigravity（本机登录）**。CLI 路径留空时，即使 Tabby 的 `PATH` 缺少官方安装目录，也能自动找到。模型和推理强度留空时沿用 CLI 默认值。模型列表缓存 30 分钟。**完全访问**模式可手动开启原生工具免审批。 [Antigravity 配置](docs/antigravity.md) |
-| **WorkBuddy 本机登录** | 安装 WorkBuddy Code CLI（`codebuddy` / `cbc`）后选择 **WorkBuddy（本机登录）**。CLI 路径留空可自动查找。需要登录时，在 Tabby 打开的本地终端中使用官方 CLI 登录，然后在侧栏点击 **检查登录并重连**。侧栏按所选模型显示 CLI 提供的推理强度选项。WorkBuddy 支持交互对话，定时任务使用受支持的连接。 [WorkBuddy 配置](docs/workbuddy.md) |
+| **Antigravity 本机登录** | 安装 Google Antigravity CLI，在本机运行 `agy acp --login` 后选择 **Antigravity（本机登录）**。CLI 路径留空可自动查找，模型和推理强度留空则使用 CLI 默认值。 [Antigravity 配置](docs/antigravity.md) |
+| **WorkBuddy 本机登录** | 安装 WorkBuddy Code CLI（`codebuddy` / `cbc`）后选择 **WorkBuddy（本机登录）**。需要登录时，在 Tabby 打开的终端中使用官方 CLI 登录，然后点击 **检查登录并重连**。定时任务使用支持调度的连接。 [WorkBuddy 配置](docs/workbuddy.md) |
 | **OpenAI、DeepSeek、GLM、Claude API** | 在 AI Tools 添加对应供应商，填写 API Key 和模型 ID。 |
 | **Kimi、阿里云 Coding Plan 或自定义服务** | 选择供应商预设，或填写自定义服务地址和模型。 [Coding Plan 配置](docs/coding-plans.md) · [Pi 和自定义连接](docs/pi.md) |
 
 Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间的会话。原生对话也可能出现在对应 CLI 的历史记录里。 [会话空间](docs/instructions-sessions.md)
+
+**1.3.2 修复。** Codex 断线后发送消息会先恢复已保存的会话。恢复失败或上一回合仍在运行时，Tabby 会保留草稿。Codex 账号路由查询遇到指定超时会重试一次。 [版本说明](docs/releases/1.3.2.md)
 
 [界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png) · [开发说明](docs/development.md)

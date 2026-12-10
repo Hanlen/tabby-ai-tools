@@ -1,22 +1,60 @@
 <div align="center">
 
+<img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/terminal-bot.png?v=20261210" alt="Tabby AI Tools terminal robot" width="72" height="72">
+
 <h1>Tabby AI Tools</h1>
-<p>An AI sidebar for local and SSH terminals, from a single command to a multi-server workflow.</p>
+<p>An AI sidebar for Tabby that runs commands, reads results, and coordinates work across local and SSH terminals.</p>
 
 [![Latest release](https://img.shields.io/github/v/release/Hanlen/tabby-ai-tools?style=flat-square)](https://github.com/Hanlen/tabby-ai-tools/releases/latest)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-5b5bf7?style=flat-square)](#quick-start)
 [![License](https://img.shields.io/github/license/Hanlen/tabby-ai-tools?style=flat-square)](LICENSE)
 
-[Features](#features) · [Demos](#demos) · [Quick start](#quick-start) · [Model connections](#model-connections) · [User guide](docs/guide.md) · [Release notes](https://github.com/Hanlen/tabby-ai-tools/releases) · [简体中文](README.zh-CN.md)
+[Demos](#demos) · [Quick start](#quick-start) · [Features](#features) · [Model connections](#model-connections) · [User guide](docs/guide.md) · [Release notes](https://github.com/Hanlen/tabby-ai-tools/releases) · [简体中文](README.zh-CN.md)
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/robot-multitask.png">
-  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/robot-multitask.gif" alt="A small robot coordinating work across terminals" width="176" height="88">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/robot-multitask.png?v=20261210">
+  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/robot-multitask.gif?v=20261210" alt="A robot runs a health check in the Staging SSH terminal, reads App logs, and writes a local report." width="640">
 </picture>
+<br>
+<sub>Illustrated multi-terminal workflow</sub>
 
 </div>
 
-**Fixed in 1.3.2.** Sending after a Codex disconnect restores the saved conversation first. Tabby keeps the draft if recovery fails or the previous turn is still active. It retries a transient Codex account routing timeout once. [Release notes](docs/releases/1.3.2.md)
+## Demos
+
+### Coordinate two terminals
+
+Open two terminals in Tabby, then ask **AI Tools** to pass files in both directions and verify the copies.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/two-terminal-demo.png">
+  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/two-terminal-demo.gif" alt="In Tabby, the assistant copies brief.md from Tab 1 to Tab 2, then copies checks.txt from Tab 2 to Tab 1 and verifies both." width="1100">
+</picture>
+
+*In this Tabby recording, a local test backend copies `brief.md` from Tab 1 to Tab 2, copies `checks.txt` back, and verifies both files.*
+
+<details>
+<summary>Run and verify a command over SSH</summary>
+
+Open an SSH tab in Tabby, then open **AI Tools**. Send a request like this, using the name of your SSH tab. Approve the operation if prompted.
+
+> In the `staging` SSH tab, run `pwd` and show the result.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/ssh-command-demo.png">
+  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/ssh-command-demo.gif" alt="The user asks AI Tools to run ./check-health in the staging SSH tab. The command runs in the SSH shell, which returns HTTP 200. The sidebar reports the verified result." width="1080">
+</picture>
+
+*In this recording, a local test backend runs `./check-health` through a real Tabby SSH connection to a loopback test server. AI Tools reads the shell output and reports HTTP 200.*
+
+</details>
+
+## Quick start
+
+1. In [Tabby](https://github.com/Eugeny/tabby), open **Settings → Plugins**, install `tabby-ai-tools`, and restart Tabby.
+2. Open **AI Tools** from the robot icon. Choose a connection or add one under **Settings → AI Tools → Connections and models**.
+3. Open the terminals you want to use. Describe the task in the sidebar and send with **Ctrl+Enter** or **Cmd+Enter**.
+4. When the sidebar is idle, click **New session** in its header to start a fresh conversation. Use `/resume` to return to a previous one.
 
 ## Features
 
@@ -30,53 +68,21 @@
 - **Review and resume work.** See submitted commands in their target terminal and expand tool calls for details. Use `/resume` to reopen a conversation for the current directory, and optionally save searchable terminal logs for tasks. [Terminal controls](docs/guide.md#标签访问与终端控制) · [Task logs](docs/terminal-logs.md)
 - **Connect external AI clients over MCP.** Enable the local MCP service in AI Tools settings so a compatible client can read terminal output and send input to Tabby. [MCP setup](docs/mcp.md)
 
-## Demos
-
-### Run a command in an SSH terminal
-
-Open an SSH tab in Tabby, then open **AI Tools**. Send a request like this, using the name of your SSH tab. Approve the operation if prompted.
-
-> In the `staging` SSH tab, run `pwd` and show the result.
-
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/ssh-command-demo.png">
-  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/ssh-command-demo.gif" alt="The user asks AI Tools to run ./check-health in the staging SSH tab. The command runs in the SSH shell, which returns HTTP 200. The sidebar reports the verified result." width="1080">
-</picture>
-
-*In this recording, a local test backend runs `./check-health` through a real Tabby SSH connection to a loopback test server. AI Tools reads the shell output and reports HTTP 200.*
-
-<details>
-<summary>Another example · Two-way file handoff between tabs</summary>
-
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/two-terminal-demo.png">
-  <img src="https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/two-terminal-demo.gif" alt="In Tabby, the assistant copies brief.md from Tab 1 to Tab 2, then copies checks.txt from Tab 2 to Tab 1 and verifies both." width="1100">
-</picture>
-
-*A six-second example recorded in Tabby with a local test backend. The assistant copies `brief.md` from Tab 1 to Tab 2, copies `checks.txt` back, and verifies both files.*
-
-</details>
-
-## Quick start
-
-1. In [Tabby](https://github.com/Eugeny/tabby), open **Settings → Plugins**, install `tabby-ai-tools`, and restart Tabby.
-2. Open **AI Tools** from the robot icon. Choose a connection or add one under **Settings → AI Tools → Connections and models**.
-3. Open the terminals you want to use. Describe the task in the sidebar and send with **Ctrl+Enter** or **Cmd+Enter**.
-4. When the sidebar is idle, click **New session** in its header to start a fresh conversation. Use `/resume` to return to a previous one.
-
 ## Model connections
 
-Switch connections in the sidebar. A successful switch is saved as your default connection for the next launch. Use `/model` to select a model and its supported reasoning level.
+Switch connections in the sidebar. A successful switch is saved as your default connection for the next launch. Use the adjacent model selector or `/model` to choose a model and its supported reasoning level.
 
 | Connection | Setup |
 | --- | --- |
 | **ChatGPT via Codex CLI** | Install Codex CLI, run `codex login`, and complete browser sign-in with a ChatGPT account that has Codex access. Select **Codex (local login)**. In **CLI session storage**, select **Tabby sessions with system Codex login** to reuse that login with a separate Tabby conversation list, or generate the login command for a private space. [Codex sign-in](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT plan access](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code local login** | Install Claude Code. Choose **Tabby sessions with system Claude Code login** to reuse your local login, or generate the official login command for a private space. Save the space and reconnect when idle. [Claude Code setup](docs/claude-code.md) |
-| **Antigravity local login** | Install Google’s Antigravity CLI, run `agy acp --login` locally, and select **Antigravity (local login)**. Leave the CLI path blank to discover the official install even if Tabby’s `PATH` omits it. Leaving model and reasoning blank uses the CLI defaults. The model picker refreshes its cached catalog after 30 minutes. Native tool approval bypass is an opt-in for **Full access** turns. [Antigravity setup](docs/antigravity.md) |
-| **WorkBuddy local login** | Install WorkBuddy Code CLI (`codebuddy` / `cbc`) and select **WorkBuddy (local login)**. Leave the CLI path blank for automatic discovery. If prompted, sign in through the official CLI in the local terminal that Tabby opens, then select **Check login and reconnect**. The sidebar offers the reasoning levels reported for the selected model. WorkBuddy supports interactive turns. Choose a supported connection for scheduled tasks. [WorkBuddy setup](docs/workbuddy.md) |
+| **Antigravity local login** | Install Google’s Antigravity CLI, run `agy acp --login` locally, and select **Antigravity (local login)**. Leave the CLI path, model, and reasoning blank for automatic discovery and CLI defaults. [Antigravity setup](docs/antigravity.md) |
+| **WorkBuddy local login** | Install WorkBuddy Code CLI (`codebuddy` / `cbc`) and select **WorkBuddy (local login)**. If prompted, sign in through the official CLI in the terminal opened by Tabby, then select **Check login and reconnect**. Use a supported connection for scheduled tasks. [WorkBuddy setup](docs/workbuddy.md) |
 | **OpenAI, DeepSeek, GLM, or Claude API** | Add the provider in AI Tools and enter its API key and model ID. |
 | **Kimi, Alibaba Cloud Coding Plan, or a custom endpoint** | Choose a provider preset or configure an endpoint and model. [Coding plans](docs/coding-plans.md) · [Pi and custom connections](docs/pi.md) |
 
 With the Codex or Claude Code shared-login option, the sidebar lists conversations from the selected Tabby space. Native transcripts can also appear in the original CLI's history. [Session spaces](docs/instructions-sessions.md)
+
+**Fixed in 1.3.2.** Sending after a Codex disconnect restores the saved conversation first. Tabby keeps the draft if recovery fails or the previous turn is still active. It retries a transient Codex account routing timeout once. [Release notes](docs/releases/1.3.2.md)
 
 [Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png) · [Development](docs/development.md)

@@ -1,29 +1,32 @@
-# README robot animation
+# README terminal robot artwork
 
-Created and enhanced with the built-in `image_gen` tool. The original
-1536 × 1024 sprite sheet contained 12 frames arranged in 3 columns and 4 rows.
-For version 0.2.3, the original frames were grouped into six square pairs, each
-containing two successive frames stacked vertically. Each pair was enhanced
-independently while preserving the robot, scene, pose sequence and camera.
-The selected outputs are 1254 × 1254 pixels per pair; each half is 1254 × 627.
-Downsample each half with Lanczos to the final 1024 × 512 frame size.
+The title icon and animation use the same terminal robot. The loop shows the
+robot sending work to Staging and App over SSH, reading their responses, and
+writing the two results to a local report. The terminal windows show example
+commands and output. The README's separate Tabby recordings demonstrate the
+working plugin.
 
-`robot-multitask.gif` keeps 12 frames with a shared 256-color median-cut palette,
-Floyd–Steinberg dithering, infinite looping, disposal mode 2, and frame durations
-`[220, 160, 160, 160, 160, 100, 100, 100, 160, 160, 160, 220]` milliseconds
-(1.86 seconds total). `robot-multitask.png` is the full-color static first frame
-at the same 1024 × 512 resolution. Both README editions display the artwork at
-560 × 280, with the PNG selected for reduced-motion preferences. The GIF is
-approximately 3.30 MiB; the PNG is approximately 529 KiB.
+With Pillow and the DejaVu Sans fonts installed, run the renderer from the repository root.
 
-The final encoding was performed with Pillow after AI enhancement: crop the two
-equal halves, downsample, assemble a 3-column/4-row sheet to calculate one shared
-palette, quantize every frame with that palette, and save the timed GIF. Inspect
-all frames for clipping, registration drift and loop continuity; decode the final
-GIF to verify dimensions, frame count, timing and looping. Keep the full-color
-first frame as the reduced-motion fallback.
+```sh
+python3 scripts/render-readme-artwork.py
+```
 
-The terminal windows are decorative illustrations, not screenshots of the plugin.
+Use `--font-dir` if the fonts are outside `/usr/share/fonts/truetype/dejavu`.
+The renderer uses a shared GIF palette and an ending hold so readers can see all
+three results. Verify the playback order, command legibility, and loop after
+regenerating the artwork.
+
+| File | Purpose |
+| --- | --- |
+| `terminal-bot.png` | Transparent 192 × 192 title icon displayed at 72 × 72 |
+| `robot-multitask.gif` | 960 × 480 loop displayed at up to 640 px wide |
+| `robot-multitask.png` | Full-color completed state used for reduced motion |
+
+## Previous artwork
+
+The earlier GIF used a 12-frame sprite sheet of a typing robot. These prompts
+document the earlier image generation and do not apply to the current renderer.
 
 ## High-definition enhancement prompt
 
