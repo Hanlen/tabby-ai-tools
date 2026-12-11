@@ -3,7 +3,7 @@ import * as os from 'os'
 import * as path from 'path'
 import { randomUUID, randomBytes } from 'crypto'
 import { ApiAgent } from './api-agent'
-import { ApiProfile } from './agent-types'
+import { ApiProfile, ModelContextUsage, tokenCount } from './agent-types'
 import { AgentSettings } from './config'
 import { AgentStore, ApiSession } from './agent-store'
 import { portableMessages } from './agent-context'
@@ -35,7 +35,7 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
   constructor (profile: ApiProfile, private executable: string, private sessionState: Pick<ApiSession, 'cwd' | 'claudeSession'>, private call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>, private ephemeral = false, private space?: NativeSessionSpace,
     private resolveForInvocation?: (signal: AbortSignal, requiredFlags?: string[]) => Promise<string>) { super(profile, '') }
 
-  async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void): Promise<ModelResult> {
+  async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void, onContext?: (usage: ModelContextUsage) => void): Promise<ModelResult> {
     if (signal.aborted) throw new Error('请求已停止')
     const controller = new AbortController()
     const abort = () => controller.abort()
@@ -55,12 +55,17 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
     let submitted = false
     const seenUsage = new Map<string, any>()
     let activeMessage = ''
+    let lastMessage = '', lastModel = ''
     const totals = new Map<string, number>()
     let bridge: Awaited<ReturnType<typeof createClaudeMcp>> | undefined
-    const usage = (id: string, value: any) => {
-      if (!value) return
+    const usage = (id: string, value: any, model?: string) => {
+      if (!id || model === '<synthetic>') return
+      if (!seenUsage.has(id)) { lastMessage = id; lastModel = '' }
+      if (id === lastMessage && typeof model === 'string' && model) lastModel = model
+      const reported = !!value
       value = { ...seenUsage.get(id), ...value }
       seenUsage.set(id, value)
+      if (!reported) return
       const count = (key: string) => typeof value[key] === 'number' && Number.isFinite(value[key]) && value[key] >= 0 ? value[key] : 0
       inputTokens = count('input_tokens') + count('cache_read_input_tokens') + count('cache_creation_input_tokens')
       outputTokens = count('output_tokens')
@@ -112,15 +117,20 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
             if (!line.startsWith('{')) { ignoredOutput = (ignoredOutput + redactMemory(line, 1000) + '\n').slice(-2000); return }
             const event = JSON.parse(line)
             if (event.parent_tool_use_id) return
-            if (event.type === 'stream_event') {
-              if (event.event?.type === 'message_start') { activeMessage = event.event.message?.id || ''; if (activeMessage) usage(activeMessage, event.event.message?.usage) }
+            const sameSession = event.session_id === undefined || event.session_id === sessionId
+            if (event.type === 'stream_event' && sameSession) {
+              if (event.event?.type === 'message_start') {
+                const message = event.event.message
+                activeMessage = message?.model === '<synthetic>' ? '' : message?.id || ''
+                usage(activeMessage, message?.usage, message?.model)
+              }
               if (event.event?.type === 'message_delta' && activeMessage) usage(activeMessage, event.event.usage)
               const delta = event.event?.delta
               if (delta?.type === 'text_delta') { segment += delta.text || ''; onText(delta.text || '') }
               if (delta?.type === 'thinking_delta') onProgress?.({ phase: 'thinking', receivedChars: delta.thinking?.length || 0, delta: delta.thinking || '' })
             }
-            if (event.type === 'assistant' && event.message?.id) {
-              usage(event.message.id, event.message.usage)
+            if (event.type === 'assistant' && sameSession && event.message?.id) {
+              usage(event.message.id, event.message.usage, event.message.model)
             }
             if (isClaudeResult(event)) final = event
           } })
@@ -152,6 +162,14 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
         throw Object.assign(error, ['error_max_turns', 'error_max_budget_usd', 'error_max_structured_output_retries'].includes(final?.subtype) ? { terminationReason: 'execution_limit' } : {})
       }
       if (final.session_id !== sessionId) throw new Error('Claude Code 返回了不匹配的会话 ID')
+      // The final usage aggregates model calls. For context, use the latest main request.
+      const latest = seenUsage.get(lastMessage)
+      const recentInput = tokenCount(latest?.input_tokens)
+      if (recentInput !== undefined) {
+        const used = recentInput + (tokenCount(latest.cache_read_input_tokens) ?? 0) + (tokenCount(latest.cache_creation_input_tokens) ?? 0)
+        const window = tokenCount(final.modelUsage?.[lastModel]?.contextWindow)
+        if (tokenCount(used) !== undefined) onContext?.({ usedTokens: used, windowTokens: window || null })
+      }
       const reply = typeof final.result === 'string' && final.result.trim() ? final.result : segment
       recorded.push({ role: 'assistant', content: reply })
       this.sessionState.claudeSession = { id: sessionId, messageCount: messages.length + recorded.length }

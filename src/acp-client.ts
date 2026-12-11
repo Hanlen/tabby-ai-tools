@@ -3,6 +3,7 @@ import { spawn as spawnWindowsLauncher } from 'cross-spawn'
 import { terminateCodexProcess } from './codex-process'
 import { redactMemory } from './task-memory'
 import { isNativeAuthenticationError } from './cli-auth'
+import { ModelContextUsage, tokenCount } from './agent-types'
 
 const protocolVersion = 1
 const maxFrameBytes = 16 * 1024 * 1024
@@ -50,6 +51,14 @@ export function acpSelectOption (session: AcpSessionResult, category: 'model' | 
 
 export function acpSelectValues (option?: AcpSelectOption): AcpSelectValue[] {
   return (option?.options || []).flatMap(value => 'options' in value ? value.options : [value])
+}
+
+export function acpContextUsage (update: any): ModelContextUsage | undefined {
+  if (update?.sessionUpdate !== 'usage_update') return undefined
+  const usedTokens = tokenCount(update.used)
+  const size = tokenCount(update.size)
+  if (usedTokens === undefined || size === undefined) return undefined
+  return { usedTokens, windowTokens: size || null }
 }
 
 export interface AcpClientOptions {

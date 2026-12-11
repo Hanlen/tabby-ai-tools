@@ -14,24 +14,26 @@ import { completionLabel } from './completion'
 import * as os from 'os'
 import { BaseTerminalTabComponent } from 'tabby-terminal'
 import { Subscription } from 'rxjs'
-import { CodexTerminalOutputService } from './terminal-output.service'
+import { CodexTerminalOutputService, TerminalReadSource } from './terminal-output.service'
 import { ControlledTab, TabbyTabToolsService } from './tab-tools'
 import { UserQuestion, answersComplete, formatAnswers, isUserInputMethod } from './user-input'
 import { ChatScroll } from './chat-scroll'
 import { ChatEntry, ChatImage, activityEntry, thinkingText } from './chat-activity'
 import { AgentBackendFactory } from './agent-backend.service'
-import { AgentBackend, ApiProfile, SessionRecoveryNotice } from './agent-types'
+import { AgentBackend, ApiProfile, SessionRecoveryNotice, tokenCount } from './agent-types'
 import { withModelReasoning } from './model-reasoning'
 import { readThreadHistory } from './agent-history'
 import { TaskWorkflow, redactMemory, workflowInstructions, workflowNeedsSudo } from './task-memory'
 import { runWorkflowTool } from './workflow-session'
 import type { ScheduledTask, ScheduledRun } from './scheduled-tasks'
+import type { TerminalTaskObservation, TerminalTaskSummary } from './terminal-tasks'
 import { formatDateTime, getLanguage, textDirection, translate } from './i18n'
 import { AttachmentTransferService } from './attachment-transfer.service'
 import { Attachment } from './attachments'
 import { acceptsModelAttachment, attachmentCaption, attachmentDataUrl, modelAttachmentKind, ModelAttachment, storedModelImageUrl, visibleUserContent } from './model-attachments'
 import { isNativeAuthenticationError } from './cli-auth'
 import { normalizeExecutable } from './codex-executable'
+import { formatVersion, Version } from './codex-version'
 import { isScopedSessionSpace } from './session-space'
 import { randomUUID } from 'crypto'
 import { ClassificationDebugEvent, CLASSIFICATION_INSTRUCTIONS, classifyTask, COMPLEXITY_LABELS, nativeTaskRoute, readTaskRouting, resolveCodexRoute, TaskComplexity, TaskRouteHandoff, TaskRouteRecord, TaskRouteTarget } from './task-routing'
@@ -66,6 +68,7 @@ declare const TABBY_TASK_ROUTING_DEBUG: boolean
 
 @Component({
   selector: 'codex-agent-panel',
+  host: { '[class.tabby-ai-task-running]': 'taskRunning' },
   template: require('./codex-panel.component.pug'),
   styles: [require('./codex-panel.component.css')],
 })
@@ -93,7 +96,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   private authWarningVersion = 0
   @ViewChild('authWarningDialog') private authWarningDialog?: ElementRef<HTMLDialogElement>
   @ViewChild('authMenuControl') private authMenuControl?: ElementRef<HTMLElement>
-  private removeAuthMenuListeners?: () => void
+  @ViewChild('modelPickerControl') private modelPickerControl?: ElementRef<HTMLElement>
+  private removeMenuListeners?: () => void
 
   toggleAuthMenu (focusFirst = false): void {
     if (!this.nativeLoginMenu) return
@@ -110,17 +114,24 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     if (returnFocus) this.authMenuControl?.nativeElement.querySelector<HTMLButtonElement>('.codex-auth-toggle')?.focus()
   }
 
-  private bindAuthMenuDismissal (): void {
-    const control = this.authMenuControl?.nativeElement
+  private bindMenuDismissal (): void {
+    const control = this.modelPickerControl?.nativeElement
     if (!control) return
     const document = control.ownerDocument
     const outside = (event: Event) => {
-      if (!this.authMenuOpen || control.contains(event.target as Node)) return
-      this.zone.run(() => { this.closeAuthMenu(); this.changeDetector?.markForCheck() })
+      const target = event.target as Node
+      const closeAuth = this.authMenuOpen && !this.authMenuControl?.nativeElement.contains(target)
+      const closeModel = this.modelPicker && !control.contains(target)
+      if (!closeAuth && !closeModel) return
+      this.zone.run(() => {
+        if (closeAuth) this.closeAuthMenu()
+        if (closeModel) this.closeModelPicker()
+        this.changeDetector?.markForCheck()
+      })
     }
     // Capture also sees interactions stopped by terminal or editor widgets.
     for (const type of ['pointerdown', 'click', 'focusin']) document.addEventListener(type, outside, true)
-    this.removeAuthMenuListeners = () => {
+    this.removeMenuListeners = () => {
       for (const type of ['pointerdown', 'click', 'focusin']) document.removeEventListener(type, outside, true)
     }
   }
@@ -285,7 +296,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     const runtime = backend.profile?.runtime
     const authenticationFailure = runtime === 'workbuddy' ? error?.code === 'authentication_required' : isNativeAuthenticationError(error)
     if (this.panelDestroyed || !authenticationFailure || (backend.profile && runtime !== 'claude-code' && runtime !== 'antigravity' && runtime !== 'workbuddy')) return false
-    if (backend === this.codex && (this.models.length || this.pendingModel)) this.resetModelPicker()
+    if (backend === this.codex) this.resetModelPicker()
     if (backend === this.codex && this.privateCodexLogin) this.codexSignedIn = false
     if (!this.authWarning || this.authProfileId !== profileId) {
       this.authWarningVersion++
@@ -412,12 +423,6 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.attachmentError = ''
   }
 
-  onAttachmentFilesSelected (input: HTMLInputElement): void {
-    const files = Array.from(input.files || [])
-    input.value = ''
-    void this.addAttachmentFiles(files)
-  }
-
   private refreshAttachments (): void {
     const owner = this.threadId
     try { this.attachmentItems = this.attachments && owner ? this.attachments.list(owner).filter(item => !item.sentTurnId) : [] }
@@ -486,10 +491,16 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   onAttachmentPaste (event: ClipboardEvent): void {
-    const files = Array.from(event.clipboardData?.items || []).filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => !!file)
+    const clipboard = event.clipboardData
+    const files = clipboard?.files?.length ? Array.from(clipboard.files)
+      : Array.from(clipboard?.items || []).filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => !!file)
     if (!files.length || !this.attachments || !this.threadId) return
     event.preventDefault(); event.stopPropagation()
     void this.addAttachmentFiles(files)
+  }
+
+  onAttachmentDragOver (event: DragEvent): void {
+    if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
   }
 
   onAttachmentDrop (event: DragEvent): void {
@@ -499,7 +510,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async addAttachmentFiles (files: File[]): Promise<void> {
-    if (!files.length || !this.attachments || !this.threadId || this.attachmentBusy || this.attachmentSending || this.routingTask) return
+    if (!files.length || !this.attachments || !this.threadId || this.request || this.attachmentBusy || this.attachmentSending || this.routingTask) return
     const owner = this.threadId
     this.attachmentBusy = true; this.attachmentError = ''
     try {
@@ -550,6 +561,15 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.workflowOperations.clear()
   }
   workflowPanelOpen = false
+  terminalTaskPanelOpen = false
+  terminalTaskLoading = false
+  terminalTaskError = ''
+  terminalTaskWorkspace = ''
+  terminalTasks: TerminalTaskSummary[] = []
+  terminalTaskObservation?: TerminalTaskObservation
+  terminalTaskPreferenceError = ''
+  savingTmuxPreference = false
+  private workflowTmux?: { token: string; prefer: boolean }
   schedulePanelOpen = false
   scheduleLoading = false
   scheduleError = ''
@@ -568,6 +588,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   threadId = ''
   turnId = ''
   busy = false
+  get taskRunning (): boolean { return !this.request && (this.busy || this.routingTaskActive || this.attachmentSending) }
   loading = true
   connected = false
   status = '正在连接 Codex…'
@@ -590,10 +611,13 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   sessionCursor: string | null = null
   permissionsSaving = false
   permissionNotice = ''
-  modelPickerOpen = false
+  modelPicker = false
+  readonly modelPickerId = 'model-picker-' + randomUUID()
   modelLoading = false
   modelSaving = false
   modelError = ''
+  effortLoading = false
+  effortError = ''
   apiModelDraft = ''
   apiEffortDraft = ''
   private modelListSequence = 0
@@ -718,7 +742,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   get routeReason (): string { return this.taskRoute?.threadId === this.threadId ? this.taskRoute?.classification.reason || '' : '' }
   private sendAttempt = 0
   models: CodexModel[] = []
-  pendingModel?: CodexModel
+  effortModel?: CodexModel
   statusOpen = false
   statusLoading = false
   statusError = ''
@@ -750,7 +774,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   private navigationTurnId = ''
   private cancelledTurnId = ''
   private sourceBound = false
-  private allowSourceRecovery = true
+  private sourceLifecycle?: Subscription
+  private turnTerminalSource?: TerminalReadSource
   private readonly onEvent = (event: RpcMessage) => this.zone.run(() => {
     this.handleEvent(event)
     this.refreshCliConfiguration()
@@ -762,6 +787,25 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     if (this.status.startsWith('连接中断')) this.status = 'Codex 已重新连接，正在恢复会话…'
     if (!this.loading) void this.reconnect(undefined, undefined, this.apiMode ? undefined : this.threadId)
   })
+  private removeCliUpgradeGuard?: () => void
+  private readonly onCliStatus = (upgraded?: boolean) => this.zone.run(() => {
+    if (upgraded && this.connected && this.threadId) void this.reconnect(undefined, undefined, this.threadId, true)
+    this.changeDetector?.detectChanges()
+  })
+
+  private watchCliStatus (): void {
+    this.codex.client.on('cliStatus', this.onCliStatus)
+    this.removeCliUpgradeGuard = this.codex.client.addUpgradeGuard?.(() =>
+      !this.loading && !this.busy && !this.request && !this.routingTask && !this.modelSaving && !this.permissionsSaving &&
+      !this.authRecovering && !this.attachmentBusy && !this.attachmentSending &&
+      !(this.attachmentItems.length && this.codex.isUnsubmittedThread?.(this.threadId)))
+  }
+
+  private unwatchCliStatus (): void {
+    this.codex.client.off('cliStatus', this.onCliStatus)
+    this.removeCliUpgradeGuard?.()
+    this.removeCliUpgradeGuard = undefined
+  }
   private readonly onRecovered = () => this.zone.run(() => {
     this.connected = true
     this.connectionError = ''
@@ -784,6 +828,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.tabTools.releaseOwner(this.threadId)
     this.connected = false
     this.busy = false
+    this.turnTerminalSource = undefined
     this.finishActivities()
     this.turnId = ''
     this.retryState = undefined
@@ -827,6 +872,52 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   scheduledTaskRunning (task: ScheduledTask): boolean {
     return !!this.agents?.scheduler?.changes$.value.runs.some(r => r.taskId === task.id && ['running', 'waiting_approval'].includes(r.status))
   }
+  async openTerminalTasks (id?: string): Promise<void> {
+    if (this.terminalTaskLoading) return
+    const workspace = this.cwd
+    this.terminalTaskWorkspace = workspace
+    this.terminalTaskPanelOpen = true
+    this.terminalTaskLoading = true
+    this.terminalTaskError = ''
+    this.terminalTaskObservation = undefined
+    if (!id) this.terminalTasks = []
+    try {
+      const context = { owner: 'terminal-task-panel', workspace, readOnly: true }
+      if (id) {
+        const observation = await this.tabTools.call('terminal_task_read', { id }, context)
+        if (this.cwd === workspace) {
+          this.terminalTaskObservation = observation
+          if (observation.hostFingerprint) this.terminalTasks = this.terminalTasks.map(task =>
+            task.id === id ? { ...task, hostFingerprint: observation.hostFingerprint } : task)
+        }
+      } else {
+        const { tasks } = await this.tabTools.call('terminal_task_list', {}, context)
+        if (this.cwd === workspace) this.terminalTasks = tasks
+      }
+    } catch (error: any) { this.terminalTaskError = String(error.message) }
+    finally { this.zone.run(() => { this.terminalTaskLoading = false; this.changeDetector?.detectChanges() }) }
+  }
+  get preferTmux (): boolean { return this.config.store.codexAgent?.preferTmux !== false }
+  async setPreferTmux (prefer: boolean): Promise<void> {
+    if (this.savingTmuxPreference) return
+    const config = this.config.store.codexAgent
+    const previous = config.preferTmux
+    config.preferTmux = prefer
+    this.savingTmuxPreference = true
+    this.terminalTaskPreferenceError = ''
+    try { await this.config.save() }
+    catch (error: any) {
+      if (config.preferTmux === prefer) config.preferTmux = previous
+      this.terminalTaskPreferenceError = String(error.message)
+    } finally {
+      this.zone.run(() => { this.savingTmuxPreference = false; this.changeDetector?.detectChanges() })
+    }
+  }
+  draftTerminalTask (id?: string): void {
+    if (this.terminalTaskWorkspace !== this.cwd || this.busy) return
+    const draft = id ? this.t('查看 tmux 任务 {0} 的实际进度，再根据原目标继续。', [id]) : this.t('添加 tmux 任务：') + ' '
+    this.onPromptChanged([this.prompt, draft].filter(Boolean).join('\n\n'))
+  }
   async openSchedules (): Promise<void> {
     this.schedulePanelOpen = true
     await this.scheduleAction('refresh')
@@ -849,11 +940,14 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   get antigravityMode (): boolean { return this.codex.profile?.runtime === 'antigravity' }
   get workbuddyMode (): boolean { return this.codex.profile?.runtime === 'workbuddy' }
   get apiMode (): boolean { return !!this.codex.profile }
+  get showsLastRequestInput (): boolean { return this.apiMode && !this.antigravityMode && !this.workbuddyMode }
   get runtimeInfo (): string { return this.codex.runtimeInfo || '' }
   get agentLabel (): string { return this.claudeCodeMode ? this.t('Claude Code（本机登录）') : this.antigravityMode ? this.t('Antigravity（本机登录）') : this.workbuddyMode ? this.t('WorkBuddy（本机登录）') : this.codex.profile?.name || 'Codex' }
   get selectedConnectionId (): string { return this.connectingProfileId ?? this.connectionSwitchError?.profileId ?? this.profileId }
   get connectionSelectionPending (): boolean { return this.selectedConnectionId !== this.profileId }
   get selectedConnectionError (): string { return this.connectionSelectionPending ? this.connectionSwitchError?.message || '' : this.connectionError }
+  get codexCliStatus () { return this.connectionSelectionPending ? undefined : this.codex.client.codexCliStatus }
+  codexCliVersion (version?: Version): string { return version ? formatVersion(version) : this.t('版本未知') }
   get selectedConnectionLabel (): string {
     if (!this.connectionSelectionPending) return this.agentLabel
     const id = this.selectedConnectionId
@@ -922,11 +1016,12 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   get apiThinking (): ApiProfile['thinking'] { return this.apiProfiles.find(p => p.id === this.profileId)?.thinking || this.codex.profile?.thinking || 'default' }
   get deepseekMode (): boolean { return this.codex.profile?.provider === 'deepseek' }
   get supportsThinkingToggle (): boolean { return !!this.codex.profile && this.codex.profile.provider !== 'openai' }
+  get showThinkingToggle (): boolean { return this.supportsThinkingToggle && !this.claudeCodeMode && !this.antigravityMode && !this.workbuddyMode }
 
   async setApiThinking (thinking: ApiProfile['thinking'], effort: string): Promise<void> {
     const configured = this.apiProfiles.find(p => p.id === this.profileId)
     const runtime = this.codex.profile
-    if (!configured || !runtime || this.connectionSelectionPending || this.loading || this.busy || this.request || this.modelSaving) return
+    if (!configured || !runtime || this.modelControlsDisabled) return
     const previous = { thinking: configured.thinking, reasoningEffort: configured.reasoningEffort }
     this.modelSaving = true
     configured.thinking = thinking
@@ -957,8 +1052,36 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     ].filter(item => item.command.startsWith(this.prompt.toLowerCase()))
   }
   get defaultModel (): CodexModel | undefined { return this.models.find(model => model.isDefault) }
-  get otherModels (): CodexModel[] { return this.models.filter(model => !model.isDefault) }
+  trackModel (_index: number, model: CodexModel): string { return model.model }
+  get pickerModels (): CodexModel[] {
+    const model = this.selectedModelId
+    const current = model && !this.models.some(item => item.model === model) ? [{ model, displayName: model }] : []
+    return [...current, ...this.models.filter(item => item.isDefault), ...this.models.filter(item => !item.isDefault)]
+  }
+  get selectedModelId (): string {
+    return this.settings.model || this.codex.profile?.model ||
+      this.codex.getThreadConfiguration?.(this.threadId)?.model ||
+      (this.threadStatus?.threadId === this.threadId && this.threadStatus.model) || this.defaultModel?.model || ''
+  }
   get canEnterModelId (): boolean { return this.apiMode && !this.modelLoginRequired }
+  get canEnterEffort (): boolean { return this.canEnterModelId && !this.workbuddyMode && !this.antigravityMode }
+  get modelPickerEffort (): string {
+    if (this.settings.reasoningEffort) return this.settings.reasoningEffort
+    if (this.apiMode) return ''
+    const reported = this.codex.getThreadConfiguration?.(this.threadId)
+    const status = this.threadStatus?.threadId === this.threadId ? this.threadStatus : undefined
+    const current = this.effortModel?.model === (reported?.model || status?.model) && (reported?.reasoningEffort || status?.reasoningEffort)
+    return current || this.effortModel?.defaultReasoningEffort || ''
+  }
+  get unlistedModelPickerEffort (): string {
+    const effort = this.settings.reasoningEffort
+    const options = this.effortModel?.supportedReasoningEfforts
+    return effort && options?.length && !options.some(option => option.reasoningEffort === effort) ? effort : ''
+  }
+  get modelControlsDisabled (): boolean {
+    return this.connectionSelectionPending || this.loading || this.modelSaving || this.permissionsSaving ||
+      this.attachmentSending || this.routingTaskActive || !!this.request || (this.apiMode && this.busy)
+  }
   get currentModel (): string {
     if (this.workbuddyMode) return this.settings.model
     if (this.codex.profile) return this.codex.profile.model
@@ -1100,7 +1223,16 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     return path.split(/[\\/]/).pop() || this.cwd || '未设置目录'
   }
   get connectionLabel (): string { return this.loading ? '连接中' : this.connected && !this.connectionSelectionPending ? (this.apiMode ? '已就绪' : '已连接') : '未连接' }
+  get connectionChangeNotice (): string {
+    if (this.loading) return '正在连接'
+    if (this.request) return '处理当前请求后可切换连接'
+    if (this.busy || this.routingTaskActive) return '当前任务结束后可切换连接'
+    if (this.attachmentSending || this.modelSaving) return '当前操作完成后可切换连接'
+    return ''
+  }
+
   get turnLabel (): string { return !this.connected ? '不可用' : this.request ? '等待确认' : this.busy ? '执行中' : '空闲' }
+  get goalNeedsAttention (): boolean { return ['paused', 'blocked', 'usageLimited', 'budgetLimited'].includes(this.goalStatus) }
   get goalLabel (): string {
     return ({ active: '进行中', complete: '已完成', paused: '已暂停', blocked: '受阻', usageLimited: '用量受限', budgetLimited: '预算受限' } as Record<string, string>)[this.goalStatus] || (this.goalStatus || '无')
   }
@@ -1133,7 +1265,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private async savePermission<K extends 'sandbox' | 'approvalPolicy'> (key: K, value: AgentSettings[K]): Promise<void> {
-    if (this.permissionsSaving || this.settings[key] === value) return
+    if (this.permissionsSaving || this.modelSaving || this.settings[key] === value) return
     const previous = this.settings[key]
     this.permissionsSaving = true
     this.settings[key] = value
@@ -1149,89 +1281,192 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private resetModelPicker (): void {
-    this.workBuddyModelProbe?.abort()
-    this.modelListSequence++
-    this.modelPickerOpen = false
-    this.modelLoading = false
-    this.modelError = ''
+    this.closeModelPicker()
     this.modelLoginRequired = false
     this.models = []
-    this.pendingModel = undefined
-    this.apiModelDraft = ''
-    this.apiEffortDraft = ''
   }
 
-  closeModelPicker (): void { this.resetModelPicker() }
+  closeModelPicker (returnFocus = false): void {
+    const wasOpen = this.modelPicker
+    this.cancelModelHover()
+    this.cancelWorkBuddyModelProbe()
+    this.workBuddyEfforts.clear()
+    this.modelListSequence++
+    this.modelPicker = false
+    this.modelLoading = false
+    this.modelError = ''
+    this.effortLoading = false
+    this.effortError = ''
+    this.effortModel = undefined
+    if (returnFocus && wasOpen) {
+      this.modelPickerControl?.nativeElement.querySelector<HTMLButtonElement>('.codex-model-summary')?.focus()
+    }
+  }
 
+  toggleModelPicker (): void {
+    if (this.modelPicker) this.closeModelPicker(true)
+    else void this.openModelPicker()
+  }
+
+  private modelHover?: ReturnType<typeof setTimeout>
   private workBuddyModelProbe?: AbortController
+  private workBuddyModelPreview?: Promise<void>
+  private readonly workBuddyEfforts = new Map<string, CodexModel>()
 
-  async openModelPicker (): Promise<void> {
-    if (this.connectionSelectionPending || this.loading) return
+  private cancelWorkBuddyModelProbe (): void {
     this.workBuddyModelProbe?.abort()
+    this.workBuddyModelProbe = undefined
+    this.workBuddyModelPreview = undefined
+  }
+
+  async openModelPicker (focusOptions = false): Promise<void> {
+    if (this.modelControlsDisabled) return
+    this.cancelModelHover()
+    this.cancelWorkBuddyModelProbe()
+    this.workBuddyEfforts.clear()
     const backend = this.codex
     const sequence = ++this.modelListSequence
-    const current = () => sequence === this.modelListSequence && this.codex === backend
-    this.modelPickerOpen = true
+    const current = () => !this.panelDestroyed && sequence === this.modelListSequence && this.codex === backend
+    this.modelPicker = true
     this.modelLoading = true
     this.modelError = ''
     this.modelLoginRequired = false
-    this.pendingModel = undefined
-    this.models = []
+    this.effortLoading = false
+    this.effortError = ''
+    this.effortModel = undefined
     this.apiModelDraft = this.apiMode ? this.settings.model || '' : ''
     try {
+      this.models = []
       const models = await backend.listModels()
-      if (current()) this.zone.run(() => { this.models = models; this.changeDetector?.detectChanges() })
+      if (current()) this.models = models
     } catch (error: any) {
       if (current()) this.zone.run(() => {
-        this.modelError = this.t('读取模型失败：{0}', [this.t(error.message)])
         this.modelLoginRequired = this.warnAuthentication(error, backend)
+        this.modelError = this.t('读取模型失败：{0}', [this.t(error.message)])
       })
     } finally {
-      if (current()) this.zone.run(() => { this.modelLoading = false; this.changeDetector?.detectChanges() })
+      if (current()) {
+        let preview: Promise<void> | undefined
+        this.zone.run(() => {
+          this.modelLoading = false
+          const model = this.selectedModelId || this.models[0]?.model
+          if (model) preview = this.previewModel(model)
+          this.changeDetector?.detectChanges()
+          if (focusOptions) this.focusModelPickerColumn('model')
+        })
+        await preview
+      }
+    }
+  }
+
+  queueModelPreview (event: PointerEvent, model: string): void {
+    this.cancelModelHover()
+    if (event.pointerType === 'touch' || (model === this.effortModel?.model && !this.effortError)) return
+    // A short delay lets the pointer cross a neighboring row on its way to Thinking.
+    this.modelHover = setTimeout(() => void this.previewModel(model), 120)
+  }
+
+  cancelModelHover (): void {
+    clearTimeout(this.modelHover)
+    this.modelHover = undefined
+  }
+
+  async previewModel (model: string): Promise<void> {
+    this.cancelModelHover()
+    if (!this.modelPicker || this.modelControlsDisabled || this.modelLoading || this.modelLoginRequired) return
+    if (model === this.effortModel?.model && !this.effortError) return this.workBuddyModelPreview
+    this.cancelWorkBuddyModelProbe()
+    const backend = this.codex
+    const listed = this.models.find(item => item.model === model)
+    const fallback = { model, displayName: model }
+    const cached = this.workBuddyEfforts.get(model)
+    this.effortModel = cached || listed || (backend.profile && !this.workbuddyMode ? withModelReasoning(backend.profile, fallback) : fallback)
+    this.apiEffortDraft = this.settings.reasoningEffort || ''
+    this.effortError = ''
+    this.effortLoading = this.workbuddyMode && !cached
+    if (!this.effortLoading) return
+
+    const controller = new AbortController()
+    this.workBuddyModelProbe = controller
+    const current = () => this.workBuddyModelProbe === controller && !controller.signal.aborted
+    this.workBuddyModelPreview = workBuddyReasoningOptions(this.settings.workbuddyExecutable || '', this.cwd || this.settings.cwd || os.homedir(), model, controller.signal).then(result => {
+      if (current()) this.zone.run(() => {
+        const choice: CodexModel = {
+          ...(listed || fallback), defaultReasoningEffort: result.defaultValue,
+          supportedReasoningEfforts: result.options.map(option => ({ reasoningEffort: option.value, description: option.description || option.name })),
+        }
+        this.workBuddyEfforts.set(model, choice)
+        this.effortModel = choice
+      })
+    }).catch(error => {
+      if (current()) this.zone.run(() => {
+        this.modelLoginRequired = this.warnAuthentication(error, backend)
+        this.effortError = error.message
+      })
+    }).finally(() => {
+      if (current()) this.zone.run(() => {
+        this.workBuddyModelProbe = undefined
+        this.workBuddyModelPreview = undefined
+        this.effortLoading = false
+        this.changeDetector?.detectChanges()
+      })
+    })
+    return this.workBuddyModelPreview
+  }
+
+  focusModelPickerColumn (column: 'model' | 'effort'): void {
+    const region = this.modelPickerControl?.nativeElement.querySelector<HTMLElement>(`[data-picker-column="${column}"]`)
+    if (!region) return
+    const control = region.querySelector<HTMLElement>('.codex-model-previewed .codex-model-option:not(:disabled), .codex-model-selected:not(:disabled)') ||
+      region.querySelector<HTMLElement>('.codex-model-option:not(:disabled), input:not(:disabled), select:not(:disabled)') || region
+    control.focus()
+  }
+
+  onModelPickerKeydown (event: KeyboardEvent): void {
+    const target = event.target as HTMLElement
+    const region = target.closest<HTMLElement>('[data-picker-column]')
+    if (!region || target.matches('input, select, .codex-model-manual button')) return
+    const modelColumn = region.dataset.pickerColumn === 'model'
+    const intoEffort = this.direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight'
+    const intoModel = this.direction === 'rtl' ? 'ArrowRight' : 'ArrowLeft'
+    if (modelColumn && event.key === intoEffort || !modelColumn && event.key === intoModel) {
+      event.preventDefault()
+      this.cancelModelHover()
+      this.focusModelPickerColumn(modelColumn ? 'effort' : 'model')
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const options = Array.from(region.querySelectorAll<HTMLElement>('.codex-model-option:not(:disabled)'))
+      const index = options.indexOf(target)
+      const next = event.key === 'ArrowDown' ? Math.min(index + 1, options.length - 1) : index < 0 ? options.length - 1 : Math.max(index - 1, 0)
+      options[next]?.focus()
     }
   }
 
   async selectModel (model: string): Promise<void> {
-    if (this.connectionSelectionPending || this.modelLoginRequired || this.modelLoading || this.modelSaving || this.permissionsSaving || (this.apiMode && (this.busy || !!this.request))) return
-    model = model.trim()
-    let selected = model ? this.models.find(item => item.model === model) : this.defaultModel
-    this.modelError = ''
-    if (this.codex.profile) {
-      if (!selected && !model) return
-      selected = selected || withModelReasoning(this.codex.profile, { model, displayName: model, description: '', isDefault: false, defaultReasoningEffort: '', supportedReasoningEfforts: [] })
-      if (this.workbuddyMode) {
-        const controller = new AbortController()
-        const sequence = ++this.modelListSequence
-        const current = () => !this.panelDestroyed && sequence === this.modelListSequence
-        this.workBuddyModelProbe = controller
-        this.modelLoading = true
-        try {
-          const result = await workBuddyReasoningOptions(this.settings.workbuddyExecutable || '', this.cwd || this.settings.cwd || os.homedir(), model, controller.signal)
-          if (current()) this.pendingModel = { ...selected, defaultReasoningEffort: result.defaultValue, supportedReasoningEfforts: result.options.map(option => ({ reasoningEffort: option.value, description: option.description || option.name })) }
-        } catch (error: any) {
-          if (current()) {
-            this.modelError = error.message
-            this.warnAuthentication(error)
-          }
-        } finally {
-          if (this.workBuddyModelProbe === controller) this.workBuddyModelProbe = undefined
-          if (current()) this.zone.run(() => { this.modelLoading = false; this.changeDetector?.detectChanges() })
-        }
-        return
-      }
-      this.apiEffortDraft = selected.model === this.settings.model ? this.settings.reasoningEffort || '' : ''
-      this.zone.run(() => { this.pendingModel = selected })
+    if (this.modelControlsDisabled || this.modelLoginRequired || this.modelLoading) return
+    const id = model.trim()
+    if (id && id !== this.selectedModelId && !this.models.some(item => item.model === id) && !this.canEnterModelId) {
+      this.modelError = '请选择有效模型'
       return
     }
-    if (selected?.supportedReasoningEfforts?.length) {
-      this.zone.run(() => { this.pendingModel = selected })
-      return
-    }
-    await this.chooseModel(model)
+    await this.chooseModel(id)
   }
 
-  async chooseModel (model: string, effort?: string, manualEffort = false): Promise<void> {
-    if (this.connectionSelectionPending || this.modelLoginRequired || this.modelLoading || this.modelSaving || this.permissionsSaving || (this.apiMode && (this.busy || !!this.request))) return
+  async selectReasoningEffort (effort: string, manual = false): Promise<void> {
+    if (this.effortModel && !this.effortLoading && !this.effortError) await this.chooseModel(this.effortModel.model, effort, manual)
+  }
+
+  async selectThinkingMode (thinking: ApiProfile['thinking']): Promise<void> {
+    if (!this.effortModel) return
+    if (this.effortModel.model === this.selectedModelId) {
+      await this.setApiThinking(thinking, this.settings.reasoningEffort)
+    } else {
+      await this.chooseModel(this.effortModel.model, undefined, false, thinking)
+    }
+  }
+
+  async chooseModel (model: string, effort?: string, manualEffort = false, thinking?: ApiProfile['thinking']): Promise<void> {
+    if (this.modelControlsDisabled || this.modelLoginRequired || this.modelLoading) return
     model = model.trim()
     if (!model) {
       const defaultModel = this.defaultModel
@@ -1241,45 +1476,75 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       }
       model = defaultModel.model
     }
-    const selected = this.pendingModel?.model === model ? this.pendingModel : this.models.find(item => item.model === model)
+    const reasoningEffort = effort ?? this.settings.reasoningEffort ?? ''
+    if (this.workbuddyMode && effort === undefined && reasoningEffort && model !== this.selectedModelId) {
+      const backend = this.codex
+      const sequence = this.modelListSequence
+      await this.previewModel(model)
+      if (this.panelDestroyed || this.codex !== backend || this.modelListSequence !== sequence || !this.modelPicker ||
+        this.effortModel?.model !== model || this.effortLoading || this.effortError ||
+        this.settings.reasoningEffort !== reasoningEffort || this.modelSaving) return
+      if (!this.workBuddyEfforts.get(model)?.supportedReasoningEfforts?.some(option => option.reasoningEffort === reasoningEffort)) {
+        this.modelError = '请选择此模型支持的推理强度或服务商默认'
+        this.changeDetector?.detectChanges()
+        this.focusModelPickerColumn('effort')
+        return
+      }
+    }
+    const selected = this.effortModel?.model === model ? this.effortModel : this.models.find(item => item.model === model)
     const supported = selected?.supportedReasoningEfforts || []
-    if (effort !== undefined && !(this.apiMode && (effort === '' || manualEffort && !this.workbuddyMode)) && !supported.some(option => option.reasoningEffort === effort)) {
+    if (effort !== undefined && !(this.apiMode && (effort === '' || manualEffort && !this.workbuddyMode && !this.antigravityMode)) && !supported.some(option => option.reasoningEffort === effort)) {
       this.modelError = '此模型不支持所选推理强度，请重新选择'
       return
     }
-    const reasoningEffort = effort ?? (model === this.settings.model && (!supported.length || supported.some(option => option.reasoningEffort === this.settings.reasoningEffort))
-      ? this.settings.reasoningEffort : selected?.defaultReasoningEffort || '')
+    this.cancelModelHover()
     const configured = this.apiMode && !this.claudeCodeMode ? this.apiProfiles.find(profile => profile.id === this.profileId) : undefined
-    const enableThinking = !!configured && !!reasoningEffort && configured.thinking === 'disabled' && configured.provider !== 'openai'
-    if (model === this.settings.model && reasoningEffort === (this.settings.reasoningEffort || '') && !enableThinking) {
-      this.modelPickerOpen = false
-      this.pendingModel = undefined
+    const nextThinking = thinking ?? (effort && configured?.thinking === 'disabled' && configured.provider !== 'openai' ? 'enabled' : configured?.thinking)
+    const thinkingChanged = !!configured && nextThinking !== configured.thinking
+    if (model === this.settings.model && reasoningEffort === (this.settings.reasoningEffort || '') && !thinkingChanged) {
+      this.closeModelPicker(true)
       return
     }
-    const previous = this.settings.model
-    const previousEffort = this.settings.reasoningEffort
+    const settings = this.settings
+    const previous = settings.model
+    const previousEffort = settings.reasoningEffort
     const previousThinking = configured?.thinking
     this.modelSaving = true
-    this.settings.model = model
-    this.settings.reasoningEffort = reasoningEffort
-    if (configured && enableThinking) configured.thinking = 'enabled'
+    settings.model = model
+    if (effort !== undefined) settings.reasoningEffort = reasoningEffort
+    if (configured && thinkingChanged) configured.thinking = nextThinking!
+    const focusPicker = this.modelPicker
+    let saved = false
     try {
       await this.config.save()
+      saved = true
+      if (this.apiMode && this.agents) {
+        await this.selectConnection(this.profileId, true)
+        if (this.connectionSwitchError) throw new Error(this.connectionSwitchError.message)
+      }
       this.zone.run(() => {
-        this.modelPickerOpen = false
-        this.pendingModel = undefined
+        this.closeModelPicker()
         this.status = `模型已设为 ${model} · 推理强度 ${reasoningEffort || '默认'}，下一回合生效`
       })
-      if (this.apiMode) await this.selectConnection(this.profileId, true)
     } catch (error: any) {
-      if (configured && previousThinking) configured.thinking = previousThinking
-      this.zone.run(() => {
-        this.settings.model = previous
-        this.settings.reasoningEffort = previousEffort
-        this.modelError = `保存模型失败：${error.message}`
-      })
+      if (configured && thinkingChanged) configured.thinking = previousThinking!
+      settings.model = previous
+      if (effort !== undefined) settings.reasoningEffort = previousEffort
+      let detail = error.message
+      if (saved) {
+        try { await this.config.save() } catch (rollback: any) { detail += ' · ' + rollback.message }
+      }
+      this.zone.run(() => { this.modelError = `保存模型失败：${detail}` })
     } finally {
-      this.zone.run(() => { this.modelSaving = false })
+      this.zone.run(() => {
+        this.modelSaving = false
+        if (this.panelDestroyed) return
+        this.changeDetector?.detectChanges()
+        const control = this.modelPickerControl?.nativeElement
+        if (focusPicker && !this.modelPicker && control && control.ownerDocument.activeElement === control.ownerDocument.body) {
+          control.querySelector<HTMLButtonElement>('.codex-model-summary')?.focus()
+        }
+      })
     }
   }
 
@@ -1293,7 +1558,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.prompt = ''
     this.slashMenuOpen = false
     switch (command) {
-      case '/model': await this.openModelPicker(); break
+      case '/model': await this.openModelPicker(true); break
       case '/new': await this.newConversation(); break
       case '/resume':
         if (!this.historyOpen && !this.canBrowseHistory) this.status = '会话尚未连接，无法读取历史会话'
@@ -1369,12 +1634,14 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private applyTokenUsage (usage: any): void {
-    const used = Number(usage?.last?.totalTokens)
-    const windowSize = Number(usage?.modelContextWindow)
-    const total = Number(usage?.total?.totalTokens)
-    if (Number.isFinite(used) && used >= 0) this.contextUsedTokens = used
-    if (Number.isFinite(windowSize) && windowSize > 0) this.contextWindowTokens = windowSize
-    if (Number.isFinite(total) && total >= 0) this.sessionTotalTokens = total
+    const used = tokenCount(usage?.last?.totalTokens)
+    const windowSize = tokenCount(usage?.modelContextWindow)
+    const total = tokenCount(usage?.total?.totalTokens)
+    if (usage?.last === null) this.contextUsedTokens = null
+    else if (used !== undefined) this.contextUsedTokens = used
+    if (usage?.modelContextWindow === null) this.contextWindowTokens = null
+    else if (windowSize) this.contextWindowTokens = windowSize
+    if (total !== undefined) this.sessionTotalTokens = total
   }
 
   private pauseForQuestion (): void {
@@ -1464,6 +1731,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       routeCheck?.()
       this.codex.client.off('event', this.onEvent)
       this.codex.client.off('connected', this.onConnected)
+      this.unwatchCliStatus()
       this.codex.client.off('recovered', this.onRecovered)
       this.codex.client.off('recoveryFailed', this.onRecoveryFailed)
       this.codex.client.off('disconnected', this.onDisconnect)
@@ -1486,6 +1754,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.clearTokenUsage()
       this.codex.client.on('event', this.onEvent)
       this.codex.client.on('connected', this.onConnected)
+      this.watchCliStatus()
       this.codex.client.on('recovered', this.onRecovered)
       this.codex.client.on('recoveryFailed', this.onRecoveryFailed)
       this.codex.client.on('disconnected', this.onDisconnect)
@@ -1519,6 +1788,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       if (this.codex !== previous.codex) {
         this.codex.client.off('event', this.onEvent)
         this.codex.client.off('connected', this.onConnected)
+        this.unwatchCliStatus()
         this.codex.client.off('recovered', this.onRecovered)
         this.codex.client.off('recoveryFailed', this.onRecoveryFailed)
         this.codex.client.off('disconnected', this.onDisconnect)
@@ -1526,6 +1796,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         this.refreshAttachments()
         this.codex.client.on('event', this.onEvent)
         this.codex.client.on('connected', this.onConnected)
+        this.watchCliStatus()
         this.codex.client.on('recovered', this.onRecovered)
         this.codex.client.on('recoveryFailed', this.onRecoveryFailed)
         this.codex.client.on('disconnected', this.onDisconnect)
@@ -1548,7 +1819,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
 
   ngAfterViewInit (): void {
     this.zone.runOutsideAngular(() => {
-      this.bindAuthMenuDismissal()
+      this.bindMenuDismissal()
       this.chatScroll = new ChatScroll(this.chatFeed.nativeElement, this.chatContent.nativeElement, visible => {
         this.zone.run(() => { this.showJumpToLatest = visible })
       })
@@ -1578,6 +1849,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }))
     this.codex.client.on('event', this.onEvent)
     this.codex.client.on('connected', this.onConnected)
+    this.watchCliStatus()
     this.codex.client.on('recovered', this.onRecovered)
     this.codex.client.on('recoveryFailed', this.onRecoveryFailed)
     this.codex.client.on('disconnected', this.onDisconnect)
@@ -1624,36 +1896,46 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
 
   bindSource (terminal: BaseTerminalTabComponent<any>): void {
     if (isWorkBuddyLoginTerminal(terminal)) return
-    if (terminal === this.sourceTerminal && this.sourceBound) return
-    if (this.sourceTerminal && this.sourceBound) this.terminalOutput.unwatch(this.sourceTerminal)
+    if (terminal === this.boundSource()) return
+    this.clearSource()
     this.sourceTerminal = terminal
     this.outputCursor = this.terminalOutput.watch(terminal)
-    this.outputStreamId = this.terminalOutput.streamId?.(terminal) || ''
+    this.outputStreamId = this.terminalOutput.streamId(terminal)
     this.sourceBound = true
-    this.allowSourceRecovery = true
     this.outputNotice = ''
+    if (!this.boundSource()) { this.clearSource(); return }
+    this.sourceLifecycle = new Subscription()
+    this.sourceLifecycle.add(this.terminalOutput.lifecycle$.subscribe(changed => {
+      if (changed === terminal && !this.boundSource()) this.clearSource()
+    }))
+    this.sourceLifecycle.add(terminal.destroyed$?.subscribe(() => this.clearSource()))
   }
 
   unbindSource (): void {
+    this.clearSource()
+    this.outputNotice = '已解除终端上下文绑定。'
+  }
+
+  private clearSource (): void {
+    this.turnTerminalSource = undefined
+    this.sourceLifecycle?.unsubscribe()
+    this.sourceLifecycle = undefined
     if (this.sourceTerminal && this.sourceBound) this.terminalOutput.unwatch(this.sourceTerminal)
     this.sourceTerminal = undefined
     this.sourceBound = false
-    this.allowSourceRecovery = false
-    this.outputNotice = '已解除终端上下文绑定；AI 仍可用 read_tab 按需读取标签。'
+    this.outputStreamId = ''
+    this.outputCursor = 0
   }
 
-  private async ensureSource (): Promise<void> {
-    if (!this.allowSourceRecovery) return
-    if (this.sourceTerminal && this.terminalOutput.has(this.sourceTerminal)) return
-    const found = await this.terminalOutput.findSource(this.cwd)
-    if (found) this.bindSource(found)
+  private boundSource (): BaseTerminalTabComponent<any> | undefined {
+    const source = this.sourceTerminal
+    return source && this.sourceBound && this.terminalOutput.isCurrent(source, this.outputStreamId) ? source : undefined
   }
 
   private readOutput (maxChars: number): { message: string; cursor: number; length: number; hasMore: boolean } {
-    if (!this.sourceTerminal) return { message: '', cursor: this.outputCursor, length: 0, hasMore: false }
-    const stream = this.terminalOutput.streamId?.(this.sourceTerminal) || ''
-    if (stream !== this.outputStreamId) { this.outputCursor = 0; this.outputStreamId = stream }
-    const slice = this.terminalOutput.readSince(this.sourceTerminal, this.outputCursor, maxChars)
+    const source = this.boundSource()
+    if (!source) return { message: '', cursor: this.outputCursor, length: 0, hasMore: false }
+    const slice = this.terminalOutput.readSince(source, this.outputCursor, maxChars)
     return {
       message: slice.text || slice.truncated ? outputMessage(slice.text, slice.truncated) : '',
       cursor: slice.cursor,
@@ -1662,7 +1944,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  async reconnect (preparedThreadId?: string, pendingDebug?: RoutingDebug, resumeThreadId?: string): Promise<boolean> {
+  async reconnect (preparedThreadId?: string, pendingDebug?: RoutingDebug, resumeThreadId?: string, afterCliUpgrade = false): Promise<boolean> {
     this.resetModelPicker()
     this.cliConfiguration = this.currentCliConfiguration
     this.statusRequest++
@@ -1691,7 +1973,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       const settings = this.settings
       const savedToolId = settings.tabToolThreads?.[this.cwd]
       if (preparedThreadId) this.threadId = preparedThreadId
-      else if (resumeThreadId && this.codex.resumeExistingThread) this.threadId = await this.codex.resumeExistingThread(resumeThreadId, this.cwd, settings)
+      else if (resumeThreadId && this.codex.resumeExistingThread) this.threadId = await this.codex.resumeExistingThread(resumeThreadId, this.cwd, settings, afterCliUpgrade || undefined)
       else this.threadId = await this.codex.openThread(this.cwd, settings, savedId, notice => { recovery = notice })
       const id = this.threadId
       try {
@@ -1725,7 +2007,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.connected = true
       this.connectionError = ''
       if (this.workbuddyMode && this.workBuddyAuthWarning) this.clearAuthWarning()
-      this.status = recovery === 'new-session' ? '新会话已创建' : upgraded && !recovery ? '已创建支持访问所有 Tabby 标签的新会话' : this.busy ? '已恢复正在执行的任务' : this.goalStatus === 'active' ? '已恢复未完成任务' : '就绪'
+      this.status = recovery === 'new-session' ? '新会话已创建' : upgraded && !recovery && !afterCliUpgrade ? '已创建支持访问所有 Tabby 标签的新会话' : this.busy ? '已恢复正在执行的任务' : this.goalStatus === 'active' ? '已恢复未完成任务' : '就绪'
       return true
     } catch (error: any) {
       this.connected = false
@@ -2039,12 +2321,18 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async send (): Promise<void> {
+    const release = this.codex.client.holdConnection?.()
+    try { await this.sendPrompt() } finally { release?.() }
+  }
+
+  private async sendPrompt (): Promise<void> {
     const draft = this.prompt
     let text = draft.trim()
     let remember = false
     let selectedWorkflow: TaskWorkflow | undefined
     const selected = this.selectedModelAttachments
-    if ((!text && !selected.length) || this.connectionSelectionPending || this.loading || this.request || this.routingTask || this.attachmentBusy || this.attachmentSending) return
+    if ((!text && !selected.length) || this.connectionSelectionPending || this.loading || this.modelSaving || this.permissionsSaving || this.request || this.routingTask || this.attachmentBusy || this.attachmentSending) return
+    const terminalSource = this.busy || this.boundSource() ? undefined : this.terminalOutput.captureFocusedSource?.()
     const emptyPrompt = !text
     if (!text) text = this.t('请分析所附文件。')
     if (this.apiMode && !this.claudeCodeMode && !this.antigravityMode && !this.workbuddyMode && !this.apiProfiles.some(profile => profile.id === this.profileId)) {
@@ -2114,8 +2402,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     if (routing) this.routingTask = routing
     try {
       if (selected.length) {
-        await this.sendWithAttachments(text, remember, selectedWorkflow, selected, debug, emptyPrompt)
-      } else await this.submitTask(text, remember, selectedWorkflow, routing, debug)
+        await this.sendWithAttachments(text, remember, selectedWorkflow, selected, terminalSource, debug, emptyPrompt)
+      } else await this.submitTask(text, remember, selectedWorkflow, terminalSource, routing, debug)
     } finally {
       if (routing && this.routingTask === routing) {
         await routing.release?.().catch(() => undefined)
@@ -2127,7 +2415,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  private async sendWithAttachments (text: string, remember: boolean, workflow: TaskWorkflow | undefined, files: Attachment[], debug?: RoutingDebug, emptyPrompt = false): Promise<void> {
+  private async sendWithAttachments (text: string, remember: boolean, workflow: TaskWorkflow | undefined, files: Attachment[], terminalSource?: TerminalReadSource, debug?: RoutingDebug, emptyPrompt = false): Promise<void> {
     const owner = this.threadId, backend = this.codex, cwd = this.cwd
     if (this.busy) { this.attachmentError = this.t('请等当前回合结束后发送附件'); return }
     if (!owner || !this.attachments) return
@@ -2145,7 +2433,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     try {
       const payload = await this.attachments.modelAttachments(owner, files.map(file => file.id))
       check()
-      await this.submitTask(text, remember, workflow, undefined, debug, {
+      await this.submitTask(text, remember, workflow, terminalSource, undefined, debug, {
         payload, check, emptyPrompt, accepted: async (turnId, entry) => {
           for (const file of files) this.selectedAttachmentIds.delete(file.id)
           const images = files.flatMap((file, index) => {
@@ -2167,7 +2455,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  private async submitTask (text: string, remember: boolean, selectedWorkflow: TaskWorkflow | undefined, routing?: RoutingTask, debug?: RoutingDebug,
+  private async submitTask (text: string, remember: boolean, selectedWorkflow: TaskWorkflow | undefined, terminalSource?: TerminalReadSource, routing?: RoutingTask, debug?: RoutingDebug,
     attached?: { payload: ModelAttachment[]; check: () => void; accepted: (turnId: string, entry: ChatEntry) => Promise<void>; emptyPrompt?: boolean }): Promise<void> {
     // Finish a completed recording before a follow-up goal can discard its run.
     if (!this.busy && this.goalStatus !== 'active' && this.latestTurnStatus === 'completed' && this.agents?.memory?.activeLibrary?.token(this.threadId)) await this.refreshGoal()
@@ -2206,7 +2494,6 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.entries.push(navigationEntry)
     const steering = this.busy && !!this.turnId
     try {
-      await this.ensureSource()
       attached?.check()
       if (this.busy && this.turnId) {
         if (attached) throw new Error(this.t('请等当前回合结束后发送附件'))
@@ -2219,9 +2506,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.latestTurnStatus = ''
       this.status = '正在执行任务…'
       this.outputNotice = ''
-      const output = this.readOutput(INITIAL_OUTPUT_LIMIT)
-      const previousCursor = this.outputCursor
-      this.outputCursor = output.cursor
+      let restoreOutputCursor: (() => void) | undefined
       const priorGoalActive = this.goalStatus === 'active'
       try {
         let memoryContext = ''
@@ -2234,6 +2519,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
             memoryContext = suggestion.context
             matchedWorkflow = selectedWorkflow
             if (selectedWorkflow) memory.library.beginExecution(this.threadId, selectedWorkflow)
+            const workflowToken = memory.library.token(this.threadId)
+            if ((remember || selectedWorkflow) && workflowToken) this.workflowTmux = { token: workflowToken, prefer: this.preferTmux }
             if (remember || selectedWorkflow) await memory.library.persistRun(this.threadId)
             const executionContext = memory.library.executionContext(this.threadId)
             if (executionContext) memoryContext += '\n' + executionContext
@@ -2277,7 +2564,12 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
           this.routingNotice = ''
         }
         if (debug) this.updateRoutingDebug(debug, { status: '正在提交回合…', target: this.routingDebugModel(execution) })
+        const output = this.readOutput(INITIAL_OUTPUT_LIMIT)
+        const binding = this.sourceLifecycle, previousCursor = this.outputCursor
+        this.outputCursor = output.cursor
+        restoreOutputCursor = () => { if (binding === this.sourceLifecycle) this.outputCursor = previousCursor }
         const context = [output.message, memoryContext].filter(Boolean).join('\n\n')
+        this.turnTerminalSource = this.boundSource() ? undefined : terminalSource
         const startedTurnId = attached
           ? await this.codex.startTurn(this.threadId, text, this.cwd, execution, context, attached.payload)
           : await this.codex.startTurn(this.threadId, text, this.cwd, execution, context)
@@ -2294,7 +2586,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         if (routing?.controller.signal.aborted && this.busy && this.turnId === startedTurnId) await this.stopRunningTurn()
       } catch (error: any) {
         if (error?.beforeDispatch && !record && !priorGoalActive && this.goalStatus === 'active') this.goalStatus = ''
-        this.outputCursor = previousCursor; throw error
+        restoreOutputCursor?.(); throw error
       }
     } catch (error: any) {
       navigationEntry.outcome = 'unknown'
@@ -2313,7 +2605,14 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   async continueTask (): Promise<void> {
-    if (!this.threadId || this.connectionSelectionPending || this.loading || this.busy || this.routingTask || this.attachmentSending) return
+    const release = this.codex.client.holdConnection?.()
+    try { await this.resumeTask() } finally { release?.() }
+  }
+
+  private async resumeTask (): Promise<void> {
+    if (!this.threadId || this.connectionSelectionPending || this.loading || this.busy || this.modelSaving ||
+      this.permissionsSaving || this.routingTask || this.attachmentSending) return
+    const terminalSource = this.boundSource() ? undefined : this.terminalOutput.captureFocusedSource?.()
     if (this.needsCodexSessionRecovery && (!await this.recoverSessionBeforeSend() || this.goalStatus !== 'active')) return
     if (this.privateCodexLogin && !this.codexSignedIn) {
       this.warnAuthentication(new Error('Codex is not logged in to ChatGPT.'))
@@ -2330,22 +2629,23 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     const debug = this.beginRoutingDebug(text)
     this.updateRoutingDebug(debug, { decision: '继续当前目标，跳过难度判定' })
     try {
-      await this.ensureSource()
       this.busy = true
       if (this.agents?.memory?.enabled) await this.agents.memory.library.restoreRun(this.threadId, this.cwd)
       this.status = '继续检查并完成任务…'
       this.outputNotice = ''
       const output = this.readOutput(INITIAL_OUTPUT_LIMIT)
+      const binding = this.sourceLifecycle
       const previousCursor = this.outputCursor
       this.outputCursor = output.cursor
       try {
         const route = this.taskRoute && ['submitted', 'execution_unknown', 'dispatch_pending'].includes(this.taskRoute.state) ? this.taskRoute : undefined
         const execution = this.executionSettings(route)
         if (debug) this.updateRoutingDebug(debug, { status: '正在提交回合…', target: this.routingDebugModel(execution) })
+        this.turnTerminalSource = this.boundSource() ? undefined : terminalSource
         const startedTurnId = await this.codex.startTurn(this.threadId, text, this.cwd, execution, [output.message, this.agents?.memory?.enabled ? this.agents.memory.activeLibrary?.executionContext(this.threadId) : ''].filter(Boolean).join('\n\n'))
         this.updateRoutingDebug(debug, { status: '回合已提交' })
         if (this.busy) this.turnId = startedTurnId
-      } catch (error) { this.outputCursor = previousCursor; throw error }
+      } catch (error) { if (binding === this.sourceLifecycle) this.outputCursor = previousCursor; throw error }
     } catch (error: any) {
       this.updateRoutingDebug(debug, { status: '继续失败', error: redactMemory(String(error.message || error), 500) })
       this.showSendError(error, '继续失败')
@@ -2393,6 +2693,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       }
       this.turnId = ''
       this.busy = false
+      this.turnTerminalSource = undefined
       this.retryState = undefined
       this.resetPromptHistory()
       this.closeAttachmentPreview()
@@ -2560,6 +2861,11 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
           const backend = this.codex
           const profileId = this.profileId
           const settings = { ...this.settings, model: this.settings.model, reasoningEffort: this.settings.reasoningEffort, cwd: this.cwd }
+          const terminalSource = this.turnTerminalSource
+          const terminalContext = () => this.boundSource() ?? (
+            this.busy && !this.cancelledTurnId && this.turnTerminalSource === terminalSource &&
+            (!p.turnId || !this.turnId || p.turnId === this.turnId) ? terminalSource?.() : undefined
+          )
           const call = async (name: string, args: any, fromRunner = false, signal = toolController.signal): Promise<any> => {
             if (this.threadId !== owner || backend !== this.codex || signal?.aborted) throw new Error('流程已停止或会话已切换')
             // An idle library and this call both have undefined tokens; that is not an active workflow.
@@ -2572,7 +2878,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
             if (library && write) { library.markAction(owner, token, name, args); await library.persistRun(owner) }
             try {
               if (signal?.aborted || this.threadId !== owner || this.codex !== backend) throw new Error('流程已停止或切换')
-              const result = await this.tabTools.call(name, args, { owner, logScope: JSON.stringify([backend.sessionSpace?.key || profileId || 'default', owner]), signal, sudoLease: this.sudoWorkflow, readOnly: settings.sandbox === 'read-only' })
+              if (token && this.workflowTmux?.token !== token) this.workflowTmux = { token, prefer: this.preferTmux }
+              const result = await this.tabTools.call(name, args, { owner, workspace: settings.cwd, logScope: JSON.stringify([backend.sessionSpace?.key || profileId || 'default', owner]), signal, sudoLease: this.sudoWorkflow, readOnly: settings.sandbox === 'read-only', terminalContext,
+                terminalTaskScope: token ? JSON.stringify([owner, token]) : undefined, preferTmux: token ? this.workflowTmux?.prefer : settings.preferTmux })
               if (memory?.enabled) library?.record(owner, token, name, args, result)
               if (library && write) { library.clearAction(owner, token); await library.persistRun(owner) }
               return result
@@ -2724,6 +3032,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         this.cancelWorkflowOperations()
         this.tabTools.releaseOwner(this.threadId)
         this.busy = false
+        this.turnTerminalSource = undefined
         this.turnId = ''
         this.questionInterrupting = false
         this.latestTurnStatus = p.turn.status
@@ -2802,6 +3111,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.cancelWorkflowOperations()
       this.tabTools.releaseOwner(this.threadId)
       this.busy = false
+      this.turnTerminalSource = undefined
       this.turnId = ''
       if (authenticationFailure && label === '发送失败') queueMicrotask(() => this.tryAutomaticAuthRecovery())
     }
@@ -3045,7 +3355,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.panelDestroyed = true
     this.clearRoutingDebug()
     this.routingTask?.controller.abort()
-    this.removeAuthMenuListeners?.()
+    this.removeMenuListeners?.()
     this.cancelCodexLogin()
     this.cliConfigurationSubscription?.unsubscribe()
     this.attachmentsDestroyed = true
@@ -3056,16 +3366,16 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.retryState = undefined
     this.scheduleSubscriptions.unsubscribe()
     this.agents?.memory?.activeLibrary?.forgetRun(this.threadId)
-    this.workBuddyModelProbe?.abort()
-    this.modelListSequence++
+    this.closeModelPicker()
     this.chatScroll?.destroy()
     this.cancelWorkflowOperations()
     this.tabTools.releaseOwner(this.threadId)
     if (this.copyTimer) clearTimeout(this.copyTimer)
     this.controlSubscription?.unsubscribe()
-    if (this.sourceTerminal && this.sourceBound) this.terminalOutput.unwatch(this.sourceTerminal)
+    this.clearSource()
     this.codex.client.off('event', this.onEvent)
     this.codex.client.off('connected', this.onConnected)
+    this.unwatchCliStatus()
     this.codex.client.off('recovered', this.onRecovered)
     this.codex.client.off('recoveryFailed', this.onRecoveryFailed)
     this.codex.client.off('disconnected', this.onDisconnect)

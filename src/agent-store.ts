@@ -1,7 +1,7 @@
 import { promises as fs } from 'fs'
 import * as path from 'path'
 import { randomBytes, createHash } from 'crypto'
-import { AgentContext, ApiProfile, usesResponsesApi } from './agent-types'
+import { AgentContext, ApiProfile, ModelContextUsage, usesResponsesApi } from './agent-types'
 import { piModel, piProvider, piCatalog } from './pi-config'
 import type { ToolLoopState } from './api-loop-guard'
 import { InstructionsSnapshot, validateInstructionsSnapshot } from './agent-instructions'
@@ -38,6 +38,7 @@ export interface ApiSession {
   turns: ApiTurn[]
   totalTokens: number
   lastInputTokens?: number
+  nativeContextUsage?: ModelContextUsage
   claudeSession?: { id: string; messageCount: number }
   antigravitySession?: { id: string; messageCount: number }
   workbuddySession?: { id: string; messageCount: number }

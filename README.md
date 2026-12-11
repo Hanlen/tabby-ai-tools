@@ -52,25 +52,27 @@ Open an SSH tab in Tabby, then open **AI Tools**. Send a request like this, usin
 ## Quick start
 
 1. In [Tabby](https://github.com/Eugeny/tabby), open **Settings → Plugins**, install `tabby-ai-tools`, and restart Tabby.
-2. Open **AI Tools** from the robot icon. Choose a connection or add one under **Settings → AI Tools → Connections and models**.
+2. Open **AI Tools** from the robot icon. Choose a connection or add one under **Settings → AI Tools → Connections and models**. The AI Tools icon in Settings pulses blue and shows a status dot while a task is running.
 3. Open the terminals you want to use. Describe the task in the sidebar and send with **Ctrl+Enter** or **Cmd+Enter**.
 4. When the sidebar is idle, click **New session** in its header to start a fresh conversation. Use `/resume` to return to a previous one.
 
 ## Features
 
-- **Run commands in local and SSH terminals.** Work in one tab or across multiple tabs and split panes. The assistant reads output, runs commands in the selected terminal, and uses the results to decide the next step. [Multi-terminal tasks](docs/guide.md#任务编排与多服务器协作)
-- **Interact with running programs.** Send text and keystrokes to supported foreground programs, including a terminal-based AI agent. Choose read-only access or an approval policy, stop the AI turn, or release terminal input. [Terminal controls](docs/guide.md#标签访问与终端控制)
+- **Run commands in local and SSH terminals.** Work in one tab or across multiple tabs and split panes. The sidebar reads the pane focused when you send a message, or a pane you explicitly bind. It can also read output from commands it runs for the current task. [Terminal output](docs/guide.md#终端输出与远程环境)
+- **Interact with running programs.** Send text and keystrokes to supported foreground programs, including a terminal-based AI agent. A blue robot pulses in the tab header while AI controls terminal input and disappears on release. Choose read-only access or an approval policy, stop the AI turn, or release terminal input. [Terminal controls](docs/guide.md#标签访问与终端控制)
 - **Transfer files using a connected SSH session.** Paste or drag files and screenshots into the sidebar to upload them, or ask the assistant to download a remote file. The target tab shows progress, and the plugin verifies the transfer with SHA-256. [File transfers](docs/attachments.md)
-- **Send screenshots and files to a model.** Add, paste or drop a file in the sidebar, then select which attachments to send with the message. Sent images move from the composer to their message and can be opened from conversation history. File support depends on the active connection and model. [Model attachments](docs/attachments.md#send-attachments-to-the-sidebar-model)
+- **Send screenshots and files to a model.** Paste or drop a file into the composer. Supported attachments are selected for sending by default. Sent images move from the composer to their message and can be opened from conversation history. File support depends on the active connection and model. [Model attachments](docs/attachments.md#send-attachments-to-the-sidebar-model)
 - **Choose a model by task complexity.** Optionally use a separate classifier to route new tasks to simple, medium, or hard execution tiers. Choose the connections and models for each tier. [Task routing](docs/guide.md#按任务难度自动选模)
 - **Record and reuse workflows.** Start with `/remember` to record commands and verification steps, then run the saved workflow with an alias such as `/check-app`. Workflows can use checks and AI decisions. [Workflows](docs/task-workflows.md)
-- **Schedule AI tasks.** Describe what to check, when to run it, and what to do if the check fails. Set up a one-time, interval, or daily task, then use `/schedules` to see results or pause it. Tasks run while Tabby is open. [Scheduled tasks](docs/scheduled-tasks.md)
+- **Resume terminal tasks after a disconnect.** The **tmux** checkbox beside Workflows and Scheduled tasks prefers the current tmux pane or an isolated session. If tmux is unavailable, the task uses the selected shell. Open **tmux tasks** to read progress after reconnecting to the recorded host. [Setup and recovery](docs/guide.md#tmux-tasks)
+- **Schedule AI tasks.** Describe what to check, when to run it, and what to do if the check fails. Set up a one-time, interval, or daily task, then use **Scheduled tasks** above the message box or `/schedules` to see results, pause a task, or handle pending approval. Tasks run while Tabby is open. [Scheduled tasks](docs/scheduled-tasks.md)
 - **Review and resume work.** See submitted commands in their target terminal and expand tool calls for details. Use `/resume` to reopen a conversation for the current directory, and optionally save searchable terminal logs for tasks. [Terminal controls](docs/guide.md#标签访问与终端控制) · [Task logs](docs/terminal-logs.md)
+- **Check context usage.** Open the sidebar status details to see the reported token count and context window for the active connection. [Sidebar status](docs/guide.md#模型状态与用量)
 - **Connect external AI clients over MCP.** Enable the local MCP service in AI Tools settings so a compatible client can read terminal output and send input to Tabby. [MCP setup](docs/mcp.md)
 
 ## Model connections
 
-Switch connections in the sidebar. A successful switch is saved as your default connection for the next launch. Use the adjacent model selector or `/model` to choose a model and its supported reasoning level.
+Switch connections in the sidebar. A successful switch is saved as your default connection for the next launch. Open the model and Thinking selector or type `/model`. Click a model to keep your saved Thinking level. Hover over a model to see its levels, then click a level to apply both together. If a WorkBuddy model cannot use your saved level, choose a level it supports or Provider default before switching.
 
 | Connection | Setup |
 | --- | --- |
@@ -81,8 +83,12 @@ Switch connections in the sidebar. A successful switch is saved as your default 
 | **OpenAI, DeepSeek, GLM, or Claude API** | Add the provider in AI Tools and enter its API key and model ID. |
 | **Kimi, Alibaba Cloud Coding Plan, or a custom endpoint** | Choose a provider preset or configure an endpoint and model. [Coding plans](docs/coding-plans.md) · [Pi and custom connections](docs/pi.md) |
 
+On Windows, the default Codex connection checks locally installed CLI versions in the background and switches to a newer working version when idle. Open **Status → Codex CLI discovery** for the running version and candidate probe results. [Windows CLI discovery](docs/guide.md#codex-cli-发现与更新)
+
 With the Codex or Claude Code shared-login option, the sidebar lists conversations from the selected Tabby space. Native transcripts can also appear in the original CLI's history. [Session spaces](docs/instructions-sessions.md)
 
 **Fixed in 1.3.2.** Sending after a Codex disconnect restores the saved conversation first. Tabby keeps the draft if recovery fails or the previous turn is still active. It retries a transient Codex account routing timeout once. [Release notes](docs/releases/1.3.2.md)
+
+In 1.3.1, WorkBuddy gained local CLI sign-in, shared Codex and Claude Code logins gained separate Tabby conversation lists, and AI-submitted commands became visible in their target pane. [1.3.1 release notes](docs/releases/1.3.1.md)
 
 [Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png) · [Development](docs/development.md)

@@ -7,6 +7,8 @@ import { TerminalTextFilter } from './terminal-stream'
 import { IncrementalOutputBuffer, OutputSlice } from './output-buffer'
 import { isWorkBuddyLoginTerminal } from './workbuddy-profile'
 
+export type TerminalReadSource = () => BaseTerminalTabComponent<any> | undefined
+
 interface WatchedTerminal {
   streamId: string
   closed: boolean
@@ -18,7 +20,7 @@ interface WatchedTerminal {
   session?: BaseSession | null
 }
 
-/** Subscribes only to terminals explicitly bound to an AI tab. */
+/** Keeps bounded per-terminal buffers shared by the consumers watching each terminal. */
 @Injectable()
 export class CodexTerminalOutputService {
   readonly chunks$ = new Subject<{ terminal: BaseTerminalTabComponent<any>; streamId: string; text: string }>()
@@ -100,10 +102,9 @@ export class CodexTerminalOutputService {
       state.session = session
       state.closed = !session
       state.sessionSubscription?.unsubscribe()
-      this.lifecycle$.next(terminal)
       state.sessionSubscription = new Subscription()
       state.sessionSubscription.add(session?.output$.subscribe(chunk => {
-        if (state.closed || this.isSuppressed(terminal)) return
+        if (state.closed || terminal.session !== session || this.isSuppressed(terminal)) return
         const text = state.filter.feed(String(chunk))
         if (text) {
           state.buffer.append(text)
@@ -120,6 +121,7 @@ export class CodexTerminalOutputService {
       const closed = () => { state.closed = true; this.lifecycle$.next(terminal) }
       state.sessionSubscription.add(session?.closed$?.subscribe(closed))
       state.sessionSubscription.add(session?.destroyed$?.subscribe(closed))
+      this.lifecycle$.next(terminal)
     }
     this.watched.set(terminal, state)
     state.changeSubscription.add(terminal.sessionChanged$.subscribe(attachSession))
@@ -154,17 +156,19 @@ export class CodexTerminalOutputService {
     return this.watched.get(terminal)?.buffer.readSince(cursor, maxChars) ?? { text: '', cursor, truncated: false, hasMore: false }
   }
 
-  /** Recovery may bind by cwd only when there is exactly one matching terminal. */
-  async findSource (cwd: string): Promise<BaseTerminalTabComponent<any> | undefined> {
-    const candidates = this.app.tabs.flatMap(tab => tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab])
-      .filter((tab): tab is BaseTerminalTabComponent<any> => tab instanceof BaseTerminalTabComponent && !isWorkBuddyLoginTerminal(tab))
-    const matches: BaseTerminalTabComponent<any>[] = []
-    for (const tab of candidates) {
-      try {
-        const current = await tab.session?.getWorkingDirectory()
-        if (current === cwd) matches.push(tab)
-      } catch { /* A session can close during the lookup. */ }
-    }
-    return matches.length === 1 ? matches[0] : undefined
+  isCurrent (terminal: BaseTerminalTabComponent<any>, streamId: string): boolean {
+    const state = this.watched.get(terminal)
+    return !!state && !state.closed && terminal.session?.open !== false && state.streamId === streamId && state.session === terminal.session &&
+      !isWorkBuddyLoginTerminal(terminal) && this.app.tabs.some(tab => tab === terminal ||
+        tab instanceof SplitTabComponent && tab.getAllTabs().includes(terminal))
+  }
+
+  captureFocusedSource (): TerminalReadSource | undefined {
+    const active = this.app.activeTab
+    const pane = active instanceof SplitTabComponent ? active.getFocusedTab() : active
+    if (!(pane instanceof BaseTerminalTabComponent)) return undefined
+    const stream = this.streamId(pane)
+    if (!this.isCurrent(pane, stream)) return undefined
+    return () => this.isCurrent(pane, stream) ? pane : undefined
   }
 }

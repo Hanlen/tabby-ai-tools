@@ -2,12 +2,13 @@ import * as os from 'os'
 import * as path from 'path'
 import { promises as fs } from 'fs'
 import { ApiAgent } from './api-agent'
-import { ApiProfile } from './agent-types'
+import { ApiProfile, ModelContextUsage } from './agent-types'
 import { AgentSettings } from './config'
 import { AgentStore, ApiSession } from './agent-store'
 import { portableMessages } from './agent-context'
 import { ApiProviderAdapter, ModelResult, ModelToolCall, ToolResult, ToolDefinition, StreamProgress } from './api-provider'
 import { createClaudeMcp } from './claude-code-mcp'
+import { acpContextUsage } from './acp-client'
 import {
   AcpSessionResult,
   applyWorkBuddyModel,
@@ -26,6 +27,7 @@ import type { CodexModel } from './codex.service'
 import { normalizeExecutable } from './codex-executable'
 import { attachmentText, messageAttachments } from './model-attachments'
 import { redactMemory } from './task-memory'
+import { translate } from './i18n'
 
 export { WORKBUDDY_ID, workbuddyProfile } from './workbuddy-profile'
 
@@ -160,7 +162,7 @@ export class WorkBuddyAdapter extends ApiProviderAdapter {
     private clientOverrides?: Pick<WorkBuddyClientStartOptions, 'resolveExecutable' | 'createClient' | 'platform'>,
   ) { super(profile, '') }
 
-  async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void): Promise<ModelResult> {
+  async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void, onContext?: (usage: ModelContextUsage) => void): Promise<ModelResult> {
     if (signal.aborted) throw new Error('请求已停止')
     const controller = new AbortController()
     const abort = () => controller.abort()
@@ -169,13 +171,16 @@ export class WorkBuddyAdapter extends ApiProviderAdapter {
     const recorded: any[] = []
     let fatal: Error | undefined
     let text = ''
+    let toolTextOffset: number | undefined
     let promptActive = false
     let sessionId = ''
     let promptDirectory: string | undefined
     let bridge: Awaited<ReturnType<typeof createClaudeMcp>> | undefined
     let acp: WorkBuddyAcpClient | undefined
     const allowedTools = new Set(tools.map(tool => tool.name))
-    const fullSystem = system + '\nUse the tabby MCP tools for Tabby terminal operations. Built-in shell and file tools are disabled.'
+    const reportHeading = `## ${translate('任务结果')}`
+    const fullSystem = tools.length ? `${system}\nUse the tabby MCP tools for Tabby terminal operations. Built-in shell and file tools are disabled.
+When the user's task ends, give a final answer in their language covering the whole task, including requested results, what was verified, and any errors or remaining work. For tasks that used tools, begin the final answer with the exact heading "${reportHeading}" on its own line. Use that heading only for the final answer.` : system
 
     try {
       promptDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'tabby-workbuddy-'))
@@ -199,6 +204,9 @@ export class WorkBuddyAdapter extends ApiProviderAdapter {
             onText(update.content.text)
           } else if (update?.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text' && update.content.text) {
             onProgress?.({ phase: 'thinking', receivedChars: update.content.text.length, delta: update.content.text })
+          } else if (!update?._meta?.['codebuddy.ai/memberEvent']) {
+            const context = acpContextUsage(update)
+            if (context) onContext?.(context)
           }
         },
       })
@@ -225,6 +233,7 @@ export class WorkBuddyAdapter extends ApiProviderAdapter {
             }
             try {
               const output = await this.call(call, controller.signal)
+              toolTextOffset = text.length
               recorded.push(
                 { role: 'assistant', content: [{ type: 'tool_use', id: call.id, name: call.name, input: JSON.parse(call.arguments) }] },
                 { role: 'user', content: [{ type: 'tool_result', tool_use_id: call.id, content: output.result, is_error: !!output.error }] },
@@ -305,9 +314,12 @@ export class WorkBuddyAdapter extends ApiProviderAdapter {
           throw Object.assign(new Error(`WorkBuddy 未完成本轮（${reason}）`), { terminationReason: 'unfinished' })
         }
 
-        recorded.push({ role: 'assistant', content: text })
+        if (text.trim()) recorded.push({ role: 'assistant', content: text })
         this.sessionState.workbuddySession = { id: sessionId, messageCount: messages.length + recorded.length }
-        return { text, messages: recorded, tools: [], inputTokens, outputTokens, totalTokens, usageReported, stop: 'end' }
+        const lines = text.slice(toolTextOffset ?? 0).split(/\r?\n/)
+        const heading = lines.findIndex(line => line.trim() === reportHeading)
+        const hasReport = heading >= 0 ? lines.slice(heading + 1).some(line => line.trim()) : toolTextOffset === undefined && !!text.trim()
+        return { text, needsTaskReport: !hasReport, messages: recorded, tools: [], inputTokens, outputTokens, totalTokens, usageReported, stop: 'end' }
       } finally {
         promptActive = false
         clearTimeout(cancelDeadline)

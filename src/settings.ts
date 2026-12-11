@@ -867,7 +867,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
 @Injectable()
 export class CodexSettingsTabProvider extends SettingsTabProvider {
   id = 'codex-agent'
-  icon = 'robot'
+  icon = 'robot tabby-ai-settings-robot'
   title = 'AI Tools'
   getComponentType (): any { return CodexSettingsComponent }
 }

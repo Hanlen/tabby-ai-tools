@@ -35,6 +35,11 @@ test('clipboard images are staged while ordinary text keeps native paste behavio
   paste([{ kind: 'file', getAsFile: () => image }, { kind: 'file', getAsFile: () => null }])
   assert.deepEqual(staged, [image])
   assert.equal(prevented, 1); assert.equal(stopped, 1)
+  const file = { name: 'notes.txt' }
+  p.onAttachmentPaste({ clipboardData: { files: [file], items: [{ kind: 'file', getAsFile: () => file }] },
+    preventDefault: () => prevented++, stopPropagation: () => stopped++ })
+  assert.deepEqual(staged, [image, file], 'file list and clipboard items must not stage duplicates')
+  assert.equal(prevented, 2); assert.equal(stopped, 2)
 })
 
 test('only available image thumbnails open a modal and close clears the selected image', () => {

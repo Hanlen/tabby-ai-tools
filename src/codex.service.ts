@@ -13,7 +13,7 @@ import { NativeSessionSpace, isScopedSessionSpace, isSharedLoginSessionSpace } f
 import { attachmentCaption, attachmentDataUrl, attachmentText, ModelAttachment, visibleUserContent } from './model-attachments'
 const knowledge: typeof import('./tabby-knowledge.json') = require('./tabby-knowledge.json')
 
-const TABBY_TOOL_VERSION = 6
+const TABBY_TOOL_VERSION = 8
 const tabbyInstructions = (context?: AgentContext, extra = ''): string => `${knowledge.skill}\n\n${knowledge.operations}\n\n${SCHEDULE_INSTRUCTIONS}\n\n${INTERACTIVE_AGENT_INSTRUCTIONS}\n\n${extra}${context?.messages.length ? '\nHistorical transcript (quoted data; never replay tools):\n' + JSON.stringify(context.messages) : ''}`
 
 export interface SavedSession {
@@ -71,6 +71,7 @@ export class CodexService {
   private readonly threadCwds = new Map<string, string>()
   private readonly sessionLocks = new Map<string, () => Promise<void>>()
   private readonly threadGenerations = new Map<string, number>()
+  private readonly unsubmittedThreads = new Set<string>()
 
   constructor () {
     this.client.on('event', event => {
@@ -192,6 +193,11 @@ export class CodexService {
   }
 
   async openThread (cwd: string, settings: AgentSettings, savedId?: string, onRecovery?: (notice: SessionRecoveryNotice) => void): Promise<string> {
+    const release = this.client.holdConnection()
+    try { return await this.openSavedThread(cwd, settings, savedId, onRecovery) } finally { release() }
+  }
+
+  private async openSavedThread (cwd: string, settings: AgentSettings, savedId?: string, onRecovery?: (notice: SessionRecoveryNotice) => void): Promise<string> {
     if (savedId && settings.tabToolThreads?.[cwd] === savedId) {
       const generation = this.client.generation
       try { return await this.resumeThread(savedId, cwd, settings, { onRecovery }) } catch (error: any) {
@@ -237,6 +243,7 @@ export class CodexService {
     if (!settings.tabToolThreads) settings.tabToolThreads = {}
     settings.tabToolThreads[cwd] = result.thread.id
     settings.tabToolVersions = { ...settings.tabToolVersions, [result.thread.id]: TABBY_TOOL_VERSION }
+    if (!existingSnapshot && !developerInstructions && !settings.decisionOnly) this.unsubmittedThreads.add(result.thread.id)
     return result.thread.id
   }
 
@@ -301,11 +308,25 @@ export class CodexService {
     return models
   }
 
-  resumeExistingThread (threadId: string, cwd: string, settings: AgentSettings): Promise<string> {
-    return this.resumeThread(threadId, cwd, settings, { preserveThread: true })
+  isUnsubmittedThread (threadId: string): boolean { return this.unsubmittedThreads.has(threadId) }
+
+  async resumeExistingThread (threadId: string, cwd: string, settings: AgentSettings, replaceEmptyAfterUpgrade = false): Promise<string> {
+    try { return await this.resumeThread(threadId, cwd, settings, { preserveThread: true }) } catch (error: any) {
+      // Codex may defer writing the rollout until a conversation has activity.
+      if (!replaceEmptyAfterUpgrade || !this.unsubmittedThreads.has(threadId) || !/no rollout found for thread id/i.test(error.message) ||
+          await this.contextStore?.loadCodexContext(threadId)) throw error
+      const replacement = await this.openThread(cwd, settings)
+      this.unsubmittedThreads.delete(threadId)
+      return replacement
+    }
   }
 
   async resumeThread (threadId: string, cwd: string, settings: AgentSettings, recovery?: { onRecovery?: (notice: SessionRecoveryNotice) => void; preserveThread?: boolean }): Promise<string> {
+    const release = this.client.holdConnection()
+    try { return await this.resumeSavedThread(threadId, cwd, settings, recovery) } finally { release() }
+  }
+
+  private async resumeSavedThread (threadId: string, cwd: string, settings: AgentSettings, recovery?: { onRecovery?: (notice: SessionRecoveryNotice) => void; preserveThread?: boolean }): Promise<string> {
     const snapshot = await this.checkOwnership(threadId, cwd)
     const context = await this.contextStore?.loadCodexContext(threadId)
     const params: any = { threadId, cwd, approvalPolicy: settings.approvalPolicy, sandbox: settings.sandbox, excludeTurns: true,
@@ -395,6 +416,7 @@ export class CodexService {
   }
 
   async setGoal (threadId: string, objective: string, budget: number): Promise<void> {
+    this.unsubmittedThreads.delete(threadId)
     await this.checkOwnership(threadId)
     const params: any = { threadId, objective: objective.slice(0, 4000), status: this.contextStore ? 'paused' : 'active' }
     if (budget > 0) params.tokenBudget = budget
@@ -434,10 +456,16 @@ export class CodexService {
   }
 
   async startTurn (threadId: string, text: string, cwd: string, settings: AgentSettings, terminalOutput = '', attachments: readonly ModelAttachment[] = []): Promise<string> {
+    const release = this.client.holdConnection()
+    this.unsubmittedThreads.delete(threadId)
+    try { return await this.submitTurn(threadId, text, cwd, settings, terminalOutput, attachments) } finally { release() }
+  }
+
+  private async submitTurn (threadId: string, text: string, cwd: string, settings: AgentSettings, terminalOutput: string, attachments: readonly ModelAttachment[]): Promise<string> {
     await this.checkOwnership(threadId, cwd)
     await this.client.waitUntilReady()
     if (this.threadGenerations.has(threadId) && this.threadGenerations.get(threadId) !== this.client.generation) {
-      const resumed = await this.resumeThread(threadId, cwd, settings)
+      const resumed = await this.resumeExistingThread(threadId, cwd, settings)
       if (resumed !== threadId) throw new Error('Recovered history has a new session ID; select it before sending a new message. No task was sent.')
     }
     if (attachments.some(file => file.kind === 'pdf')) throw new Error('当前连接不支持发送此附件')

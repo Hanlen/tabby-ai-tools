@@ -3,6 +3,7 @@ import { AppService, BaseTabComponent, Command, CommandProvider, ConfigService, 
 import { SettingsTabComponent, SettingsTabProvider } from 'tabby-settings'
 const knowledge: typeof import('./tabby-knowledge.json') = require('./tabby-knowledge.json')
 import { TAB_TOOLS } from './tab-tool-definitions'
+import { TERMINAL_CONTEXT_TOOLBAR_ICON } from './tabby-operations'
 
 const secret = /password|passphrase|secret|token|private.?key|credential|authorization|api.?key|^env$|^environment$|^scripts$|^loginScripts$/i
 const forbidden = new Set(['__proto__', 'prototype', 'constructor'])
@@ -52,6 +53,8 @@ export class TabbyCapabilitiesService {
     const blacklist: string[] = this.config.store.commandBlacklist || []
     const seen = new Set<string>()
     return commands.filter(command => {
+      // The toolbar grants access to terminal context when used by the user.
+      if (command.icon?.includes(TERMINAL_CONTEXT_TOOLBAR_ICON)) return false
       if (command.id && blacklist.includes(command.id)) return false
       const key = command.id || JSON.stringify([command.label, command.sublabel])
       if (seen.has(key)) return false

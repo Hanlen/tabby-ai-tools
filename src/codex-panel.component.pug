@@ -58,23 +58,61 @@
           path(d='M9 4v16m7-11-3 3 3 3')
   .codex-connection-controls
     .codex-profile-picker
-      select.codex-profile-select.form-control.form-control-sm([ngModel]='selectedConnectionId', (ngModelChange)='selectConnection($event)', [disabled]='loading || busy || routingTaskActive || attachmentSending || !!request || modelSaving', [attr.aria-label]='t("选择 AI 连接")', [attr.title]='t("选择 AI 连接") + " · " + selectedConnectionLabel')
+      select.codex-profile-select.form-control.form-control-sm([ngModel]='selectedConnectionId', (ngModelChange)='selectConnection($event)', [disabled]='!!connectionChangeNotice || modelSaving', [attr.aria-label]='t("选择 AI 连接")', [attr.title]='t("选择 AI 连接") + " · " + selectedConnectionLabel')
         option(value='') {{t("Codex（本机登录）")}}
         option(value='claude-code') {{t("Claude Code（本机登录）")}}
         option(value='antigravity') {{t("Antigravity（本机登录）")}}
         option(value='workbuddy') {{t("WorkBuddy（本机登录）")}}
         option(*ngFor='let profile of apiProfiles', [value]='profile.id') {{profile.name}} · {{profile.provider}}
       span.codex-profile-chevron(aria-hidden='true')
-    .codex-model-controls
-      button.codex-model-summary(type='button', (click)='openModelPicker()', [disabled]='connectionSelectionPending || loading || modelLoading || modelSaving || (apiMode && busy)', [attr.title]='connectionSelectionPending ? modelLabel : t("当前模型：{0}；reasoning：{1}；点击切换，下回合生效", [modelLabel, reasoningLabel])', [attr.aria-label]='connectionSelectionPending ? modelLabel : t("当前模型与 reasoning 等级，点击切换")')
+    .codex-model-controls(#modelPickerControl, (keydown.escape)='modelPicker && $event.stopPropagation(); modelPicker && closeModelPicker(true)')
+      button.codex-model-summary(type='button', (click)='toggleModelPicker()', (keydown.arrowdown)='$event.preventDefault(); modelPicker ? focusModelPickerColumn("model") : openModelPicker(true)', [disabled]='modelControlsDisabled', [attr.aria-expanded]='modelPicker', [attr.aria-controls]='modelPicker ? modelPickerId : null', [attr.title]='modelLabel + " · " + reasoningLabel', [attr.aria-label]='t("当前模型与 reasoning 等级，点击切换") + " · " + modelLabel + " · " + reasoningLabel')
         span.codex-current-model {{modelLabel}}
-        span.codex-current-reasoning(*ngIf='!connectionSelectionPending') reasoning: {{reasoningLabel}}
-  .codex-api-thinking(*ngIf='!connectionSelectionPending && apiMode && !claudeCodeMode && !antigravityMode && !workbuddyMode && supportsThinkingToggle')
-    label([attr.for]='"api-thinking-" + threadId') {{t("Thinking")}}
-    select.form-control.form-control-sm(*ngIf='supportsThinkingToggle', [id]='"api-thinking-" + threadId', [ngModel]='apiThinking', (ngModelChange)='setApiThinking($event, settings.reasoningEffort)', [disabled]='loading || busy || !!request || modelSaving', [attr.aria-label]='t("Thinking 模式")')
-      option(value='default') {{t("服务商默认")}}
-      option(value='enabled') {{t("开启")}}
-      option(value='disabled') {{t("关闭")}}
+        span.codex-model-summary-separator(aria-hidden='true') ·
+        span.codex-current-effort {{reasoningLabel}}
+        span.codex-profile-chevron(aria-hidden='true')
+      .codex-model-picker(*ngIf='modelPicker', [id]='modelPickerId', role='group', [attr.aria-label]='t("选择模型与推理强度")', (keydown)='onModelPickerKeydown($event)')
+        .codex-model-heading
+          strong {{t("模型")}}
+          button.btn.btn-link.btn-sm(type='button', (click)='openModelPicker(true)', [disabled]='modelLoading || modelControlsDisabled') {{t("刷新")}}
+        small(*ngIf='modelLoading', role='status') {{t("正在读取模型…")}}
+        small.codex-model-error(*ngIf='modelError', role='alert') {{t(modelError)}}
+        .codex-model-columns(*ngIf='!modelLoading && !modelLoginRequired')
+          .codex-model-column(data-picker-column='model', tabindex='-1', role='group', [attr.aria-label]='t("选择模型")')
+            .codex-model-list
+              .codex-model-row(*ngFor='let model of pickerModels; trackBy: trackModel', [class.codex-model-previewed]='effortModel?.model === model.model', (pointerenter)='queueModelPreview($event, model.model)', (pointerleave)='cancelModelHover()')
+                button.codex-model-option(type='button', [class.codex-model-selected]='selectedModelId === model.model', [attr.aria-pressed]='selectedModelId === model.model', [disabled]='modelControlsDisabled', [attr.title]='model.description || model.model', (focus)='previewModel(model.model)', (click)='selectModel(model.model)')
+                  span {{model.displayName || model.model}}
+                  small(*ngIf='model.isDefault') {{t("默认")}}
+                  small(*ngIf='!model.isDefault && model.displayName && model.displayName !== model.model') {{model.model}}
+                button.codex-model-preview(type='button', tabindex='-1', [disabled]='modelControlsDisabled', [attr.aria-label]='t("Thinking 等级") + " · " + (model.displayName || model.model)', [attr.title]='t("Thinking 等级")', (click)='previewModel(model.model)')
+                  | ›
+            .codex-model-manual(*ngIf='canEnterModelId')
+              input.form-control.form-control-sm([(ngModel)]='apiModelDraft', [attr.placeholder]='t("手动输入模型 ID")', [attr.aria-label]='t("手动输入模型 ID")', [disabled]='modelControlsDisabled', (keydown.enter)='$event.preventDefault(); apiModelDraft.trim() && selectModel(apiModelDraft)')
+              button.btn.btn-outline-secondary.btn-sm(type='button', (click)='selectModel(apiModelDraft)', [disabled]='modelControlsDisabled || !apiModelDraft.trim()') {{t("应用")}}
+          .codex-model-column.codex-effort-column(data-picker-column='effort', tabindex='-1', role='group', [attr.aria-label]='t("Thinking 等级")', (pointerenter)='cancelModelHover()')
+            strong.codex-effort-title {{t("Thinking 等级")}}
+            ng-container(*ngIf='effortModel as preview')
+              small.codex-effort-model([attr.title]='preview.displayName || preview.model') {{preview.displayName || preview.model}}
+              small(*ngIf='effortLoading', role='status') {{t("正在读取推理强度…")}}
+              small.codex-model-error(*ngIf='effortError', role='alert') {{t(effortError)}}
+              ng-container(*ngIf='!effortLoading && !effortError')
+                small.codex-effort-notice(*ngIf='unlistedModelPickerEffort') {{t("当前档位 {0} 未列出", [unlistedModelPickerEffort])}}
+                .codex-model-list
+                  button.codex-model-option(type='button', *ngIf='apiMode', [class.codex-model-selected]='!modelPickerEffort', [attr.aria-pressed]='!modelPickerEffort', [disabled]='modelControlsDisabled', (click)='selectReasoningEffort("")') {{t("服务商默认")}}
+                  button.codex-model-option(type='button', *ngFor='let option of preview.supportedReasoningEfforts', [class.codex-model-selected]='option.reasoningEffort === modelPickerEffort', [attr.aria-pressed]='option.reasoningEffort === modelPickerEffort', [disabled]='modelControlsDisabled', [attr.title]='option.description', (click)='selectReasoningEffort(option.reasoningEffort)')
+                    span {{option.reasoningEffort}}
+                    small(*ngIf='option.reasoningEffort === preview.defaultReasoningEffort') {{t("模型默认")}}
+                  small.codex-effort-notice(*ngIf='!preview.supportedReasoningEfforts?.length && !canEnterEffort') {{t("当前模型未提供推理强度选项。")}}
+                .codex-model-manual(*ngIf='canEnterEffort')
+                  input.form-control.form-control-sm([(ngModel)]='apiEffortDraft', [attr.placeholder]='t("推理强度（可选）")', [attr.aria-label]='t("Thinking 等级")', [disabled]='modelControlsDisabled', maxlength='100', (keydown.enter)='$event.preventDefault(); selectReasoningEffort(apiEffortDraft.trim(), true)')
+                  button.btn.btn-outline-secondary.btn-sm(type='button', (click)='selectReasoningEffort(apiEffortDraft.trim(), true)', [disabled]='modelControlsDisabled') {{t("应用")}}
+                .codex-api-thinking(*ngIf='showThinkingToggle')
+                  select.form-control.form-control-sm([ngModel]='apiThinking', (ngModelChange)='selectThinkingMode($event)', [disabled]='modelControlsDisabled', [attr.aria-label]='t("Thinking 模式")', [attr.title]='t("Thinking 模式")')
+                    option(value='default') {{t("Thinking 模式")}} · {{t("服务商默认")}}
+                    option(value='enabled') {{t("Thinking 模式")}} · {{t("开启")}}
+                    option(value='disabled') {{t("Thinking 模式")}} · {{t("关闭")}}
+  small.codex-connection-notice(*ngIf='connectionChangeNotice', role='status') {{t(connectionChangeNotice)}}
   small.codex-detail-error(*ngIf='selectedConnectionError && !workBuddyAuthWarning', role='status') {{t(selectedConnectionError)}}
   button.btn.btn-outline-warning.btn-sm(type='button', *ngIf='authWarning && !workBuddyAuthWarning', (click)='showAuthWarningDialog()') {{t("{0} 认证失败", [authAgentLabel])}}
   ng-container(*ngIf='workBuddyAuthWarning')
@@ -83,79 +121,91 @@
     .codex-auth-warning-actions
       button.btn.btn-outline-secondary.btn-sm(type='button', (click)='openWorkBuddyLogin()', [disabled]='workBuddyLoginOpening || authRecovering') {{t("打开 WorkBuddy 登录终端")}}
       button.btn.btn-outline-secondary.btn-sm(type='button', (click)='reconnectWorkBuddyAfterLogin()', [disabled]='loading || busy || !!request || authRecovering || workBuddyLoginOpening') {{t("检查登录并重连")}}
-  small.codex-detail-error(*ngIf='apiMode && modelError', role='alert') {{t(modelError)}}
-  .codex-summary
-    button.codex-status(type='button', [class.codex-done]='status === "任务已完成"', (click)='toggleStatus()', [attr.title]='t(t(status))', [attr.aria-expanded]='statusOpen', [attr.aria-label]='t("任务状态：{0}；展开或收起详情", [t(status)])') {{t(status)}}
-    button.codex-summary-item.codex-context-summary(type='button', (click)='toggleStatus()', [attr.aria-expanded]='statusOpen', [attr.title]='apiMode && !claudeCodeMode ? t("上次 API 请求输入占上下文窗口的比例；下一次请求可能增加；点击查看详情") : t("上下文使用占比；点击查看 token 用量和会话累计")')
-      span(*ngIf='contextWindowTokens !== null && contextUsedTokens !== null') {{t("上下文 {0}%", [(contextPercent | number:'1.0-0')])}}
-      span(*ngIf='contextWindowTokens === null || contextUsedTokens === null') {{t("上下文 —")}}
-    .codex-control-summary([class.codex-control-active]='controlledTabs.length > 0')
-      button.codex-summary-item(type='button', (click)='toggleStatus()', [attr.aria-expanded]='statusOpen', [attr.title]='controlledTabs.length ? t("当前控制 {0} 个终端，输入已锁定；点击查看列表", [controlledTabs.length]) : t("当前未控制终端，用户可操作")') {{t("控 {0}", [(controlledTabs.length || '—')])}}
-      button.codex-release-all(type='button', *ngIf='controlledTabs.length', (click)='releaseControlledTabs()', [attr.title]='t("临时释放全部受控终端，取回输入权")', [attr.aria-label]='t("临时释放全部受控终端")') {{t("释放")}}
-    button.codex-summary-item.codex-forward-summary(type='button', (click)='toggleStatus()', [attr.aria-expanded]='statusOpen', [attr.title]='t("自动转发已停用；执行中由 AI 用 read_tab 按需读取。")') {{t("转发关")}}
-  .codex-status-detail(*ngIf='statusOpen')
-    .codex-detail-heading
-      strong {{t("当前状态")}}
-      .codex-detail-actions
-        button.btn.btn-link.btn-sm(type='button', (click)='openStatus()', [disabled]='statusLoading', [attr.aria-label]='t("刷新状态详情")') {{t("刷新")}}
-        button.btn.btn-link.btn-sm(type='button', (click)='toggleStatus()', [attr.aria-label]='t("关闭状态详情")') ×
-    .codex-detail-body
-      small(*ngIf='statusLoading') {{t("正在更新…")}}
-      small.codex-detail-error(*ngIf='statusError') {{t(statusError)}}
-      .codex-detail-grid
-        span {{t("连接")}}
-        strong {{t(connectionLabel)}}
-        span(*ngIf='apiMode || connectionSelectionPending') {{t("供应商")}}
-        strong(*ngIf='apiMode || connectionSelectionPending') {{selectedConnectionLabel}}
-        span {{t("任务状态")}}
-        strong.codex-detail-status {{t(status)}}
-        span {{t("工作目录")}}
-        strong {{cwd || t("未设置")}}
-        span {{t("会话")}}
-        strong {{threadId || t("未连接")}}
-        span {{t("回合")}}
-        strong {{t(turnLabel)}}
-        span {{t("会话状态（查询时）")}}
-        strong {{t(threadStateLabel)}}
-        span {{t("当前模型（查询时）")}}
-        strong {{(!connectionSelectionPending && threadStatus?.model) || t("未上报")}}
-        span(*ngIf='runtimeInfo') {{t("Agent 运行时")}}
-        strong(*ngIf='runtimeInfo') {{runtimeInfo}}
-        span {{apiMode ? t("配置中的模型（重连生效）") : t("下回合模型")}}
-        strong {{connectionSelectionPending ? modelLabel : (settings.model || t(apiMode ? "服务商默认" : "Codex 默认配置"))}}
-        span {{t("当前推理强度（查询时）")}}
-        strong {{(!connectionSelectionPending && threadStatus?.reasoningEffort) || t("未上报")}}
-        span {{t("下回合推理强度")}}
-        strong {{connectionSelectionPending ? t("未上报") : (settings.reasoningEffort || t(apiMode ? "服务商默认" : "Codex 默认配置"))}}
-        span {{apiMode ? t("上次请求输入") : t("上下文")}}
-        strong(*ngIf='contextUsedTokens !== null && contextWindowTokens !== null') {{contextUsedTokens | number:'1.0-0'}} / {{contextWindowTokens | number:'1.0-0'}} tokens（{{contextPercent | number:'1.0-0'}}%）
-        strong(*ngIf='contextUsedTokens === null || contextWindowTokens === null') {{t("未上报")}}
-        span {{apiMode ? t("已上报用量累计") : t("会话累计")}}
-        strong {{sessionTotalTokens === null ? t("未上报") : (sessionTotalTokens | number:'1.0-0') + ' tokens'}}
-        span(*ngIf='!apiMode') {{t(rateLimitLabel(statusRateLimits?.primary))}}
-        strong(*ngIf='!apiMode') {{t(rateLimitValue(statusRateLimits?.primary))}}
-        span(*ngIf='!apiMode && statusRateLimits?.secondary') {{t(rateLimitLabel(statusRateLimits?.secondary))}}
-        strong(*ngIf='!apiMode && statusRateLimits?.secondary') {{t(rateLimitValue(statusRateLimits?.secondary))}}
-        span(*ngIf='!apiMode') {{t("普通用量")}}
-        strong(*ngIf='!apiMode') {{t(ordinaryUsageLabel)}}
-        span {{t("目标")}}
-        strong {{t(goalLabel)}}
-        span {{apiMode ? t("下回合工具策略") : t("下回合文件权限")}}
-        strong {{apiMode ? (settings.sandbox === 'read-only' ? t("只读：禁止终端输入和控件操作") : t("可操作终端：使用终端账户权限")) : (settings.sandbox === 'read-only' ? t("只读") : settings.sandbox === 'workspace-write' ? t("工作区可写") : t("完全访问"))}}
-        span {{t("下回合审批")}}
-        strong {{settings.approvalPolicy === 'on-request' ? t("按需") : settings.approvalPolicy === 'untrusted' ? t("不可信时") : t("不询问")}}
-      .codex-detail-section
-        strong {{t("终端控制（{0}）", [(controlledTabs.length)])}}
-        small(*ngIf='!controlledTabs.length') {{t("当前无控制，终端可由用户操作。")}}
-        .codex-tab-control(*ngFor='let control of controlledTabs')
-          span {{t("{0}（{1}） · 命令执行中，终端输入已锁定 · {2}", [(control.title), (control.tabId), (control.command)])}}
-          button.btn.btn-outline-secondary.btn-sm(type='button', (click)='releaseControlledTab(control.tabId)', [attr.aria-label]='t("临时释放终端 {0}", [control.title])') {{t("临时释放")}}
-      .codex-detail-section
-        strong {{t("终端上下文")}}
-        small {{t("自动转发已停用；执行中由 AI 用 read_tab 按需读取。")}}
-        small(*ngIf='sourceTerminal') {{t("已绑定终端：{0}。仅在发送或继续时附带有界摘要。", [(sourceTerminal.title)])}}
-        small(*ngIf='!sourceTerminal') {{t("可从目标终端点击工具栏图标绑定；Codex 仍可按需访问所有标签。")}}
-        button.btn.btn-outline-secondary.btn-sm(type='button', *ngIf='sourceTerminal', (click)='unbindSource()') {{t("解除绑定")}}
+  small.codex-detail-error(*ngIf='!modelPicker && modelError', role='alert') {{t(modelError)}}
+  .codex-status-region
+    button.codex-status(#statusToggle, type='button', [class.codex-done]='status === "任务已完成"', (click)='toggleStatus()', (keydown.escape)='statusOpen && $event.stopPropagation(); statusOpen && toggleStatus()', [attr.title]='t(status)', [attr.aria-expanded]='statusOpen', [attr.aria-label]='t("任务状态：{0}；展开或收起详情", [t(status) + (goalNeedsAttention ? " · " + t("目标：{0}", [t(goalLabel)]) : "")])')
+      span.codex-status-indicator([class.codex-connection-ready]='connected && !connectionSelectionPending && !loading', [class.codex-connection-unavailable]='!loading && (!connected || connectionSelectionPending)', aria-hidden='true')
+      span.codex-status-text {{t(status)}}
+      span.codex-goal-status(*ngIf='goalNeedsAttention') {{t("目标：{0}", [t(goalLabel)])}}
+      span.codex-status-chevron(aria-hidden='true')
+    .codex-control-summary(*ngIf='controlledTabs.length')
+      span(role='status') {{t("已接管 {0} 个终端", [controlledTabs.length])}}
+      button.codex-release-all(type='button', (click)='releaseControlledTabs(); statusToggle.focus()', [attr.title]='t("临时释放全部受控终端，取回输入权")', [attr.aria-label]='t("临时释放全部受控终端")') {{t("释放")}}
+    .codex-status-detail(*ngIf='statusOpen', (keydown.escape)='$event.stopPropagation(); toggleStatus(); statusToggle.focus()')
+      .codex-detail-heading
+        strong {{t("当前状态")}}
+        .codex-detail-actions
+          button.btn.btn-link.btn-sm(type='button', (click)='openStatus()', [disabled]='statusLoading', [attr.aria-label]='t("刷新状态详情")') {{t("刷新")}}
+          button.btn.btn-link.btn-sm(type='button', (click)='toggleStatus(); statusToggle.focus()', [attr.aria-label]='t("关闭状态详情")') ×
+      .codex-detail-body
+        small(*ngIf='statusLoading') {{t("正在更新…")}}
+        small.codex-detail-error(*ngIf='statusError') {{t(statusError)}}
+        .codex-detail-grid
+          span {{t("连接")}}
+          strong {{t(connectionLabel)}}
+          span(*ngIf='apiMode || connectionSelectionPending') {{t("供应商")}}
+          strong(*ngIf='apiMode || connectionSelectionPending') {{selectedConnectionLabel}}
+          span {{showsLastRequestInput ? t("上次请求输入") : t("上下文")}}
+          strong(*ngIf='contextUsedTokens !== null && contextWindowTokens !== null') {{contextUsedTokens | number:'1.0-0'}} / {{contextWindowTokens | number:'1.0-0'}} tokens（{{contextPercent | number:'1.0-0'}}%）
+          strong(*ngIf='contextUsedTokens !== null && contextWindowTokens === null') {{contextUsedTokens | number:'1.0-0'}} tokens
+          strong(*ngIf='contextUsedTokens === null') {{t("未上报")}}
+          span {{apiMode ? t("已上报用量累计") : t("会话累计")}}
+          strong {{sessionTotalTokens === null ? t("未上报") : (sessionTotalTokens | number:'1.0-0') + ' tokens'}}
+          span(*ngIf='!apiMode && (statusRateLimits?.primary || !statusRateLimits?.secondary)') {{t(rateLimitLabel(statusRateLimits?.primary))}}
+          strong(*ngIf='!apiMode && (statusRateLimits?.primary || !statusRateLimits?.secondary)') {{t(rateLimitValue(statusRateLimits?.primary))}}
+          span(*ngIf='!apiMode && statusRateLimits?.secondary') {{t(rateLimitLabel(statusRateLimits?.secondary))}}
+          strong(*ngIf='!apiMode && statusRateLimits?.secondary') {{t(rateLimitValue(statusRateLimits?.secondary))}}
+          span(*ngIf='!apiMode') {{t("普通用量")}}
+          strong(*ngIf='!apiMode') {{t(ordinaryUsageLabel)}}
+        details.codex-detail-section
+          summary {{t("会话详情")}}
+          .codex-detail-grid
+            span {{t("任务状态")}}
+            strong.codex-detail-status {{t(status)}}
+            span {{t("目标")}}
+            strong {{t(goalLabel)}}
+            span {{t("工作目录")}}
+            strong(dir='auto') {{cwd || t("未设置")}}
+            span {{t("会话")}}
+            strong(dir='auto') {{threadId || t("未连接")}}
+            span {{t("回合")}}
+            strong {{t(turnLabel)}}
+            span {{t("会话状态（查询时）")}}
+            strong {{t(threadStateLabel)}}
+            span {{t("当前模型（查询时）")}}
+            strong {{(!connectionSelectionPending && threadStatus?.model) || t("未上报")}}
+            span {{apiMode ? t("配置中的模型（重连生效）") : t("下回合模型")}}
+            strong {{connectionSelectionPending ? modelLabel : (settings.model || t(apiMode ? "服务商默认" : "Codex 默认配置"))}}
+            span {{t("当前推理强度（查询时）")}}
+            strong {{(!connectionSelectionPending && threadStatus?.reasoningEffort) || t("未上报")}}
+            span {{t("下回合推理强度")}}
+            strong {{connectionSelectionPending ? t("未上报") : (settings.reasoningEffort || t(apiMode ? "服务商默认" : "Codex 默认配置"))}}
+            span(*ngIf='runtimeInfo') {{t("Agent 运行时")}}
+            strong(*ngIf='runtimeInfo') {{runtimeInfo}}
+        details.codex-detail-section.codex-cli-status(*ngIf='codexCliStatus as cli')
+          summary {{t("Codex CLI 探测")}} · {{cli.running ? codexCliVersion(cli.running.version) : t("未运行")}}
+          small(*ngIf='cli.running', dir='auto') {{t("当前运行 {0}", [cli.running.executable])}}
+          small(*ngIf='cli.scan?.selected as selected', dir='auto') {{t("最近探测选中 {0} · {1}", [codexCliVersion(selected.version), selected.executable])}}
+          small(*ngIf='cli.upgrade === "waiting"') {{t("发现新版 Codex，等待连接空闲后切换。")}}
+          small.codex-detail-error(*ngIf='cli.upgrade === "failed"') {{t("新版 Codex 未通过启动检查，继续使用当前版本。")}}
+          small.codex-detail-error(*ngIf='cli.upgrade === "scan-failed"') {{t("后台 Codex 探测失败，继续使用当前版本。")}}
+          ul(*ngIf='cli.scan?.candidates?.length')
+            li(*ngFor='let candidate of cli.scan?.candidates')
+              code(dir='auto') {{candidate.executable}}
+              small(*ngFor='let attempt of candidate.attempts') {{attempt.version ? codexCliVersion(attempt.version) : t(attempt.reason, [attempt.detail])}}
+              small.codex-detail-error(*ngIf='candidate.rejection', dir='auto') {{candidate.rejection.split('\n')[0]}}
+        .codex-detail-section
+          strong {{t("终端控制（{0}）", [(controlledTabs.length)])}}
+          small(*ngIf='!controlledTabs.length') {{t("当前无控制，终端可由用户操作。")}}
+          .codex-tab-control(*ngFor='let control of controlledTabs')
+            span {{t("{0}（{1}） · 命令执行中，终端输入已锁定 · {2}", [(control.title), (control.tabId), (control.command)])}}
+            button.btn.btn-outline-secondary.btn-sm(type='button', (click)='releaseControlledTab(control.tabId)', [attr.aria-label]='t("临时释放终端 {0}", [control.title])') {{t("临时释放")}}
+        .codex-detail-section
+          strong {{t("终端上下文")}}
+          small {{t("自动转发已停用；执行中由 AI 用 read_tab 按需读取。")}}
+          small(*ngIf='sourceTerminal') {{t("已绑定终端：{0}。仅在发送或继续时附带有界摘要。", [(sourceTerminal.title)])}}
+          small(*ngIf='!sourceTerminal') {{t("默认读取发送时聚焦的终端。")}}
+          button.btn.btn-outline-secondary.btn-sm(type='button', *ngIf='sourceTerminal', (click)='unbindSource()') {{t("解除绑定")}}
   .codex-history(*ngIf='historyOpen')
     .codex-history-heading
       strong {{t("当前目录的 Tabby AI Tools 会话")}}
@@ -254,7 +304,7 @@
     .codex-request-actions
       button.btn.btn-primary.btn-sm(type='button', (click)='decide("accept")', [disabled]='isUserInputRequest() && !canSubmitRequest()') {{isUserInputRequest() ? t("提交答案") : t("允许")}}
       button.btn.btn-outline-secondary.btn-sm(type='button', (click)='decide("decline")') {{isUserInputRequest() ? t("跳过") : t("拒绝")}}
-  .codex-compose
+  .codex-compose((paste)='onAttachmentPaste($event)', (dragover)='onAttachmentDragOver($event)', (drop)='onAttachmentDrop($event)')
     .codex-schedules(*ngIf='schedulePanelOpen', [attr.aria-label]='t("定时 AI 任务")')
       .codex-detail-heading
         strong {{t("定时任务与执行记录")}}
@@ -302,6 +352,28 @@
                   small {{t(scheduleTime(entry.at))}} · {{t(scheduledEntryLabel(entry.kind))}}
                   codex-markdown(*ngIf='entry.kind === "assistant"', [text]='entry.text')
                   pre(*ngIf='entry.kind !== "assistant"', dir='auto') {{entry.text}}
+    .codex-schedules(*ngIf='terminalTaskPanelOpen && terminalTaskWorkspace === cwd', [attr.aria-label]='t("tmux 任务")')
+      .codex-detail-heading
+        strong {{t("tmux 任务")}}
+        .codex-detail-actions
+          button.btn.btn-link.btn-sm(type='button', (click)='openTerminalTasks()', [disabled]='terminalTaskLoading') {{t("刷新")}}
+          button.btn.btn-link.btn-sm(type='button', (click)='terminalTaskPanelOpen = false', [attr.aria-label]='t("关闭 tmux 任务面板")') ×
+      small(*ngIf='terminalTaskLoading', role='status') {{t("正在读取 tmux 任务…")}}
+      small.codex-detail-error(*ngIf='terminalTaskError', role='alert') {{terminalTaskError}}
+      .codex-schedule-list
+        button.btn.btn-outline-primary.btn-sm(type='button', (click)='draftTerminalTask()', [disabled]='busy') {{t("添加任务")}}
+        article.codex-schedule(*ngFor='let task of terminalTasks')
+          strong(dir='auto') {{task.title}}
+          small(dir='ltr') {{task.id}} · {{task.ssh?.host || t("本机")}} · {{task.cwd}}
+          small(dir='ltr', *ngIf='task.hostFingerprint', [attr.title]='task.hostFingerprint') {{t("主机指纹：{0}", [task.hostFingerprint.slice(0, 12)])}}
+          .codex-request-actions
+            button.btn.btn-outline-secondary.btn-sm(type='button', (click)='openTerminalTasks(task.id)', [disabled]='terminalTaskLoading') {{t("查看进度")}}
+            button.btn.btn-outline-secondary.btn-sm(type='button', (click)='draftTerminalTask(task.id)', [disabled]='busy') {{t("继续任务")}}
+          ng-container(*ngIf='terminalTaskObservation?.id === task.id')
+            small(role='status') {{terminalTaskObservation.state === "running" ? t("运行中") : terminalTaskObservation.state === "exited" ? t("进程已退出") : terminalTaskObservation.state === "host_unverified" ? t("主机指纹待核验") : terminalTaskObservation.state === "shell" ? t("使用原 Shell") : t("tmux 会话不可用")}}
+              span(*ngIf='terminalTaskObservation.exitCode != null')  · {{t("退出码：{0}", [terminalTaskObservation.exitCode])}}
+            pre(dir='auto', *ngIf='terminalTaskObservation.output') {{terminalTaskObservation.output}}
+            pre(dir='ltr', *ngIf='terminalTaskObservation.state === "running" || terminalTaskObservation.state === "exited"') {{terminalTaskObservation.attachCommand}}
     .codex-workflows(*ngIf='workflowPanelOpen')
       .codex-detail-heading
         strong {{t("当前目录的任务流程")}}
@@ -324,85 +396,60 @@
       input#workflow-alias.form-control.form-control-sm([(ngModel)]='workflowAlias', placeholder='task1', [disabled]='busy')
       button.btn.btn-outline-primary.btn-sm(type='button', (click)='saveWorkflowAlias()', [disabled]='busy || !workflowAlias.trim()') {{t("保存别名")}}
       button.btn.btn-link.btn-sm(type='button', (click)='pendingWorkflow = undefined') {{t("暂不设置")}}
-    .codex-memory-actions
-      button.btn.btn-link.btn-sm(type='button', (click)='openWorkflows()') {{t("任务流程")}}
-      button.btn.btn-link.btn-sm(type='button', (click)='openSchedules()') {{t("定时任务{0}", [(scheduledApproval ? t(" · 待审批") : '')])}}
-    small.codex-permission-notice(*ngIf='claudeCodeMode') {{t("Claude Code 工具使用终端账户权限；补充消息在当前执行结束后处理；token 用量不代表剩余订阅额度。")}}
-    small.codex-permission-notice(*ngIf='apiMode && !claudeCodeMode') {{t("API 工具操作使用终端账户权限；追加输入在下一次模型请求时处理。Thinking 可在上方调整，下一回合生效。")}}
+    .codex-task-actions
+      button.btn.btn-outline-secondary.btn-sm(type='button', (click)='workflowPanelOpen ? workflowPanelOpen = false : openWorkflows()', [attr.aria-expanded]='workflowPanelOpen') {{t("任务流程")}}
+      button.btn.btn-outline-secondary.btn-sm(type='button', (click)='schedulePanelOpen ? schedulePanelOpen = false : openSchedules()', [attr.aria-expanded]='schedulePanelOpen')
+        | {{t("定时任务")}}
+        span.codex-schedule-pending(*ngIf='scheduledApproval', [attr.title]='t("等待审批")')
+          span.codex-schedule-pending-label {{t("等待审批")}}
+      button.codex-task-progress.btn.btn-outline-secondary.btn-sm(type='button', (click)='terminalTaskPanelOpen && terminalTaskWorkspace === cwd ? terminalTaskPanelOpen = false : openTerminalTasks()', [attr.aria-expanded]='terminalTaskPanelOpen && terminalTaskWorkspace === cwd') {{t("tmux 任务")}}
+      label.codex-task-tmux([attr.title]='t("优先使用 tmux")')
+        input(type='checkbox', [checked]='preferTmux', [disabled]='savingTmuxPreference', (change)='setPreferTmux($any($event.target).checked)', [attr.aria-label]='t("优先使用 tmux")')
+        span tmux
+    small.codex-detail-error(*ngIf='terminalTaskPreferenceError', role='alert') {{terminalTaskPreferenceError}}
     .codex-send-notice.codex-retry-notice(*ngIf='retryState')
       strong(role='status', aria-live='polite') {{t(retryState.rateLimited ? "请求限流，等待后台自动重试" : "等待后台自动重试")}}
       div(aria-live='off') {{retryNotice}}
     .codex-send-notice(*ngIf='sendNotice && !retryState', role='alert') {{t(sendNotice)}}
-    button.btn.btn-outline-primary.btn-sm(type='button', *ngIf='goalStatus === "active" && !busy', (click)='continueTask()', [disabled]='connectionSelectionPending') {{t("继续当前目标")}}
+    button.btn.btn-outline-primary.btn-sm(type='button', *ngIf='goalStatus === "active" && !busy', (click)='continueTask()', [disabled]='connectionSelectionPending || modelSaving || permissionsSaving') {{t("继续当前目标")}}
     .codex-slash-menu(*ngIf='!connectionSelectionPending && visibleSlashCommands.length && !request && !loading', role='listbox', [attr.aria-label]='t("命令")')
       button.codex-slash-option(type='button', role='option', *ngFor='let item of visibleSlashCommands; let index = index', [class.codex-slash-active]='slashSelection === index', [attr.aria-selected]='slashSelection === index', (click)='runSlashCommand(item.command)')
         strong {{item.command}}
         span {{t(item.description)}}
-    .codex-model-picker(*ngIf='modelPickerOpen')
-      .codex-model-heading
-        strong {{pendingModel ? t("选择推理强度（Thinking level）") : t("选择模型")}}
-        button.btn.btn-link.btn-sm(type='button', (click)='openModelPicker()', [disabled]='modelLoading || modelSaving', [attr.aria-label]='t("刷新模型列表")') {{t("刷新")}}
-        button.btn.btn-link.btn-sm(type='button', (click)='closeModelPicker()', [attr.aria-label]='t("关闭模型选择")') ×
-      small(*ngIf='modelLoading', role='status') {{t("正在读取模型…")}}
-      small.codex-model-error(*ngIf='modelError') {{t(modelError)}}
-      small(*ngIf='!modelLoading && !pendingModel') {{t("当前：{0} · {1}", [modelLabel, reasoningLabel])}}
-      .codex-model-manual(*ngIf='canEnterModelId && !pendingModel')
-        input.form-control.form-control-sm([(ngModel)]='apiModelDraft', [attr.placeholder]='t("手动输入模型 ID")', [attr.aria-label]='t("手动输入模型 ID")', [disabled]='modelSaving')
-        button.btn.btn-outline-secondary.btn-sm(type='button', (click)='selectModel(apiModelDraft)', [disabled]='modelLoading || modelSaving || !apiModelDraft.trim()') {{t("应用")}}
-      small(*ngIf='!modelLoading && !pendingModel && !modelError && !models.length') {{t("未获取到可用模型，请手动填写模型 ID。")}}
-      .codex-model-list(*ngIf='!modelLoading && !pendingModel')
-        button.codex-model-option(type='button', *ngIf='defaultModel', [class.codex-model-selected]='settings.model === defaultModel.model', [disabled]='modelSaving || permissionsSaving', (click)='selectModel("")') {{claudeCodeMode ? t("当前 Claude Code 配置") : antigravityMode || workbuddyMode ? selectedConnectionLabel : apiMode ? t("当前 API 配置") : t("当前 Codex 默认")}}（{{defaultModel.model}}）
-        button.codex-model-option(type='button', *ngFor='let model of otherModels', [class.codex-model-selected]='settings.model === model.model', [disabled]='modelSaving || permissionsSaving', [attr.title]='model.description || model.model', (click)='selectModel(model.model)')
-          span {{model.displayName || model.model}}
-          small {{model.model}}
-      small(*ngIf='pendingModel') {{pendingModel.displayName || pendingModel.model}}
-      .codex-model-list(*ngIf='pendingModel')
-        button.codex-model-option(type='button', *ngIf='apiMode', [class.codex-model-selected]='settings.model === pendingModel.model && !settings.reasoningEffort', [disabled]='modelSaving || permissionsSaving', (click)='chooseModel(pendingModel.model, "")') {{t("服务商默认")}}
-        button.codex-model-option(type='button', *ngFor='let option of pendingModel.supportedReasoningEfforts', [class.codex-model-selected]='settings.model === pendingModel.model && settings.reasoningEffort === option.reasoningEffort', [disabled]='modelSaving || permissionsSaving', [attr.title]='option.description', (click)='chooseModel(pendingModel.model, option.reasoningEffort)')
-          span {{option.reasoningEffort}}
-          small {{option.reasoningEffort === pendingModel.defaultReasoningEffort ? t("模型默认") : option.description}}
-      small(*ngIf='pendingModel && workbuddyMode && !pendingModel.supportedReasoningEfforts?.length') {{t("当前模型未提供推理强度选项。")}}
-      label(*ngIf='pendingModel && apiMode && !workbuddyMode', [attr.for]='"api-effort-draft-" + threadId') {{t("推理强度（可选）")}}
-      .codex-model-manual(*ngIf='pendingModel && apiMode && !workbuddyMode')
-        input.form-control.form-control-sm([id]='"api-effort-draft-" + threadId', [(ngModel)]='apiEffortDraft', [attr.placeholder]='t("服务商默认")', [attr.aria-label]='t("Thinking 推理强度")', [disabled]='modelSaving', maxlength='100')
-        button.btn.btn-outline-secondary.btn-sm(type='button', (click)='chooseModel(pendingModel.model, apiEffortDraft.trim(), true)', [disabled]='modelSaving || permissionsSaving') {{t("应用")}}
-      button.btn.btn-link.btn-sm(type='button', *ngIf='pendingModel', (click)='pendingModel = undefined', [disabled]='modelSaving') {{t("返回模型列表")}}
-    .codex-attachments(*ngIf='attachmentItems.length', [attr.aria-label]='t("文件与图片附件")')
+    .codex-attachments(*ngIf='attachmentItems.length', [class.codex-attachments-compact]='attachmentItems.length > 3', [attr.tabindex]='attachmentItems.length > 3 ? 0 : null', [attr.aria-label]='t("文件与图片附件")')
       .codex-attachment-card(*ngFor='let file of attachmentItems')
         button.codex-attachment-thumbnail(type='button', *ngIf='attachmentPreviews.get(file.id)', (click)='openAttachmentPreview(file)', [attr.aria-label]='t("预览图片：{0}", [file.name])', [attr.title]='t("预览图片：{0}", [file.name])', aria-haspopup='dialog')
           img([src]='attachmentPreviews.get(file.id)', [alt]='file.name', width='64', height='64')
         .codex-attachment-info
-          span {{file.name}}
-          small {{(file.size / 1024).toFixed(1)}} KiB
-          small.codex-model-error(*ngIf='!attachmentSupported(file)') {{t("当前模型或连接不支持此附件")}}
-        label.codex-attachment-select
+          span([attr.title]='file.name') {{file.name}}
+          small.codex-attachment-size {{(file.size / 1024).toFixed(1)}} KiB
+          small.codex-model-error(*ngIf='!attachmentSupported(file)', [attr.title]='t("当前模型或连接不支持此附件")') {{t("当前模型或连接不支持此附件")}}
+        label.codex-attachment-select([attr.title]='t("随消息发送")')
           input(type='checkbox', [checked]='selectedAttachmentIds.has(file.id)', (change)='selectModelAttachment(file.id, $any($event.target).checked)', [disabled]='attachmentBusy || attachmentSending || routingTaskActive || (!selectedAttachmentIds.has(file.id) && !attachmentSupported(file))', [attr.aria-label]='t("随消息发送附件：{0}", [file.name])')
           span {{t("随消息发送")}}
         button.codex-attachment-remove.btn.btn-link.btn-sm(type='button', (click)='removeAttachment(file.id)', [disabled]='attachmentBusy || attachmentSending || routingTaskActive', [attr.aria-label]='t("移除附件") + ": " + file.name') ×
-    small.codex-memory-notice(*ngIf='selectedModelAttachments.length', role='status') {{t(busy ? "请等当前回合结束后发送附件" : "附件发送到当前连接")}}
+    small.codex-memory-notice(*ngIf='busy && selectedModelAttachments.length', role='status') {{t("请等当前回合结束后发送附件")}}
     small.codex-model-error(*ngIf='attachmentError', role='alert') {{attachmentError}}
     .codex-memory-notice(*ngIf='routingNotice || routeSummary', role='status')
       span {{routingNotice ? t(routingNotice) : routeSummary}}
       small(*ngIf='!routingNotice && routeReason', dir='auto')  {{routeReason}}
-    textarea.form-control(dir='auto', rows='3', [ngModel]='prompt', (ngModelChange)='onPromptChanged($event)', [disabled]='!!request || attachmentSending', [attr.placeholder]='t("描述任务或输入 / 选择命令")', (keydown)='onPromptKeydown($event)', (paste)='onAttachmentPaste($event)', (dragover)='$event.preventDefault()', (drop)='onAttachmentDrop($event)')
+    button.btn.btn-outline-secondary.btn-sm(type='button', *ngIf='autoTaskRouting && !selectedModelAttachments.length && !busy && goalStatus !== "active"', (click)='pinNextTask = !pinNextTask', [class.active]='pinNextTask', [attr.aria-pressed]='pinNextTask', [disabled]='routingTaskActive || loading || !!request') {{t("本次固定模型")}}
+    textarea.form-control(dir='auto', rows='3', [ngModel]='prompt', (ngModelChange)='onPromptChanged($event)', [disabled]='!!request || attachmentSending', [attr.placeholder]='t("描述任务或输入 / 选择命令")', [attr.aria-label]='t("描述任务或输入 / 选择命令")', (keydown)='onPromptKeydown($event)')
     .codex-compose-toolbar
-      .codex-permissions([attr.aria-label]='t("执行权限")')
+      .codex-permissions(role='group', [attr.aria-label]='t("执行权限")')
         .codex-permission-field
           label(for='codex-sandbox') {{apiMode ? t("工具") : t("文件")}}
-          select#codex-sandbox.form-control.form-control-sm([ngModel]='settings.sandbox', (ngModelChange)='setSandbox($event)', [disabled]='permissionsSaving || loading', [attr.title]='t("文件访问权限；下一回合生效")')
+          select#codex-sandbox.form-control.form-control-sm([ngModel]='settings.sandbox', (ngModelChange)='setSandbox($event)', [disabled]='permissionsSaving || modelSaving || loading', [attr.title]='t("文件访问权限；下一回合生效")')
             option(value='read-only') {{t("只读")}}
             option(value='workspace-write') {{apiMode ? t("终端操作") : t("工作区可写")}}
-            option(value='danger-full-access') {{apiMode && !antigravityMode ? t("终端操作（无隔离）") : t("完全访问")}}
+            option(value='danger-full-access') {{t("完全访问")}}
         .codex-permission-field
           label(for='codex-approval') {{t("审批")}}
-          select#codex-approval.form-control.form-control-sm([ngModel]='settings.approvalPolicy', (ngModelChange)='setApprovalPolicy($event)', [disabled]='permissionsSaving || loading', [attr.title]='t("操作审批策略；下一回合生效")')
+          select#codex-approval.form-control.form-control-sm([ngModel]='settings.approvalPolicy', (ngModelChange)='setApprovalPolicy($event)', [disabled]='permissionsSaving || modelSaving || loading', [attr.title]='t("操作审批策略；下一回合生效")')
             option(value='on-request') {{t("按需")}}
             option(value='untrusted') {{apiMode ? t("操作时询问") : t("不可信时")}}
             option(value='never') {{t("不询问")}}
       .codex-compose-actions
-        input('#modelAttachmentPicker'='', type='file', multiple, hidden, (change)='onAttachmentFilesSelected(modelAttachmentPicker)')
-        button.btn.btn-outline-secondary.btn-sm(type='button', (click)='modelAttachmentPicker.click()', [disabled]='!threadId || loading || attachmentBusy || attachmentSending || routingTaskActive || !!request') {{t("添加附件")}}
-        button.btn.btn-outline-secondary.btn-sm(type='button', *ngIf='autoTaskRouting && !selectedModelAttachments.length && !busy && goalStatus !== "active"', (click)='pinNextTask = !pinNextTask', [class.active]='pinNextTask', [attr.aria-pressed]='pinNextTask', [disabled]='routingTaskActive || loading || !!request') {{t("本次固定模型")}}
         button.btn.btn-danger.btn-sm(type='button', (click)='stop()', *ngIf='busy || routingTaskActive', [disabled]='!routingTaskActive && !turnId') {{t("停止")}}
-        button.btn.btn-primary.btn-sm(type='button', (click)='send()', [disabled]='connectionSelectionPending || (!prompt.trim() && !selectedModelAttachments.length) || (busy && selectedModelAttachments.length) || attachmentBusy || attachmentSending || loading || routingTaskActive || !!request || !!retryState') {{busy ? t("追加指令") : t("发送")}}
+        button.btn.btn-primary.btn-sm(type='button', (click)='send()', [disabled]='connectionSelectionPending || modelSaving || permissionsSaving || (!prompt.trim() && !selectedModelAttachments.length) || (busy && selectedModelAttachments.length) || attachmentBusy || attachmentSending || loading || routingTaskActive || !!request || !!retryState') {{busy ? t("追加指令") : t("发送")}}
     small.codex-permission-notice(*ngIf='permissionNotice') {{t(permissionNotice)}}

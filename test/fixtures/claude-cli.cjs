@@ -70,9 +70,12 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
   if (scenario.textNotice) process.stdout.write('A newer Claude Code version is available.\n')
   emit({ type: 'system', subtype: 'init', session_id: flag(args.includes('--resume') ? '--resume' : '--session-id') })
   const usage = { input_tokens: 12, cache_read_input_tokens: 3, output_tokens: 2 }
-  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg1', usage } } })
-  emit({ type: 'assistant', message: { id: 'msg1', usage } })
-  emit({ type: 'assistant', message: { id: 'msg1', usage } }) // Duplicate must not double charge.
+  const first = { id: 'msg1', model: 'claude-first', usage }
+  if (!scenario.aggregateOnlyUsage) {
+    emit({ type: 'stream_event', event: { type: 'message_start', message: first } })
+    emit({ type: 'assistant', message: first })
+    emit({ type: 'assistant', message: first }) // Duplicate must not double charge.
+  }
   if (scenario.probe) {
     const confirm = tools.find(tool => tool.name === 'confirm')
     await rpc('tools/call', { name: 'confirm', arguments: { nonce: confirm.inputSchema.properties.nonce.enum[0] } })
@@ -83,11 +86,20 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
     if (scenario.exitDuringTool) { setTimeout(() => process.exit(0), 100); await new Promise(() => {}) }
     await pending
   }
+  if (scenario.contextUsage) {
+    const last = { id: 'msg2', model: 'claude-fallback', usage: { input_tokens: 25, cache_read_input_tokens: 5, cache_creation_input_tokens: 2, output_tokens: 0 } }
+    emit({ type: 'stream_event', event: { type: 'message_start', message: last } })
+    emit({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 3 } } })
+    emit({ type: 'assistant', message: first }) // Late duplicate of an earlier model call.
+    emit({ type: 'assistant', parent_tool_use_id: 'tool-parent', message: { id: 'subagent', model: 'claude-first', usage } })
+  }
   emit({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'Verified ' } } })
   emit({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'result' } } })
   if (scenario.noResult) { process.exitCode = scenario.exitCode || 0; return }
   emit({ type: 'result', subtype: scenario.resultSubtype || (scenario.resultError ? 'error_during_execution' : 'success'), is_error: !!scenario.resultError,
-    result: scenario.resultError ? (scenario.resultDetail ?? 'Usage limit reached') : 'Verified result', usage,
+    result: scenario.resultError ? (scenario.resultDetail ?? 'Usage limit reached') : 'Verified result',
+    usage: scenario.contextUsage ? { input_tokens: 37, cache_read_input_tokens: 8, cache_creation_input_tokens: 2, output_tokens: 5 } : usage,
+    modelUsage: scenario.modelUsage,
     session_id: scenario.wrongSession ? '00000000-0000-0000-0000-000000000000' : flag(args.includes('--resume') ? '--resume' : '--session-id') })
   // The official CLI exits 1 after printing an error result.
   process.exitCode = scenario.resultError ? 1 : scenario.exitCode || 0

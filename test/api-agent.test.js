@@ -709,7 +709,7 @@ test('model picker ignores results from an older connection and retains manual m
   assert.equal(panel.modelLoading, false)
   await panel.chooseModel('  manual-model  ')
   assert.equal(panel.settings.model, 'manual-model')
-  assert.equal(panel.modelPickerOpen, false)
+  assert.equal(panel.modelPicker, false)
 })
 
 for (const [provider, model, levels] of [
@@ -720,7 +720,7 @@ for (const [provider, model, levels] of [
   ['kimi-coding', 'kimi-for-coding', ['low', 'high', 'max']],
   ['claude', 'claude-sonnet-4-6', ['low', 'medium', 'high']],
 ]) {
-  test(`${provider}: picker selects model then reasoning, persists it and sends it on the next request`, async t => {
+  test(`${provider}: the combined model and thinking picker persists the selection for the next request`, async t => {
     let expectedEffort = 'high'
     const f = await fixture(t, provider, (req, res, round) => {
       if (req.method === 'GET') { res.end(JSON.stringify({ data: [{ id: model }] })); return }
@@ -742,12 +742,14 @@ for (const [provider, model, levels] of [
     t.after(() => panel.ngOnDestroy())
     await panel.openModelPicker()
     await panel.selectModel(model)
-    assert.equal(panel.pendingModel.model, model)
-    assert.deepEqual(panel.pendingModel.supportedReasoningEfforts.map(option => option.reasoningEffort), levels)
-    assert.equal(configured.model, 'test-model', 'first step must not apply a model early')
-    await panel.chooseModel(model, 'high')
+    assert.equal(configured.model, model)
+    assert.equal(configured.reasoningEffort, '')
+    await panel.openModelPicker()
+    assert.equal(panel.effortModel.model, model)
+    assert.deepEqual(panel.effortModel.supportedReasoningEfforts.map(option => option.reasoningEffort), levels)
+    await panel.selectReasoningEffort('high')
     assert.equal(panel.modelError, '')
-    assert.equal(panel.modelPickerOpen, false)
+    assert.equal(panel.modelPicker, false)
     assert.equal(configured.reasoningEffort, 'high')
     assert.equal(panel.reasoningLabel, 'high')
     let finished = turnFinished(selected)
@@ -755,8 +757,7 @@ for (const [provider, model, levels] of [
     assert.equal((await finished).status, 'completed')
     expectedEffort = undefined
     await panel.openModelPicker()
-    await panel.selectModel(model)
-    await panel.chooseModel(model, '')
+    await panel.selectReasoningEffort('')
     assert.equal(configured.reasoningEffort, '')
     finished = turnFinished(selected)
     await selected.startTurn(panel.threadId, 'Inspect again', '/workspace', settings)
@@ -764,7 +765,7 @@ for (const [provider, model, levels] of [
   })
 }
 
-test('manual model IDs still enter the reasoning step and failed saves restore model, effort and thinking', async () => {
+test('manual model IDs apply immediately and failed model or effort saves restore the previous settings', async () => {
   const profile = { id: 'manual', provider: 'glm', model: 'old', reasoningEffort: 'high', thinking: 'disabled', threads: {} }
   let fail = false
   const config = { store: { codexAgent: { apiProfiles: [profile] } }, save: async () => { if (fail) throw new Error('disk unavailable') } }
@@ -772,18 +773,25 @@ test('manual model IDs still enter the reasoning step and failed saves restore m
   const panel = new CodexPanelComponent(config, backend, zone, {}, panelTools)
   panel.profileId = profile.id; panel.loading = false
   await panel.openModelPicker()
-  await panel.selectModel('custom-model')
-  assert.equal(panel.pendingModel.model, 'custom-model')
-  assert.deepEqual(panel.pendingModel.supportedReasoningEfforts, [])
-  assert.equal(profile.model, 'old')
   fail = true
-  await panel.chooseModel('custom-model', 'custom-effort', true)
+  await panel.selectModel('custom-model')
   assert.equal(profile.model, 'old')
   assert.equal(profile.reasoningEffort, 'high')
   assert.equal(profile.thinking, 'disabled')
   assert.match(panel.modelError, /disk unavailable/)
   fail = false
-  await panel.chooseModel('custom-model', 'custom-effort', true)
+  await panel.selectModel('custom-model')
+  assert.equal(profile.model, 'custom-model')
+  assert.equal(profile.reasoningEffort, 'high')
+  await panel.openModelPicker()
+  assert.equal(panel.effortModel.model, 'custom-model')
+  assert.deepEqual(panel.effortModel.supportedReasoningEfforts, [])
+  fail = true
+  await panel.selectReasoningEffort('custom-effort', true)
+  assert.equal(profile.reasoningEffort, 'high')
+  assert.equal(profile.thinking, 'disabled')
+  fail = false
+  await panel.selectReasoningEffort('custom-effort', true)
   assert.equal(profile.model, 'custom-model')
   assert.equal(profile.reasoningEffort, 'custom-effort')
   assert.equal(profile.thinking, 'enabled')
@@ -797,9 +805,8 @@ test('reselecting the current effort re-enables Thinking and respects an explici
   const panel = new CodexPanelComponent(config, backend, zone, {}, panelTools)
   panel.profileId = profile.id; panel.loading = false
   await panel.openModelPicker()
-  await panel.selectModel(profile.model)
-  assert.deepEqual(panel.pendingModel.supportedReasoningEfforts, [], 'reported capabilities are authoritative')
-  await panel.chooseModel(profile.model, 'high', true)
+  assert.deepEqual(panel.effortModel.supportedReasoningEfforts, [], 'reported capabilities are authoritative')
+  await panel.selectReasoningEffort('high', true)
   assert.equal(saves, 1, 'an unchanged effort must still apply the Thinking change')
   assert.equal(profile.thinking, 'enabled')
   assert.equal(profile.reasoningEffort, 'high')
@@ -2584,6 +2591,7 @@ test('composer pastes files inline, previews images and preserves plain text pas
   await flush()
   assert.equal(prevented, true)
   assert.equal(panel.attachmentItems[0].name, 'clipboard.webp')
+  assert.deepEqual([...panel.selectedAttachmentIds], ['0'])
   assert.match(panel.attachmentPreviews.get('0'), /^blob:/)
   const url = panel.attachmentPreviews.get('0')
   await panel.removeAttachment('0')
@@ -2593,8 +2601,11 @@ test('composer pastes files inline, previews images and preserves plain text pas
   await assert.rejects(fetch(url))
 
   const text = Object.assign(new Blob(['log'], { type: 'text/plain' }), { name: 'run.log' })
-  await panel.addAttachmentFiles([text, { size: 101 * 1024 * 1024, type: 'text/plain' }])
+  panel.onAttachmentDrop({ dataTransfer: { files: [text, { size: 101 * 1024 * 1024, type: 'text/plain' }] },
+    preventDefault () {}, stopPropagation () {} })
+  await flush()
   assert.equal(panel.attachmentItems[0].name, 'run.log')
+  assert.deepEqual([...panel.selectedAttachmentIds], ['0'])
   assert.ok(panel.attachmentError)
   assert.equal(panel.attachmentBusy, false)
 })

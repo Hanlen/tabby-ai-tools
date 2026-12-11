@@ -1,12 +1,13 @@
 import * as os from 'os'
 import { ApiAgent } from './api-agent'
-import { ApiProfile } from './agent-types'
+import { ApiProfile, ModelContextUsage, tokenCount } from './agent-types'
 import { AgentSettings } from './config'
 import { AgentStore, ApiSession } from './agent-store'
 import { portableMessages } from './agent-context'
 import { ApiProviderAdapter, ModelResult, ModelToolCall, ToolResult, ToolDefinition, StreamProgress } from './api-provider'
 import { createClaudeMcp } from './claude-code-mcp'
 import { AcpSessionResult, acpSelectOption, acpSelectValues, AntigravityAcpClient, inspectAntigravity, resolveAntigravityExecutable } from './antigravity-client'
+import { acpContextUsage } from './acp-client'
 import { isNativeAuthenticationError } from './cli-auth'
 import { withAbort } from './api-transport'
 import type { CodexModel } from './codex.service'
@@ -19,6 +20,7 @@ const modelEffortSuffix = /-(none|minimal|low|medium|high|xhigh|max)$/
 const catalogFreshnessMs = 30 * 60 * 1000
 const catalogRetryMs = 60 * 1000
 const maxCachedCatalogs = 32
+const qualifiedTabbyMcpName = /^mcp\(tabby\/([A-Za-z0-9_-]+)\)$/
 interface AntigravityCatalog {
   models?: CodexModel[]
   refreshAfter: number
@@ -119,21 +121,11 @@ function tabbyMcpToolName (toolCall: any): string | undefined {
     for (const prefix of ['mcp_tabby_', 'mcp__tabby__', 'tabby/', 'tabby:']) {
       if (name.startsWith(prefix)) return name.slice(prefix.length) || undefined
     }
-    return undefined
+    return qualifiedTabbyMcpName.exec(name)?.[1]
   }
   if (toolCall.kind !== undefined && toolCall.kind !== 'other') return undefined
-  const title = typeof toolCall.title === 'string' ? toolCall.title.trim() : ''
-  const match = title.match(/^(?:Run )?(?:mcp_tabby_|mcp__tabby__)([A-Za-z0-9_-]+)$/)
-  return match?.[1]
-}
-
-function selectTabbyPermissionOption (params: any, expectedSessionId: string, allowedTools: ReadonlySet<string>): string | undefined {
-  if (!expectedSessionId || !allowedTools.size || params?.sessionId !== expectedSessionId) return undefined
-  const toolName = tabbyMcpToolName(params?.toolCall)
-  if (!toolName || !allowedTools.has(toolName)) return undefined
-  const options = Array.isArray(params?.options) ? params.options : []
-  const allow = options.find((option: any) => option?.kind === 'allow_once' && typeof option?.optionId === 'string' && option.optionId)
-  return allow?.optionId
+  const title = typeof toolCall.title === 'string' ? toolCall.title.trim().replace(/^Run /, '') : ''
+  return /^(?:mcp_tabby_|mcp__tabby__)([A-Za-z0-9_-]+)$/.exec(title)?.[1] ?? qualifiedTabbyMcpName.exec(title)?.[1]
 }
 
 /** Runs Antigravity turns over `agy acp --stdio`, exposing Tabby tools through the loopback MCP bridge. */
@@ -146,7 +138,7 @@ export class AntigravityAdapter extends ApiProviderAdapter {
     private skipPermissions = false,
   ) { super(profile, '') }
 
-  async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void): Promise<ModelResult> {
+  async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void, onContext?: (usage: ModelContextUsage) => void): Promise<ModelResult> {
     if (signal.aborted) throw new Error('请求已停止')
     const controller = new AbortController()
     const abort = () => controller.abort()
@@ -159,6 +151,8 @@ export class AntigravityAdapter extends ApiProviderAdapter {
     if (signal.aborted) abort()
     const recorded: any[] = []
     let fatal: Error | undefined
+    let goalUpdateDenied = false
+    let toolCompleted = false
     let text = ''
     let submitted = false
     let promptActive = false
@@ -171,6 +165,10 @@ export class AntigravityAdapter extends ApiProviderAdapter {
         if (!promptActive) throw new Error('Antigravity has no active prompt')
         try {
           const output = await this.call(call, controller.signal)
+          if (!output.error) {
+            toolCompleted = true
+            if (call.name === 'agent_goal_update') goalUpdateDenied = false
+          }
           recorded.push(
             { role: 'assistant', content: [{ type: 'tool_use', id: call.id, name: call.name, input: JSON.parse(call.arguments) }] },
             { role: 'user', content: [{ type: 'tool_result', tool_use_id: call.id, content: output.result, is_error: !!output.error }] },
@@ -191,7 +189,15 @@ export class AntigravityAdapter extends ApiProviderAdapter {
         executable: resolveAntigravityExecutable(this.executableSelector, { cwd: this.sessionState.cwd }),
         skipPermissions: this.skipPermissions && tools.length > 0,
         cwd: this.sessionState.cwd,
-        onPermissionRequest: params => promptActive && !controller.signal.aborted ? selectTabbyPermissionOption(params, sessionId, allowedTools) : undefined,
+        onPermissionRequest: params => {
+          if (!promptActive || controller.signal.aborted || params?.sessionId !== sessionId) return undefined
+          const toolName = tabbyMcpToolName(params.toolCall)
+          if (!toolName || !allowedTools.has(toolName)) return undefined
+          const options = Array.isArray(params.options) ? params.options : []
+          const allow = options.find((option: any) => option?.kind === 'allow_once' && typeof option?.optionId === 'string' && option.optionId)
+          if (!allow && toolName === 'agent_goal_update') goalUpdateDenied = true
+          return allow?.optionId
+        },
         onNotification: (method, params) => {
           if (method !== 'session/update' || !promptActive || controller.signal.aborted || params?.sessionId !== sessionId) return
           const update = params?.update || params
@@ -200,6 +206,12 @@ export class AntigravityAdapter extends ApiProviderAdapter {
             onText(update.content.text)
           } else if (update?.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text' && update.content.text) {
             onProgress?.({ phase: 'thinking', receivedChars: update.content.text.length, delta: update.content.text })
+          } else if ((update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') &&
+            update.status === 'completed' && typeof update.toolCallId === 'string' && update.toolCallId) {
+            toolCompleted = true
+          } else {
+            const context = acpContextUsage(update)
+            if (context) onContext?.(context)
           }
         },
       })
@@ -247,11 +259,11 @@ export class AntigravityAdapter extends ApiProviderAdapter {
         promptActive = false
         if (fatal) throw fatal
         if (controller.signal.aborted || result?.stopReason === 'cancelled') throw new Error('请求已停止')
-        const totalTokens = Number(result?.usage?.totalTokens || 0)
+        const totalTokens = tokenCount(result?.usage?.totalTokens) ?? 0
         if (totalTokens > 0) onUsage?.(totalTokens)
         recorded.push({ role: 'assistant', content: text })
         this.sessionState.antigravitySession = { id: sessionId, messageCount: messages.length + recorded.length }
-        return { text, messages: recorded, tools: [], inputTokens: 0, outputTokens: 0, totalTokens, usageReported: totalTokens > 0, stop: 'end' }
+        return { text, messages: recorded, tools: [], inputTokens: 0, outputTokens: 0, totalTokens, usageReported: totalTokens > 0, stop: 'end', goalUpdateDenied, toolCompleted }
       } finally {
         promptActive = false
         clearTimeout(cancelDeadline)

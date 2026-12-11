@@ -1,0 +1,40 @@
+:root:is(.tabby-ai-schedule-running, :has(codex-agent-panel.tabby-ai-task-running)) .tabby-ai-settings-robot,
+.tabby-ai-terminal-lock-badge {
+  color: #387de4;
+}
+
+.tabby-ai-settings-robot {
+  position: relative;
+}
+
+:root:is(.tabby-ai-schedule-running, :has(codex-agent-panel.tabby-ai-task-running)) .tabby-ai-settings-robot::after {
+  content: "";
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-end: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #387de4;
+  box-shadow: 0 0 0 1px var(--theme-bg, Canvas);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:is(.tabby-ai-schedule-running, :has(codex-agent-panel.tabby-ai-task-running)) body:not(.no-animations) .tabby-ai-settings-robot,
+  body:not(.no-animations) .tabby-ai-terminal-lock-badge {
+    animation: tabby-ai-robot-pulse 1.8s ease-in-out infinite;
+  }
+}
+
+@keyframes tabby-ai-robot-pulse {
+  0%, 100% {
+    color: #327be8;
+    filter: drop-shadow(0 0 1px transparent);
+  }
+
+  50% {
+    color: #4085e9;
+    filter: drop-shadow(0 0 3px rgb(30 94 189 / 75%));
+  }
+}

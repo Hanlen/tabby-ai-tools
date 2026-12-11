@@ -9,6 +9,13 @@ import { checkCodexInstallation, codexHelperFailure, installationFailure, CodexC
 import { terminateCodexProcess } from './codex-process'
 import { NativeSessionSpace, prepareSessionSpace, initializeNativeAuth, preferLocalCodexLogin, requirePrivateCodexLogin, sessionEnvironment, codexSpaceArgs } from './session-space'
 import { AgentStore } from './agent-store'
+import { compareVersions, parseVersion, Version, VersionCandidate, VersionSelection } from './codex-version'
+
+export interface CodexCliStatus {
+  running?: VersionCandidate
+  scan?: VersionSelection
+  upgrade?: 'waiting' | 'failed' | 'scan-failed'
+}
 
 export interface RpcMessage {
   id?: number
@@ -22,6 +29,7 @@ export interface RpcMessage {
 export class CodexClient extends EventEmitter {
   private process?: ChildProcessWithoutNullStreams
   private lines?: readline.Interface
+  private unwatch?: () => void
   private ready?: Promise<void>
   private nextId = 0
   private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
@@ -39,6 +47,13 @@ export class CodexClient extends EventEmitter {
   private activeTurns = new Set<string>()
   private serverRequests = new Set<number>()
   private idleDisconnected = false
+  private upgradeTimer?: ReturnType<typeof setTimeout>
+  private upgradeScan?: AbortController
+  private connectionUsers = 0
+  private upgradeGuards = new Set<() => boolean>()
+  private runningVersion?: Version
+  private versionScan?: VersionSelection
+  private upgradeStatus?: CodexCliStatus['upgrade']
   private hostWindow?: Window
   private windowUnloaded = false
   private readonly onWindowUnload = (): void => {
@@ -52,6 +67,22 @@ export class CodexClient extends EventEmitter {
   get installationRecoveryStopped (): boolean { return !!this.fault || this.recoveryAttempts >= 1 }
 
   get isConnected (): boolean { return this.connected }
+  get codexCliStatus (): CodexCliStatus | undefined {
+    if (this.versionScan || this.upgradeStatus) {
+      const selected = this.launch?.versionSelection?.selected
+      const running = this.connected && selected ? { ...selected, version: this.runningVersion || selected.version } : undefined
+      return { running, scan: this.versionScan, upgrade: this.upgradeStatus }
+    }
+    return undefined
+  }
+  holdConnection (): () => void {
+    this.connectionUsers++
+    return () => { this.connectionUsers-- }
+  }
+  addUpgradeGuard (isIdle: () => boolean): () => void {
+    this.upgradeGuards.add(isIdle)
+    return () => { this.upgradeGuards.delete(isIdle) }
+  }
   async waitUntilReady (): Promise<void> { if (this.ready) await this.ready }
   waitForCleanup (): Promise<void> { return this.stopping || Promise.resolve() }
 
@@ -78,9 +109,12 @@ export class CodexClient extends EventEmitter {
 
   private async withPrivateAuthLock (space: NativeSessionSpace, action: () => Promise<void>): Promise<void> {
     if (space.engine !== 'codex' || !space.native) throw new Error('Select a private Codex space.')
-    await prepareSessionSpace(space)
-    const release = await new AgentStore(path.join(space.native, 'tabby-auth')).lockNativeSession('codex-auth')
-    try { await action() } finally { await release() }
+    const releaseConnection = this.holdConnection()
+    try {
+      await prepareSessionSpace(space)
+      const release = await new AgentStore(path.join(space.native, 'tabby-auth')).lockNativeSession('codex-auth')
+      try { await action() } finally { await release() }
+    } finally { releaseConnection() }
   }
 
   async signIn (executable: string, space: NativeSessionSpace, openBrowser: (url: string) => void, signal: AbortSignal): Promise<void> {
@@ -166,6 +200,8 @@ export class CodexClient extends EventEmitter {
     this.executable = executable
     this.space = space
     this.launch = undefined
+    this.versionScan = undefined
+    this.upgradeStatus = undefined
     this.capabilities = { ...capabilities }
     this.excludedExecutables.clear()
     this.recoveryAttempts = 0
@@ -244,8 +280,112 @@ export class CodexClient extends EventEmitter {
     this.emit('diagnostic', `Configured Codex CLI is unavailable: ${configured}\nCleared selector; searching automatically. No task will be replayed.\n`)
   }
 
+  private readonly reportVersionSelection = (selection: VersionSelection): void => {
+    this.versionScan = selection
+    this.emit('cliStatus')
+  }
+
+  private scheduleUpgrade (): void {
+    if (this.upgradeTimer || !this.connected || this.executable !== 'codex' || !this.launch?.versionSelection || this.capabilities.codeModeTools === false) return
+    const delay = this.upgradeStatus === 'waiting' ? 5000 : 45000 + Math.random() * 45000
+    this.upgradeTimer = setTimeout(() => {
+      this.upgradeTimer = undefined
+      void this.checkForUpgrade()
+    }, delay)
+    this.upgradeTimer.unref?.()
+  }
+
+  private stopUpgradeChecks (): void {
+    if (this.upgradeTimer) clearTimeout(this.upgradeTimer)
+    this.upgradeTimer = undefined
+    this.upgradeScan?.abort()
+    this.upgradeScan = undefined
+  }
+
+  private get canUpgrade (): boolean {
+    return !this.fault && !this.stopping && !this.connectionUsers && !this.pending.size && !this.activeTurns.size && !this.serverRequests.size &&
+      [...this.upgradeGuards].every(isIdle => isIdle())
+  }
+
+  private async checkForUpgrade (): Promise<void> {
+    if (!this.connected || !this.process || this.executable !== 'codex' || this.upgradeScan || !this.launch?.versionSelection) return
+    if (this.upgradeStatus === 'waiting' && !this.canUpgrade) { this.scheduleUpgrade(); return }
+    const old = this.process
+    const running = this.codexCliStatus?.running
+    const scan = new AbortController()
+    this.upgradeScan = scan
+    const standby = new CodexClient()
+    const abort = (): void => { void standby.close().catch(() => {}) }
+    scan.signal.addEventListener('abort', abort, { once: true })
+    const current = () => !scan.signal.aborted && this.process === old && this.connected
+    let phase: CodexCliStatus['upgrade'] = 'scan-failed'
+    try {
+      const launch = await resolveCodexLaunch('codex', { ...this.capabilities, signal: scan.signal, excludedExecutables: this.excludedExecutables,
+        onVersionSelection: result => { if (current()) this.reportVersionSelection(result) } })
+      if (!current()) return
+      if (launch.versionSelection) this.versionScan = launch.versionSelection
+      this.upgradeStatus = undefined
+      const next = launch.versionSelection?.selected
+      // An unknown running version cannot establish that a different file is newer.
+      if (!next?.version || (running?.version ? compareVersions(next.version, running.version) <= 0 : next.executable !== running?.executable)) return
+      if (!this.canUpgrade) { this.upgradeStatus = 'waiting'; return }
+      phase = 'failed'
+      // The candidate gets the same space and no threads, turns or tools. Keep
+      // serving on the original transport until the handshake and idle check pass.
+      await standby.startAppServer(launch, this.space, 8000)
+      if (!current()) return
+      if (!this.canUpgrade) { this.upgradeStatus = 'waiting'; return }
+      if (!standby.process || standby.process.exitCode !== null || standby.process.signalCode) throw new Error('Candidate exited after initialization')
+      if (standby.runningVersion && compareVersions(standby.runningVersion, next.version) !== 0) {
+        throw new Error('Candidate version changed between probing and initialization')
+      }
+      checkCodexInstallation(launch.executable, launch.companions || [])
+      this.promoteUpgrade(standby, launch, old)
+    } catch (error: any) {
+      if (current()) {
+        this.upgradeStatus = phase
+        this.emit('diagnostic', `Codex CLI upgrade check failed: ${error.message}`)
+      }
+    } finally {
+      scan.signal.removeEventListener('abort', abort)
+      try { await standby.close() } catch (error: any) { this.emit('diagnostic', error.message) }
+      if (this.upgradeScan === scan) {
+        this.upgradeScan = undefined
+        this.emit('cliStatus')
+        this.scheduleUpgrade()
+      }
+    }
+  }
+
+  private promoteUpgrade (standby: CodexClient, launch: CodexLaunch, old: ChildProcessWithoutNullStreams): void {
+    const child = standby.process!
+    standby.unwatch?.()
+    standby.lines?.close()
+    standby.process = undefined
+    this.lines?.close()
+    this.launch = launch
+    this.runningVersion = standby.runningVersion
+    this.watchProcess(child, launch)
+    this.generation++
+    this.recoveryAttempts = 0
+    // Gate all RPCs until the old connection has released its thread writers.
+    const retiring = terminateCodexProcess(old)
+    this.stopping = retiring
+    const ready = retiring.then(() => {
+      if (this.stopping === retiring) this.stopping = undefined
+      if (this.process !== child) throw new Error('Codex app-server connection was replaced during upgrade')
+    }, error => {
+      this.disconnect(error, child)
+      throw error
+    })
+    this.ready = ready
+    void ready.catch(() => {})
+    this.emit('cliStatus', true)
+  }
+
   private async start (executable: string, signal: AbortSignal, space?: NativeSessionSpace, recovered = false): Promise<void> {
-    const resolved = await resolveCodexLaunch(executable, { ...this.capabilities, signal, excludedExecutables: this.excludedExecutables, onInvalidExecutable: this.onInvalidExecutable })
+    const resolved = await resolveCodexLaunch(executable, { ...this.capabilities, signal, excludedExecutables: this.excludedExecutables, onInvalidExecutable: this.onInvalidExecutable,
+      onVersionSelection: this.reportVersionSelection })
     if (signal.aborted) throw new Error('Codex app-server was closed during CLI discovery')
     this.launch = resolved
     if (space) await prepareSessionSpace(space)
@@ -253,8 +393,17 @@ export class CodexClient extends EventEmitter {
     if (signal.aborted) throw new Error('Codex app-server was closed during CLI discovery')
     if (!recovered) await initializeNativeAuth(space, resolved.env)
     if (signal.aborted) throw new Error('Codex app-server was closed during login cache initialization')
-    checkCodexInstallation(resolved.executable, resolved.companions || [])
-    executable = resolved.executable
+    await this.startAppServer(resolved, space)
+    if (resolved.versionSelection) this.reportVersionSelection(resolved.versionSelection)
+    this.scheduleUpgrade()
+    if (!recovered) this.emit('connected')
+  }
+
+  private async startAppServer (resolved: CodexLaunch, space?: NativeSessionSpace, startupTimeoutMs?: number): Promise<void> {
+    this.launch = resolved
+    this.runningVersion = undefined
+    const executable = resolved.executable
+    checkCodexInstallation(executable, resolved.companions || [])
     // Native binaries always use an absolute path and direct argument arrays.
     // Only Windows batch launchers need cmd.exe; cross-spawn escapes its command
     // line (including paths with spaces) and preserves all three stdio pipes.
@@ -266,45 +415,15 @@ export class CodexClient extends EventEmitter {
       env: sessionEnvironment(space, resolved.env),
       detached: process.platform !== 'win32',
     }) as ChildProcessWithoutNullStreams
-    let stderr = ''
-    const failure = (error: Error): Error => new Error(`${error.message}\nCodex CLI: ${executable}${stderr.trim() ? `\n${stderr.trim()}` : ''}\n请检查 Settings → AI Tools → codexAgent.executable。`)
-    const streamError = (error: NodeJS.ErrnoException): void => {
-      // A process that exits during startup may close stdin before its stderr
-      // has drained. Let 'close' report the exit and the actual CLI error.
-      if (error.code !== 'EPIPE') this.disconnect(failure(error), child)
-    }
-    this.process = child
-    this.lines = readline.createInterface({ input: child.stdout })
-    this.lines.on('line', line => { if (this.process === child) this.receive(line) })
-    child.stderr.on('data', data => {
-      if (this.process !== child) return
-      stderr = (stderr + String(data)).slice(-8192)
-      this.emit('diagnostic', String(data))
-      if (codexHelperFailure(stderr)) this.recordInstallationFault(new Error(`Codex CLI: ${executable}\n${stderr.trim()}`))
-    })
-    child.stdin.on('error', streamError)
-    child.on('error', error => {
-      let reason = failure(error)
-      try { checkCodexInstallation(executable, resolved.companions || []) } catch (missing: any) { reason = missing }
-      this.disconnect(reason, child)
-    })
-    let exitTimer: ReturnType<typeof setTimeout> | undefined
-    const exited = (code: number | null, signal: NodeJS.Signals | null): Error => failure(new Error(`Codex app-server exited (${code ?? signal})`))
-    child.on('exit', (code, signal) => {
-      // Normally 'close' immediately follows 'exit' after draining stderr. A
-      // surviving descendant can hold the pipes open forever, even with no RPC
-      // outstanding; in that case start group cleanup without waiting for EOF.
-      exitTimer = setTimeout(() => this.disconnect(exited(code, signal), child), 100)
-    })
-    child.on('close', (code, signal) => {
-      clearTimeout(exitTimer)
-      this.disconnect(exited(code, signal), child, true)
-    })
+    const failure = this.watchProcess(child, resolved)
     try {
-      await this.requestRaw('initialize', {
+      const initialized = await this.requestRaw('initialize', {
         clientInfo: { name: 'tabby_codex_agent', title: 'Tabby AI Tools', version: '0.1.0' },
         capabilities: { experimentalApi: true },
-      })
+      }, startupTimeoutMs)
+      const userAgent = initialized?.userAgent
+      const version = typeof userAgent === 'string' ? /^\S+?\/([^\s/]+)/.exec(userAgent)?.[1] : undefined
+      if (version) this.runningVersion = parseVersion(`codex ${version}`)
     } catch (error: any) {
       if (this.process !== child) throw error
       const reason = failure(error)
@@ -317,7 +436,57 @@ export class CodexClient extends EventEmitter {
     this.connected = true
     this.idleDisconnected = false
     this.generation++
-    if (!recovered) this.emit('connected')
+  }
+
+  private watchProcess (child: ChildProcessWithoutNullStreams, resolved: CodexLaunch): (error: Error) => Error {
+    const executable = resolved.executable
+    let stderr = ''
+    const failure = (error: Error): Error => new Error(`${error.message}\nCodex CLI: ${executable}${stderr.trim() ? `\n${stderr.trim()}` : ''}\n请检查 Settings → AI Tools → codexAgent.executable。`)
+    const streamError = (error: NodeJS.ErrnoException): void => {
+      // A process that exits during startup may close stdin before its stderr
+      // has drained. Let 'close' report the exit and the actual CLI error.
+      if (error.code !== 'EPIPE') this.disconnect(failure(error), child)
+    }
+    this.process = child
+    this.lines = readline.createInterface({ input: child.stdout })
+    this.lines.on('line', line => { if (this.process === child) this.receive(line) })
+    const onStderr = (data: Buffer): void => {
+      if (this.process !== child) return
+      stderr = (stderr + String(data)).slice(-8192)
+      this.emit('diagnostic', String(data))
+      if (codexHelperFailure(stderr)) this.recordInstallationFault(new Error(`Codex CLI: ${executable}\n${stderr.trim()}`))
+    }
+    const onError = (error: Error): void => {
+      let reason = failure(error)
+      try { checkCodexInstallation(executable, resolved.companions || []) } catch (missing: any) { reason = missing }
+      this.disconnect(reason, child)
+    }
+    let exitTimer: ReturnType<typeof setTimeout> | undefined
+    const exited = (code: number | null, signal: NodeJS.Signals | null): Error => failure(new Error(`Codex app-server exited (${code ?? signal})`))
+    const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      // Normally 'close' immediately follows 'exit' after draining stderr. A
+      // surviving descendant can hold the pipes open forever, even with no RPC
+      // outstanding; in that case start group cleanup without waiting for EOF.
+      exitTimer = setTimeout(() => this.disconnect(exited(code, signal), child), 100)
+    }
+    const onClose = (code: number | null, signal: NodeJS.Signals | null): void => {
+      clearTimeout(exitTimer)
+      this.disconnect(exited(code, signal), child, true)
+    }
+    child.stderr.on('data', onStderr)
+    child.stdin.on('error', streamError)
+    child.on('error', onError)
+    child.on('exit', onExit)
+    child.on('close', onClose)
+    this.unwatch = () => {
+      clearTimeout(exitTimer)
+      child.stderr.off('data', onStderr)
+      child.stdin.off('error', streamError)
+      child.off('error', onError)
+      child.off('exit', onExit)
+      child.off('close', onClose)
+    }
+    return failure
   }
 
   private receive (line: string): void {
@@ -355,6 +524,7 @@ export class CodexClient extends EventEmitter {
 
   private disconnect (error: Error, child = this.process, closed = false): void {
     if (!child || this.process !== child) return
+    this.stopUpgradeChecks()
     const initializingLauncher = process.platform === 'win32' && !this.connected && /\.(cmd|bat)$/i.test(this.launch?.executable || '')
     this.idleDisconnected = this.connected && !this.activeTurns.size && !this.pending.size && !this.serverRequests.size
     if (this.connected && installationFailure(error)) this.recordInstallationFault(error)
@@ -363,13 +533,17 @@ export class CodexClient extends EventEmitter {
     this.ready = undefined
     this.lines?.close()
     this.lines = undefined
+    this.unwatch = undefined
     for (const request of this.pending.values()) {
       clearTimeout(request.timer)
       request.reject(error)
     }
     this.pending.clear()
     this.serverRequests.clear()
-    const stopping = terminateCodexProcess(child, { closed, endInputBeforeKill: initializingLauncher })
+    const cleanup = terminateCodexProcess(child, { closed, endInputBeforeKill: initializingLauncher })
+    const stopping = this.stopping ? Promise.allSettled([this.stopping, cleanup]).then(results => {
+      for (const result of results) if (result.status === 'rejected') throw result.reason
+    }) : cleanup
     this.stopping = stopping
     // Retain a failed cleanup as a barrier: a reconnect must not create a
     // second server when termination of the previous one could not be confirmed.
@@ -402,6 +576,11 @@ export class CodexClient extends EventEmitter {
   }
 
   async request (method: string, params: any = {}, beforeSend?: () => void, recoveryTimeoutMs?: number): Promise<any> {
+    const release = this.holdConnection()
+    try { return await this.sendRequest(method, params, beforeSend, recoveryTimeoutMs) } finally { release() }
+  }
+
+  private async sendRequest (method: string, params: any, beforeSend?: () => void, recoveryTimeoutMs?: number): Promise<any> {
     const ready = this.ready
     if (!ready) throw new Error('Codex app-server is not connected')
     await ready
@@ -443,16 +622,24 @@ export class CodexClient extends EventEmitter {
   }
 
   respond (id: number, result: any): void {
-    this.serverRequests.delete(id)
-    this.process?.stdin.write(JSON.stringify({ id, result }) + '\n')
+    this.sendResponse(id, { result })
   }
 
   respondError (id: number, message: string): void {
+    this.sendResponse(id, { error: { code: -32601, message } })
+  }
+
+  private sendResponse (id: number, response: Pick<RpcMessage, 'result' | 'error'>): void {
     this.serverRequests.delete(id)
-    this.process?.stdin.write(JSON.stringify({ id, error: { code: -32601, message } }) + '\n')
+    if (this.process) {
+      const line = JSON.stringify({ id, ...response }) + '\n'
+      const release = this.holdConnection()
+      this.process.stdin.write(line, release)
+    }
   }
 
   close (): Promise<void> {
+    this.stopUpgradeChecks()
     this.hostWindow?.removeEventListener('unload', this.onWindowUnload)
     this.hostWindow = undefined
     this.discovery?.abort()

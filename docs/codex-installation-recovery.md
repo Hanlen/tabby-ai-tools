@@ -20,6 +20,12 @@ If recovery cannot find an allowed complete installation, it stops with the orig
 
 On Windows, closing a connection during initialization gives a batch launcher a short interval to exit on stdin EOF. If the launcher stays open, Tabby uses the existing process-tree termination. A replacement starts only after the previous process and its pipes are confirmed closed.
 
+### Automatic Windows version checks
+
+A failed first `--version` probe gets one retry. The first attempt has 1.5 seconds and the retry has 4.5 seconds. The sidebar's **Status → Codex CLI discovery** shows the running version and executable, the latest scan's choice, and individual candidate outcomes.
+
+For the default Windows selector, connected clients rescan on a 45–90 second interval with jitter. A confirmed newer candidate must pass installation checks and initialize an app-server in the same session space. The current connection serves requests until the new process is ready and the old connection is idle. After the old process releases its session writers, the sidebar can restore the existing history. A failed candidate leaves the working process in place. A scan or switch uses no model requests, task replays, or tool calls.
+
 ## Active writer during session recovery
 
 The unreleased restart fix registers window-unload cleanup for every owned Codex client, including private session spaces. Reconnecting the same space reuses its existing client; a replacement server previously attempted to resume the thread while the original server still held its writer.

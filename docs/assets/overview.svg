@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1800" height="2600" viewBox="0 0 1800 2600" role="img" aria-labelledby="title desc">
 <title id="title">Tabby AI Tools interface illustration — sidebar attachments, terminal tools, local login and API connections</title>
-<desc id="desc">The Codex sidebar keeps an example draft while the saved conversation is resuming. The terminal pane shows a submitted AI command. WorkBuddy settings show a model-specific reasoning selector and a login terminal button. The scheduled task example uses a supported connection. MCP controlled terminal preview: portable Agent Skill, credential-free service discovery, Settings external AI connections, service disabled by default, local automatic read/write access to all terminal tabs and optional bearer grants, input leases, snapshot/delta/wait, token-free local access with shared grants, and optional bearer clients. Preserved skill conflicts show current instructions; Codex registration, reload and handshake are separate from terminal scope. Example panel only; actual Linux Tabby/Codex verification is documented separately. Tabby AI Tools shared Agent question navigation: hover or focus to preview, click to jump. Centered compact 1px lines share an 18px right strip with a draggable conversation scrollbar; previews open left and there is no left gutter; theme-aware up/down buttons appear on overflow. Green indicates completion; pale green indicates ordinary interruption. Blue indicates running or external prerequisites; red indicates user Stop or unfinished/limited work. Turns with no known execution result remain neutral; overall goal completion is separate. Markdown output: assistant tables preserve column alignment, code blocks have syntax highlighting and copy buttons and wide content scrolls inside messages. Codex checks known Windows companions and recovers once at an idle boundary without replay; Claude private-login fix: official selected-space login command, no OAuth cache copying; Claude rechecks its original CLI selector before every invocation; native Linux SSH agents use an independent PID and output-only PTY identity proof; sidebar model attachments with an Add attachments button, selectable files, thumbnail previews, clickable sent images in message history and separate SSH tab progress; custom instructions/private CLI session spaces and Pi configuration: native provider search, offline SDK 1.4.0 catalog, four custom protocols and Save/Discard/Copy drafts. Interface illustration, not a running screenshot. Windows default Codex discovery compares actual CLI versions across PATH and desktop/standalone installations; a stable directory limits selection to its own children. Commands and multiline workflow scripts retain up to 10,000 characters; explicit AI decision steps return to scripted execution after judgment. Conditional recordings preserve interaction intent; local rules run first, with an optional current-connection helper model and rebind-before-resume checkpoints. Task routing includes independent complexity classification and three configurable execution targets. Settings redesign uses four category buttons, a compact connection picker and an adaptive editor up to 1080px, lifting the default 600px host limit only for AI Tools. Low-frequency CLI paths, custom instructions, session storage, startup/log switches, preferences and helper models default to collapsed; workflows appear before helper configuration. One page scrolls without a nested connection sidebar. Successful manual connection switches save the selected connection as the next default. The WorkBuddy settings show discovery of the official CodeBuddy CLI, existing local sign-in and the Tabby terminal permission policy. Antigravity also supports automatic CLI discovery and an opt-in native approval setting. Codex and Claude Code can use a separate Tabby index with the system login. The assistant sidebar coordinates example staging database and application terminals. Connection and model controls share one compact row. Header actions use matching 32px new session, reconnect, account and collapse buttons and 16px stroke icons; the account disclosure follows the selected private CLI: Codex sign-in state or Claude login command and check/reconnect, supports Arrow Down and closes on outside interactions or Escape; status summaries open details without a duplicate header button. Scheduled tasks, provider connections, startup opening enabled by default and twelve interface languages and the Claude Code local-login connection are shown below. Active goals continue automatically by default. Thinking and tool calls appear as collapsed conversation entries that can be expanded. Internal terminal snapshots wake on unread output or reliable completion; observation never proves completion. Terminal output is read on demand without automatic forwarding; an example health table and a copyable code block are shown. Archive status distinguishes successful checkpoints from successful persistence. Pi runtime settings show the built-in runtime and an optional Node override, host-only tools and opt-in automatic context compaction. The provider list includes Kimi and Alibaba Cloud Coding Plan connections. Custom OpenAI-compatible settings show an example Base URL, model, protocol and authentication. Compact navigation UI with optional Pi SDK runtime, built-in Node 22.19+, manual context compaction and structured retry waiting.</desc>
+<desc id="desc">The sidebar includes a checked tmux preference and a tmux tasks button to view progress on a verified host. The terminal pane shows a submitted AI command. The blue robot on the staging-db tab marks locked terminal input. The blue AI Tools robot in Settings has a status dot indicating a running task. WorkBuddy settings show a model-specific reasoning selector and a login terminal button. The scheduled task example uses a supported connection. MCP controlled terminal preview: portable Agent Skill, credential-free service discovery, Settings external AI connections, service disabled by default, local automatic read/write access to all terminal tabs and optional bearer grants, input leases, snapshot/delta/wait, token-free local access with shared grants, and optional bearer clients. Preserved skill conflicts show current instructions; Codex registration, reload and handshake are separate from terminal scope. Example panel only; actual Linux Tabby/Codex verification is documented separately. Tabby AI Tools shared Agent question navigation: hover or focus to preview, click to jump. Centered compact 1px lines share an 18px right strip with a draggable conversation scrollbar; previews open left and there is no left gutter; theme-aware up/down buttons appear on overflow. Green indicates completion; pale green indicates ordinary interruption. Blue indicates running or external prerequisites; red indicates user Stop or unfinished/limited work. Turns with no known execution result remain neutral; overall goal completion is separate. Markdown output: assistant tables preserve column alignment, code blocks have syntax highlighting and copy buttons and wide content scrolls inside messages. Codex checks known Windows companions and recovers once at an idle boundary without replay; Claude private-login fix: official selected-space login command, no OAuth cache copying; Claude rechecks its original CLI selector before every invocation; native Linux SSH agents use an independent PID and output-only PTY identity proof; sidebar model attachments with a paperclip button, selectable files, thumbnail previews, clickable sent images in message history and separate SSH tab progress; custom instructions/private CLI session spaces and Pi configuration: native provider search, offline SDK 1.4.0 catalog, four custom protocols and Save/Discard/Copy drafts. Interface illustration, not a running screenshot. Windows default Codex discovery retries slow version probes, shows candidate paths and outcomes in sidebar status, and switches to a verified newer local app-server when idle. A stable directory limits selection to its own children. Commands and multiline workflow scripts retain up to 10,000 characters; explicit AI decision steps return to scripted execution after judgment. Conditional recordings preserve interaction intent; local rules run first, with an optional current-connection helper model and rebind-before-resume checkpoints. Task routing includes independent complexity classification and three configurable execution targets. Settings redesign uses four category buttons, a compact connection picker and an adaptive editor up to 1080px, lifting the default 600px host limit only for AI Tools. Low-frequency CLI paths, custom instructions, session storage, startup/log switches, preferences and helper models default to collapsed; workflows appear before helper configuration. One page scrolls without a nested connection sidebar. Successful manual connection switches save the selected connection as the next default. The WorkBuddy settings show discovery of the official CodeBuddy CLI, existing local sign-in and the Tabby terminal permission policy. Antigravity also supports automatic CLI discovery and an opt-in native approval setting. Codex and Claude Code can use a separate Tabby index with the system login. The assistant sidebar coordinates example staging database and application terminals. A combined Model and Thinking selector shows models and the previewed model’s levels in two columns. A model click keeps the saved level when compatible. WorkBuddy asks for a supported level or provider default when necessary. A level click applies both. The connection selector shares the row when space allows. Header actions use matching 32px new session, reconnect, account and collapse buttons and 16px stroke icons; the account disclosure follows the selected private CLI: Codex sign-in state or Claude login command and check/reconnect, supports Arrow Down and closes on outside interactions or Escape; one status summary opens a floating card for usage and session details, while the release action stays visible when terminal input is locked. Workflows and scheduled tasks sit above the message box. The three-line composer accepts pasted or dropped attachments and shows file access and approval beside Send. Scheduled tasks, provider connections, startup opening enabled by default and twelve interface languages and the Claude Code local-login connection are shown below. Active goals continue automatically by default. Thinking and tool calls appear as collapsed conversation entries that can be expanded. Internal terminal snapshots wake on unread output or reliable completion; observation never proves completion. The staging-app pane was focused when the user sent the message. Sidebar reads are scoped to the selected pane and the current task’s commands without automatic forwarding; an example health table and a copyable code block are shown. Archive status distinguishes successful checkpoints from successful persistence. Pi runtime settings show the built-in runtime and an optional Node override, host-only tools and opt-in automatic context compaction. The provider list includes Kimi and Alibaba Cloud Coding Plan connections. Custom OpenAI-compatible settings show an example Base URL, model, protocol and authentication. Compact navigation UI with optional Pi SDK runtime, built-in Node 22.19+, manual context compaction and structured retry waiting.</desc>
 <defs>
 <linearGradient id="background" x2="1" y2="1"><stop stop-color="#0c1622"/><stop offset="1" stop-color="#151729"/></linearGradient>
 <linearGradient id="outline"><stop stop-color="#375d5d"/><stop offset="1" stop-color="#3b3d5c"/></linearGradient>
@@ -17,8 +17,8 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <rect x="1534" y="44" width="218" height="28" rx="6" fill="#22313f"/>
 <text x="1544" y="64" font-size="16" font-weight="600" style="fill:#8ae6c2">Interface example</text>
 <text x="48" y="134" font-size="54" font-weight="700" style="fill:#f1f6ff">Your terminals. Working together.</text>
-<text x="50" y="176" font-size="23" font-weight="400" style="fill:#a7b8cb">Codex + Claude Code + Antigravity + WorkBuddy + APIs + optional Pi SDK  /  Terminal tools  /  Scheduled AI tasks</text>
-<rect x="48" y="210" width="1704" height="632" rx="14" fill="#0d1520" stroke="url(#outline)"/>
+<text x="50" y="176" font-size="23" font-weight="400" style="fill:#a7b8cb">Codex + Claude Code + Antigravity + WorkBuddy + APIs + optional Pi SDK  /  Terminal tools  /  Scheduled AI tasks and tmux recovery</text>
+<rect x="48" y="210" width="1704" height="650" rx="14" fill="#0d1520" stroke="url(#outline)"/>
 <rect x="49" y="211" width="1702" height="42" rx="13" fill="#1c2635"/>
 <rect x="49" y="235" width="1702" height="18" rx="0" fill="#1c2635"/>
 <circle cx="72" cy="232" r="5" fill="#ed8589"/>
@@ -26,8 +26,8 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <circle cx="116" cy="232" r="5" fill="#83d2b0"/>
 <text x="846" y="239" font-size="17" font-weight="600" style="fill:#a7b8cb">Tabby</text>
 <text x="1647" y="239" font-size="15" font-weight="400" style="fill:#a7b8cb">+    Settings</text>
-<rect x="49" y="253" width="499" height="588" rx="0" fill="#172130"/>
-<path d="M548 253L548 842" stroke="#3b4b60"/>
+<rect x="49" y="253" width="499" height="606" rx="0" fill="#172130"/>
+<path d="M548 253L548 860" stroke="#3b4b60"/>
 <text x="72" y="285" font-size="23" font-weight="700" style="fill:#eef4ff">Codex</text>
 <text x="248" y="284" font-size="16" font-weight="400" style="fill:#8ca0b8">workspace</text>
 <g aria-label="New session, reconnect, account and collapse controls — example" fill="none" stroke="#a7b8cb" stroke-width="1.2">
@@ -56,14 +56,15 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <rect x="72" y="302" width="196" height="33" rx="5" fill="#243247" stroke="#3a4c65"/>
 <text x="82" y="325" font-size="15" style="fill:#e8eff9">Codex local</text>
 <text x="246" y="325" font-size="20" style="fill:#a7b8cb">⌄</text>
-<rect x="276" y="302" width="248" height="33" rx="5" fill="#202d40"/>
-<text x="284" y="325" font-size="14" style="fill:#e8eff9">default</text>
-<text x="390" y="325" font-size="14" style="fill:#a7b8cb">reasoning: high</text>
-<rect x="72" y="344" width="88" height="28" rx="6" fill="#344132"/>
-<text x="82" y="364" font-size="15" font-weight="600" style="fill:#d4e9a1">Done</text>
-<text x="174" y="365" font-size="15" style="fill:#a7b8cb">Context —</text>
-<text x="290" y="365" font-size="15" style="fill:#8ae6c2">Control —</text>
-<text x="461" y="365" font-size="14" style="fill:#a7b8cb">Fwd off</text>
+<rect x="276" y="302" width="248" height="33" rx="5" fill="#243247" stroke="#3a4c65"/>
+<text x="286" y="325" font-size="14" style="fill:#e8eff9">gpt-6.2-sol · High</text>
+<text x="502" y="325" font-size="20" style="fill:#a7b8cb">⌄</text>
+<rect x="72" y="344" width="452" height="28" rx="6" fill="#253b34" stroke="#35534f"/>
+<circle cx="86" cy="358" r="4" fill="#8ae6c2"/>
+<text x="99" y="363" font-size="14" font-weight="600" style="fill:#e8eff9">Running · 1 terminal controlled</text>
+<text x="432" y="362" font-size="18" style="fill:#a7b8cb">⌄</text>
+<rect x="454" y="344" width="70" height="28" rx="6" fill="#253b34" stroke="#35534f"/>
+<text x="464" y="363" font-size="14" style="fill:#e8eff9">Release</text>
 <rect x="72" y="379" width="452" height="60" rx="8" fill="#21324b" stroke="#3b4f70"/>
 <text x="86" y="402" font-size="14" font-weight="600" style="fill:#b9d3f7">You</text>
 <text x="86" y="426" font-size="16">Check staging services; verify health.</text>
@@ -90,32 +91,49 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <text x="96" y="621" font-size="12" class="mono"><tspan style="fill:#79c0ff">echo</tspan><tspan style="fill:#e6edf3"> </tspan><tspan style="fill:#a5d6ff">&quot;healthy&quot;</tspan></text>
 <text x="270" y="621" font-size="11" style="fill:#8b949e">sh · syntax highlight</text>
 <text x="478" y="621" font-size="11" style="fill:#a7b8cb">Copy</text>
-<text x="75" y="654" font-size="15" font-weight="600" style="fill:#a7b8cb">Workflows</text>
-<text x="205" y="654" font-size="15" font-weight="600" style="fill:#8ae6c2">Scheduled tasks</text>
-<rect x="72" y="665" width="452" height="53" rx="7" fill="#1a2938" stroke="#35534f"/>
-<text x="85" y="686" font-size="16" font-weight="600">Daily service health · Enabled</text>
-<text x="85" y="709" font-size="13" style="fill:#8ae6c2">09:00 Asia/Shanghai · Run now · Run history</text>
-<rect x="72" y="728" width="452" height="48" rx="7" fill="#101a27" stroke="#42546d"/>
-<text x="85" y="750" font-size="14" style="fill:#8ca0b8">Summarize the checks…</text>
-<text x="85" y="768" font-size="11" style="fill:#8ca0b8">Example draft</text>
-<text x="401" y="768" font-size="11" style="fill:#c7b6f6">Resuming session…</text>
-<text x="73" y="812" font-size="14" font-weight="400" style="fill:#a7b8cb">Tools</text>
-<rect x="115" y="792" width="159" height="28" rx="6" fill="#253348"/>
-<text x="125" y="812" font-size="14" font-weight="600" style="fill:#a7b8cb">Terminal tools</text>
-<text x="286" y="812" font-size="13" font-weight="400" style="fill:#a7b8cb">Approval</text>
-<rect x="352" y="792" width="97" height="28" rx="6" fill="#253348"/>
-<text x="362" y="812" font-size="13" font-weight="600" style="fill:#a7b8cb">On request</text>
-<rect x="459" y="792" width="65" height="28" rx="6" fill="#24433e"/>
-<text x="469" y="812" font-size="15" font-weight="600" style="fill:#a7b8cb">Send</text>
+<rect x="72" y="638" width="452" height="53" rx="7" fill="#1a2938" stroke="#35534f"/>
+<text x="85" y="659" font-size="16" font-weight="600">Daily service health · Enabled</text>
+<text x="85" y="682" font-size="13" style="fill:#8ae6c2">09:00 Asia/Shanghai · Run now · Run history</text>
+<rect x="72" y="696" width="94" height="23" rx="5" fill="#202d40" stroke="#42546d"/>
+<text x="82" y="712" font-size="13">Workflows</text>
+<rect x="172" y="696" width="127" height="23" rx="5" fill="#202d40" stroke="#42546d"/>
+<text x="182" y="712" font-size="13">Scheduled tasks</text>
+<rect x="305" y="696" width="93" height="23" rx="5" fill="#202d40" stroke="#42546d"/>
+<text x="315" y="712" font-size="13">tmux tasks</text>
+<rect x="463" y="701" width="13" height="13" rx="2" fill="#286a54" stroke="#8ae6c2"/>
+<path d="M466 707l2.5 2.5 4-5" fill="none" stroke="#e8fff5" stroke-width="1.5"/>
+<text x="481" y="712" font-size="13">tmux</text>
+<rect x="72" y="723" width="452" height="24" rx="5" fill="#202d40" stroke="#42546d"/>
+<rect x="81" y="730" width="10" height="10" rx="2" fill="#286a54" stroke="#8ae6c2"/>
+<path d="m83 734 2 2 4-4" fill="none" stroke="#e8fff5"/>
+<text x="98" y="740" font-size="12">checks.txt</text>
+<text x="373" y="740" font-size="12">Send with message</text>
+<text x="505" y="740" font-size="14">×</text>
+<rect x="72" y="752" width="452" height="61" rx="7" fill="#101a27" stroke="#42546d"/>
+<text x="85" y="773" font-size="14" style="fill:#e8eff9">Summarize the checks…</text>
+<text x="85" y="788" font-size="11" style="fill:#8ca0b8">Example draft · Ctrl / Cmd + Enter to send</text>
+<text x="72" y="843" font-size="13">Files</text>
+<rect x="110" y="824" width="147" height="27" rx="4" fill="#253348" stroke="#42546d"/>
+<text x="119" y="843" font-size="13">Workspace write</text>
+<text x="237" y="843" font-size="16">⌄</text>
+<text x="268" y="843" font-size="13">Approval</text>
+<rect x="331" y="824" width="121" height="27" rx="4" fill="#253348" stroke="#42546d"/>
+<text x="340" y="843" font-size="13">On request</text>
+<text x="431" y="843" font-size="16">⌄</text>
+<rect x="459" y="824" width="65" height="27" rx="6" fill="#603d46"/>
+<text x="473" y="843" font-size="14" font-weight="600" style="fill:#fff0f2">Stop</text>
 <rect x="549" y="253" width="1202" height="44" rx="0" fill="#151f2d"/>
 <rect x="562" y="261" width="221" height="36" rx="6" fill="#253347"/>
-<text x="577" y="286" font-size="17" font-weight="600" style="fill:#8ae6c2" class="mono">staging-db</text>
+<g transform="translate(577 272) scale(.625)" role="img" aria-label="AI is controlling terminal input">
+<path fill="#589dff" d="M12 2a3 3 0 0 1 3 3v1h3a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3h3V5a3 3 0 0 1 3-3Zm0 2a1 1 0 0 0-1 1v1h2V5a1 1 0 0 0-1-1ZM6 8a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1H6Zm3 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z"/>
+</g>
+<text x="599" y="286" font-size="17" font-weight="600" style="fill:#8ae6c2" class="mono">staging-db</text>
 <text x="810" y="286" font-size="17" font-weight="500" style="fill:#a7b8cb" class="mono">staging-app</text>
 <text x="1029" y="286" font-size="17" font-weight="400" style="fill:#8ca0b8" class="mono">local</text>
 <text x="1720" y="286" font-size="22" font-weight="400" style="fill:#a7b8cb">+</text>
 <rect x="798" y="258" width="146" height="3" fill="#8ae6c2"/>
 <path d="M549 297H1751" stroke="#2b3a4d"/>
-<path d="M1150 297L1150 806" stroke="#2b3a4d"/>
+<path d="M1150 297L1150 824" stroke="#2b3a4d"/>
 <text x="574" y="331" font-size="16" font-weight="700" style="fill:#8ae6c2">1  DATABASE</text>
 <text x="1178" y="331" font-size="16" font-weight="700" style="fill:#c7b6f6">2  APPLICATION</text>
 <text x="574" y="375" font-size="18" font-weight="400" style="fill:#a0c3b7" class="mono">dbadmin@staging-db:~$</text>
@@ -143,11 +161,33 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <text x="1178" y="623" font-size="18" font-weight="400" style="fill:#8ca0b8" class="mono">  }</text>
 <text x="1178" y="654" font-size="18" font-weight="400" style="fill:#8ca0b8" class="mono">}</text>
 <text x="1178" y="685" font-size="18" font-weight="400" style="fill:#c7b6f6" class="mono">deploy@staging-app:~$</text>
-<path d="M549 806H1751" stroke="#2b3a4d"/>
-<text x="574" y="830" font-size="16" font-weight="400" style="fill:#a7b8cb">2 SSH terminals · Output read on demand · Automatic forwarding off</text>
+<g aria-label="Expanded model and Thinking selector — example">
+<text x="574" y="730" font-size="17" font-weight="600">Model &amp; Thinking</text>
+<text x="574" y="759" font-size="15" style="fill:#a7b8cb">Hover to preview levels</text>
+<text x="574" y="785" font-size="15" style="fill:#a7b8cb">Pick a level to apply both</text>
+<rect x="799" y="705" width="331" height="93" rx="7" fill="#243247" stroke="#526583"/>
+<path d="M963 716V787" stroke="#526583"/>
+<text x="810" y="728" font-size="14" font-weight="600">Model</text>
+<text x="975" y="728" font-size="14" font-weight="600">Thinking · Terra</text>
+<rect x="805" y="737" width="147" height="22" rx="4" fill="none" stroke="#8ae6c2"/>
+<text x="811" y="753" font-size="14">Sol</text>
+<rect x="805" y="763" width="147" height="22" rx="4" fill="#344c72"/>
+<text x="811" y="779" font-size="14">Terra</text>
+<text x="938" y="779" font-size="14">›</text>
+<text x="977" y="753" font-size="14">Medium</text>
+<rect x="970" y="763" width="151" height="22" rx="4" fill="none" stroke="#8ae6c2"/>
+<text x="977" y="779" font-size="14">High</text>
+</g>
+<path d="M549 824H1751" stroke="#2b3a4d"/>
+<text x="574" y="848" font-size="16" font-weight="400" style="fill:#a7b8cb">Terminal context: staging-app · Focused when sent · Read on demand</text>
 <rect x="48" y="878" width="1050" height="254" rx="12" fill="#172130" stroke="#35475c"/>
-<text x="72" y="907" font-size="20" font-weight="650" style="fill:#edf5ff">Settings  /  AI Tools</text>
-<text x="348" y="907" font-size="14" style="fill:#a7b8cb">Example · Settings layout · Editor up to 1080px</text>
+<text x="72" y="907" font-size="20" font-weight="650" style="fill:#edf5ff">Settings  /</text>
+<g transform="translate(178 891) scale(.72)" role="img" aria-label="AI Tools task is running">
+<path fill="#589dff" d="M12 2a3 3 0 0 1 3 3v1h3a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3h3V5a3 3 0 0 1 3-3Zm0 2a1 1 0 0 0-1 1v1h2V5a1 1 0 0 0-1-1ZM6 8a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1H6Zm3 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z"/>
+<circle cx="24" cy="1" r="4.2" fill="#589dff" stroke="#172130" stroke-width="1.4"/>
+</g>
+<text x="203" y="907" font-size="20" font-weight="650" style="fill:#edf5ff">AI Tools</text>
+<text x="348" y="907" font-size="14" style="fill:#a7b8cb">Example · Blue robot while a task runs · Editor up to 1080px</text>
 <rect x="72" y="922" width="208" height="30" rx="5" fill="#294564" stroke="#528ee8"/>
 <text x="84" y="942" font-size="15" font-weight="600">Connections &amp; models</text>
 <text x="302" y="942" font-size="15">Tasks &amp; workflows</text>
@@ -167,6 +207,11 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <text x="84" y="1107" font-size="14">Open WorkBuddy login terminal</text>
 <text x="350" y="1099" font-size="14" style="fill:#a7b8cb">The official CLI runs in a local login terminal.</text>
 <text x="350" y="1120" font-size="14" style="fill:#a7b8cb">After signing in, select Check login and reconnect.</text>
+<g aria-label="Example WorkBuddy sidebar context readout">
+<rect x="782" y="1088" width="289" height="29" rx="5" fill="#1c293a" stroke="#3c5068"/>
+<text x="794" y="1107" font-size="14" style="fill:#a7b8cb">Status details</text>
+<text x="928" y="1107" font-size="14" style="fill:#e8eff9">Context 12%</text>
+</g>
 <rect x="1122" y="878" width="630" height="254" rx="12" fill="#172130" stroke="#35475c"/>
 <text x="1146" y="915" font-size="22" font-weight="650" style="fill:#edf5ff">Pi SDK  /  Example connection draft</text>
 <text x="1146" y="946" font-size="16" style="fill:#a7b8cb">SDK bundled · Tabby built-in Node by default</text>
@@ -218,8 +263,9 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <rect x="560" y="1627" width="19" height="19" rx="3" fill="#27654f" stroke="#8ae6c2"/>
 <path d="M564 1636L568 1640L575 1631" fill="none" stroke="#e8fff5" stroke-width="2"/>
 <text x="588" y="1643" font-size="17">Send with message</text>
-<rect x="900" y="1620" width="176" height="36" rx="6" fill="#263a4e" stroke="#4c657f"/>
-<text x="918" y="1644" font-size="17">Add attachments</text>
+<rect x="900" y="1620" width="36" height="36" rx="6" fill="#263a4e" stroke="#4c657f"/>
+<path transform="translate(906 1626)" d="M8.5 12.5l5-5a2 2 0 0 1 3 3l-6.5 6.5a3.5 3.5 0 0 1-5-5l7.5-7.5a5 5 0 0 1 7 7l-8 8" fill="none" stroke="#e8eff9" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="945" y="1644" font-size="16">Add attachments</text>
 <text x="1100" y="1644" font-size="17" style="fill:#8ae6c2">Attachments use the current connection</text>
 <rect x="72" y="1714" width="1010" height="10" rx="5" fill="#263a4e"/>
 <rect x="72" y="1714" width="686" height="10" rx="5" fill="#8ae6c2"/>
@@ -235,14 +281,14 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <text x="72" y="1960" font-size="15" fill="#a7b8cb">Workflows: full scripts up to 10,000 characters · Fixed checks run locally · AI decisions at marked steps</text>
 <rect x="48" y="1994" width="1704" height="158" rx="12" fill="#172130" stroke="#35475c"/>
 <text x="72" y="2029" font-size="22" font-weight="650">Native CLI recovery and Linux SSH identity — example behavior</text>
-<text x="72" y="2063" font-size="17" style="fill:#a7b8cb">Codex: clear unavailable saved CLI · Auto-discover · Check companions · No task replay</text>
+<text x="72" y="2063" font-size="17" style="fill:#a7b8cb">Windows Codex: retry slow probes · Check newer local builds in the background</text>
 <text x="72" y="2096" font-size="17" style="fill:#a7b8cb">Claude local: recheck original CLI before each invocation · Preserve session on preflight failure</text>
-<text x="72" y="2129" font-size="17" style="fill:#8ae6c2">Existing Linux SSH Agent: independent PID / PTY proof before input · No restart or stdin probe</text>
-<g aria-label="Sidebar example after startup opens a new conversation">
+<text x="72" y="2129" font-size="17" style="fill:#8ae6c2">Existing Linux SSH Agent: independent PID / PTY proof before input</text>
+<g aria-label="Windows Codex CLI discovery example in sidebar status">
 <rect x="1016" y="2010" width="710" height="123" rx="8" fill="#1c2b3e" stroke="#3b526c"/>
-<text x="1034" y="2040" font-size="15" style="fill:#9fb1c7">RESTART RECOVERY · EXAMPLE SIDEBAR NOTICE</text>
-<text x="1034" y="2073" font-size="19" font-weight="650" style="fill:#8ae6c2">New session created</text>
-<text x="1034" y="2103" font-size="16">The previous task blocked recovery. Find the original session in history.</text>
+<text x="1034" y="2040" font-size="15" style="fill:#9fb1c7">SIDEBAR STATUS · CODEX CLI DISCOVERY EXAMPLE</text>
+<text x="1034" y="2073" font-size="19" font-weight="650" style="fill:#8ae6c2">Running 0.174.0-alpha.17</text>
+<text x="1034" y="2103" font-size="16">C:\…\OpenAI\Codex\bin\84f2\codex.exe · 1,500 ms timeout · Retry succeeded</text>
 </g>
 
 <g aria-label="MCP controlled terminal preview settings example">

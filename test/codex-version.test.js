@@ -9,8 +9,12 @@ require.extensions['.ts'] = (module, filename) => {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
   }).outputText, filename)
 }
-const { newestCodexExecutable } = require('../src/codex-version.ts')
+const { selectCodexVersion } = require('../src/codex-version.ts')
 const { resolveCodexLaunch } = require('../src/codex-discovery.ts')
+
+async function newestCodexExecutable (...args) {
+  return (await selectCodexVersion(...args)).selected.executable
+}
 
 function fixture (t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby CLI versions 中文 & space-'))
@@ -23,8 +27,13 @@ function fixture (t) {
     const executable = path.join(root, relative + (process.platform === 'win32' ? '.cmd' : '.exe'))
     fs.mkdirSync(path.dirname(executable), { recursive: true })
     const script = executable + '.js'
+    const hang = options.hang ? 'setInterval(() => {}, 1000); return;\n'
+      : options.hangOnce ? `if (!require('fs').existsSync(${JSON.stringify(script + '.first')})) {
+          require('fs').writeFileSync(${JSON.stringify(script + '.first')}, '1')
+          setInterval(() => {}, 1000); return
+        }\n` : ''
     fs.writeFileSync(script, `require('node:assert/strict').deepEqual(process.argv.slice(2), ['--version']);\n` +
-      (options.hang ? 'setInterval(() => {}, 1000)' : `process.stdout.write(${JSON.stringify(output)}); process.exitCode=${options.code || 0}`))
+      hang + `process.stdout.write(${JSON.stringify(output)}); process.exitCode=${options.code || 0}`)
     fs.writeFileSync(executable, process.platform === 'win32'
       ? `@echo off\r\n"${process.execPath}" "%~dp0${path.basename(script)}" %*\r\n`
       : `#!${process.execPath}\n${fs.readFileSync(script, 'utf8')}`, { mode: 0o755 })
@@ -68,6 +77,21 @@ test('default launch picks the newest of multiple PATH launchers on the actual h
   assert.equal((await resolveCodexLaunch(old, f.context)).executable, old)
 })
 
+test('Windows retries the newest candidate before selecting a known older version and reports both attempts', async t => {
+  const f = fixture(t)
+  const earliest = f.cli('older/codex', 'codex-cli 0.150.0-alpha.8')
+  const fallback = f.cli('stable/codex', 'codex-cli 0.153.4')
+  const latest = f.cli('latest/codex', 'codex-cli 0.174.0-alpha.17', { hangOnce: true })
+  f.context.env.PATH = [earliest, fallback, latest].map(file => path.dirname(file)).join(';')
+  const launch = await resolveCodexLaunch('', { ...f.context, codeModeTools: false })
+  assert.equal(launch.executable, latest)
+  assert.deepEqual(launch.versionSelection.candidates.map(candidate => candidate.executable), [earliest, fallback, latest])
+  assert.deepEqual(launch.versionSelection.selected.attempts, [
+    { reason: '版本探测超时（{0} 毫秒）', detail: 1500 },
+    { version: { core: [0, 174, 0], prerelease: ['alpha', '17'] } },
+  ])
+})
+
 test('version probes compare numeric semver and stable/prerelease precedence with deterministic ties', async t => {
   const f = fixture(t)
   const outputs = ['codex-cli 0.9.0', 'codex-cli 0.100.0-alpha.2', 'codex-cli 0.100.0-alpha.10', 'codex-cli 0.100.0', 'codex-cli 0.100.0+build']
@@ -81,7 +105,10 @@ test('failed, malformed, excessive and timed-out version probes cannot outrank a
   const files = [f.cli('failed', 'codex-cli 99.0.0', { code: 1 }),
     f.cli('malformed', 'node v99.0.0'), f.cli('huge', 'x'.repeat(20000)),
     f.cli('timeout', '', { hang: true }), f.cli('valid', 'codex-cli 0.110.0')]
-  assert.equal(await newestCodexExecutable(files, process.env, { versionTimeoutMs: 4000 }), files[4])
+  const result = await selectCodexVersion(files, process.env, { versionTimeoutMs: 4000 })
+  assert.equal(result.selected.executable, files[4])
+  assert.deepEqual(result.candidates.slice(0, 4).map(candidate => candidate.attempts.map(attempt => attempt.reason)),
+    ['版本探测退出（{0}）', '无法解析 Codex 版本号', '版本探测输出超过 16 KiB', '版本探测超时（{0} 毫秒）'].map(reason => [reason, reason]))
   assert.equal(await newestCodexExecutable(files.slice(0, 2), process.env), files[0], 'all unknown keeps discovery order')
 })
 

@@ -7,6 +7,7 @@ const scenarioFile = path.join(__dirname, 'scenario.json')
 const scenario = fs.existsSync(scenarioFile) ? JSON.parse(fs.readFileSync(scenarioFile, 'utf8')) : {}
 const captureFile = path.join(__dirname, 'capture.json')
 const catalogReads = path.join(__dirname, 'catalog-reads.log')
+const promptLog = path.join(__dirname, 'prompts.log')
 const captured = { args: process.argv.slice(2), calls: [], prompts: [], cancelled: [], clientReplies: [] }
 const pendingCapture = `${captureFile}.${process.pid}.tmp`
 const save = () => {
@@ -119,10 +120,14 @@ rl.on('line', async line => {
     send({ jsonrpc: '2.0', id: msg.id, result: {} })
   } else if (msg.method === 'session/prompt') {
     captured.prompts.push(msg.params)
+    fs.appendFileSync(promptLog, 'prompt\n')
     promptId = msg.id
     promptSessionId = msg.params.sessionId
     save()
     if (scenario.hangPrompt) return
+    for (const { sessionId = msg.params.sessionId, ...usage } of scenario.contextUpdates || []) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'usage_update', ...usage } } })
+    }
     if (scenario.crossSessionUpdate) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'foreign-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'foreign message' } } } })
     if (scenario.permissionChecks) {
       pendingPermissions = scenario.permissionChecks.length
@@ -151,7 +156,13 @@ rl.on('line', async line => {
       return
     }
     send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'checking...' } } } })
-    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: scenario.reply || 'Antigravity ACP reply' } } } })
+    const replies = scenario.promptReplies
+    const index = replies ? fs.readFileSync(promptLog, 'utf8').split('\n').length - 2 : 0
+    for (const { sessionId = promptSessionId, ...update } of scenario.promptToolUpdates?.[index] || []) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', ...update } } })
+    }
+    const reply = replies?.[Math.min(index, replies.length - 1)] || scenario.reply || 'Antigravity ACP reply'
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } } })
     send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { totalTokens: 42 } } })
   } else if (msg.method === 'session/cancel') {
     captured.cancelled.push(msg.params)

@@ -21,6 +21,7 @@ interface ModelChoice { profileId: string; model: string; reasoningEffort: strin
 export class ScheduledTasksService implements OnDestroy {
   readonly changes$ = new BehaviorSubject<ScheduleDocument>({ version: 1, tasks: [], runs: [] })
   readonly approvals$ = new BehaviorSubject<ScheduledApproval | undefined>(undefined)
+  readonly running$ = new BehaviorSubject(false)
   error = ''
   private instance?: ScheduledTaskStore
   private owner = scheduleId()
@@ -221,9 +222,11 @@ export class ScheduledTasksService implements OnDestroy {
       this.preflight = { runId: claim.run.id, controller }
       const heartbeat = setInterval(() => { void this.store.mutateRun(claim.run.id, this.owner, () => {}).catch(() => controller.abort()) }, 10000)
       try {
+        this.running$.next(true)
+        const preferTmux = this.config.store.codexAgent.preferTmux !== false
         // CLI location is runtime infrastructure; retain the task's model and permissions.
         let task = { ...claim.task, settings: { ...claim.task.settings, executable: this.config.store.codexAgent.executable ?? claim.task.settings.executable,
-          defaultInstructions: this.config.store.codexAgent.defaultInstructions, codexInstructions: this.config.store.codexAgent.codexInstructions, claudeInstructions: this.config.store.codexAgent.claudeInstructions } }
+          defaultInstructions: this.config.store.codexAgent.defaultInstructions, codexInstructions: this.config.store.codexAgent.codexInstructions, claudeInstructions: this.config.store.codexAgent.claudeInstructions, preferTmux } }
         const previousFallback = task.modelCheck?.fallbackUsed ? task.modelCheck : undefined
         const preferred: ModelChoice = previousFallback
           ? { profileId: previousFallback.requestedProfileId, model: previousFallback.requestedModel, reasoningEffort: previousFallback.requestedReasoningEffort, reason: `重新验证任务首选模型。此前选模说明：${task.modelSelectionReason || ''}` }
@@ -254,7 +257,7 @@ export class ScheduledTasksService implements OnDestroy {
             if (decision.profile) Object.assign(decision.profile, { model: task.settings.model, reasoningEffort: task.settings.reasoningEffort })
             return decision
           },
-          call: (name, args, context) => this.tabs.call(name, args, { ...context, logScope: JSON.stringify([task.profileId, claim.run.id, context.owner]) }), release: owner => this.tabs.releaseOwner(owner),
+          call: (name, args, context) => this.tabs.call(name, args, { ...context, workspace: task.cwd, scheduledRunId: claim.run.id, terminalTaskScope: claim.run.id, preferTmux, logScope: JSON.stringify([task.profileId, claim.run.id, context.owner]) }), release: owner => this.tabs.releaseOwner(owner),
           close: () => backend.client.close(),
           approval: approval => this.approvals$.next(approval),
         })
@@ -269,6 +272,7 @@ export class ScheduledTasksService implements OnDestroy {
         clearInterval(heartbeat)
         this.preflight = undefined
         this.runner = undefined
+        this.running$.next(false)
         this.approvals$.next(undefined)
         await this.refresh().catch(() => undefined)
       }

@@ -153,6 +153,24 @@ test('Claude complexity classifier rejects missing flags before submitting infer
   }
 })
 
+test('Claude context uses the latest main model input with cache, and uses only that model\'s reported window', async t => {
+  const modelUsage = { 'claude-first': { contextWindow: 200000 }, 'claude-fallback': { contextWindow: 1000000 } }
+  const f = await fixture(t, { invocations: [
+    { contextUsage: true, modelUsage },
+    { contextUsage: true, modelUsage: { 'claude-first': modelUsage['claude-first'] } },
+    { contextUsage: false, aggregateOnlyUsage: true, modelUsage },
+  ] })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  const usage = async () => (await f.agent.request('thread/read', { threadId: id })).thread.tokenUsage
+  for (const [last, window, total] of [[{ totalTokens: 32 }, 1000000, 52], [{ totalTokens: 32 }, null, 104], [null, null, 121]]) {
+    const completion = done(f.agent)
+    await f.agent.startTurn(id, 'Check usage', f.root, f.settings)
+    assert.equal((await completion).status, 'completed')
+    assert.deepEqual(await usage(), { last, modelContextWindow: window, total: { totalTokens: total } })
+  }
+})
+
 test('Claude native execution applies its routed model and effort per turn with the same session', async t => {
   const f = await fixture(t)
   await f.agent.connect(f.settings)
@@ -426,8 +444,9 @@ test('factory and settings expose a native Claude connection independently of AP
   assert.ok(factory.modelConnections().some(item => item.profileId === 'claude-code'))
 })
 
-test('native Claude model picker selects reasoning before applying and passes it to the CLI', async t => {
+test('the native Claude model and thinking picker passes the applied options to the CLI', async t => {
   const f = await fixture(t)
+  f.settings.claudeReasoningEffort = 'medium'
   await f.agent.connect(f.settings)
   const id = await f.agent.openThread(f.root, f.settings)
   const config = { store: { codexAgent: f.settings }, save: async () => {} }
@@ -442,10 +461,12 @@ test('native Claude model picker selects reasoning before applying and passes it
   t.after(() => panel.ngOnDestroy())
   await panel.openModelPicker()
   await panel.selectModel('opus')
-  assert.equal(panel.pendingModel.model, 'opus')
-  assert.deepEqual(panel.pendingModel.supportedReasoningEfforts.map(option => option.reasoningEffort), ['low', 'medium', 'high'])
-  assert.equal(f.settings.claudeModel, 'sonnet')
-  await panel.chooseModel('opus', 'high')
+  assert.equal(f.settings.claudeModel, 'opus')
+  assert.equal(f.settings.claudeReasoningEffort, 'medium')
+  await panel.openModelPicker()
+  assert.equal(panel.effortModel.model, 'opus')
+  assert.deepEqual(panel.effortModel.supportedReasoningEfforts.map(option => option.reasoningEffort), ['low', 'medium', 'high'])
+  await panel.selectReasoningEffort('high')
   assert.equal(panel.connectionError, '')
   assert.equal(f.settings.claudeModel, 'opus')
   assert.equal(f.settings.claudeReasoningEffort, 'high')

@@ -420,6 +420,63 @@ test('WorkBuddy settings load only the selected model’s advertised reasoning c
   assert.match(fs.readFileSync(path.join(__dirname, '../src/settings.pug'), 'utf8'), /select#workbuddy-effort\.form-control/)
 })
 
+test('the WorkBuddy sidebar keeps the saved model until an incompatible effort is changed explicitly', async t => {
+  const f = await fixture(t, { alternateModelThought: true }, { workbuddyModel: 'custom-local:tabby-smoke', workbuddyReasoningEffort: 'disabled' })
+  await f.agent.connect(f.settings)
+  let saves = 0
+  const config = { store: { codexAgent: f.settings }, save: async () => { saves++ } }
+  const panel = new CodexPanelComponent(config, f.agent, { run: fn => fn() }, {}, { releaseOwner () {} })
+  t.after(() => panel.ngOnDestroy())
+  panel.cwd = f.root
+  panel.profileId = panel.selectedConnectionId = 'workbuddy'
+  panel.loading = false
+  await panel.openModelPicker()
+  const preview = panel.previewModel('glm-4.7-workbuddy')
+  await panel.selectModel('glm-4.7-workbuddy')
+  assert.equal(panel.effortLoading, false, 'model selection waits for the in-flight preview')
+  await preview
+  assert.equal(saves, 0)
+  assert.equal(f.settings.workbuddyModel, 'custom-local:tabby-smoke')
+  assert.equal(f.settings.workbuddyReasoningEffort, 'disabled')
+  assert.equal(panel.effortModel.model, 'glm-4.7-workbuddy')
+  assert.match(panel.modelError, /服务商默认/)
+  assert.deepEqual(f.capture().prompts, [])
+  await panel.selectReasoningEffort('')
+  assert.equal(saves, 1)
+  assert.equal(f.settings.workbuddyModel, 'glm-4.7-workbuddy')
+  assert.equal(f.settings.workbuddyReasoningEffort, '')
+  assert.deepEqual(f.capture().prompts, [])
+})
+
+test('WorkBuddy keeps ACP context snapshots separate from token totals and older history', async t => {
+  const f = await fixture(t, { contextUpdates: [
+    { used: 24000, size: 200000, cost: { amount: 22, currency: '' } },
+    { used: 10, size: 1000, _meta: { 'codebuddy.ai/memberEvent': 'subagent' } },
+  ] })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  const usage = async () => (await f.agent.request('thread/read', { threadId: id })).thread.tokenUsage
+  const legacy = await f.store.load(id)
+  legacy.lastInputTokens = 999
+  await f.store.save(legacy)
+  await f.agent.resumeThread(id, f.root, f.settings)
+  assert.equal((await usage()).last, null)
+  const first = done(f.agent)
+  await f.agent.startTurn(id, 'Read context', f.root, f.settings)
+  assert.equal((await first).status, 'completed')
+  assert.deepEqual(await usage(), { last: { totalTokens: 24000 }, modelContextWindow: 200000, total: { totalTokens: 0 } })
+  await f.setScenario({ contextUpdates: [{ used: 0, size: 0 }], usage: { inputTokens: 61, outputTokens: 39, totalTokens: 100 } })
+  const second = done(f.agent)
+  await f.agent.startTurn(id, 'Refresh context', f.root, f.settings)
+  assert.equal((await second).status, 'completed')
+  assert.deepEqual(await usage(), { last: { totalTokens: 0 }, modelContextWindow: null, total: { totalTokens: 100 } })
+  await f.setScenario({ usage: { totalTokens: 80 } })
+  const third = done(f.agent)
+  await f.agent.startTurn(id, 'Turn without a snapshot', f.root, f.settings)
+  assert.equal((await third).status, 'completed')
+  assert.deepEqual(await usage(), { last: null, modelContextWindow: null, total: { totalTokens: 180 } })
+})
+
 test('WorkBuddy streams current session, de-dups resumed history, handles max_tokens as unfinished with cursor persistence, and separates history on fresh session', async t => {
   const f = await fixture(t, { reply: 'First answer.', replayHistory: true, crossSessionUpdate: true, mcpBeforePrompt: true })
   await f.agent.connect(f.settings)
@@ -603,6 +660,108 @@ test('WorkBuddy strictly approves only reliably identified session-scoped Tabby 
   assert.match(f2.capture().mcpReplies[0].reply.result.content[0].text, /用户拒绝/)
 })
 
+test('WorkBuddy requests one tool-free final report for the whole task when the first reply is missing or only progress', async t => {
+  const observations = ['Build succeeded', 'One test failed']
+  const permissionChecks = observations.map((_, index) => ({
+    id: `perm-read-${index}`,
+    toolCall: { name: 'mcp__tabby__read_tab', kind: 'other' },
+    mcpCall: { name: 'read_tab', arguments: { tabId: `tab-${index}` } },
+  }))
+  const f = await fixture(t, { permissionChecks })
+  await f.agent.connect(f.settings)
+  let calls = 0
+  const delivered = []
+  f.agent.on('event', event => {
+    if (event.method === 'item/tool/call') {
+      calls++
+      const index = Number(event.params.arguments.tabId.slice(4))
+      f.agent.respond(event.id, { success: true, contentItems: [{ text: observations[index] }] })
+    }
+    if (event.method === 'item/agentMessage/delta') delivered.push(event.params.delta)
+  })
+  const report = 'The build succeeded. One test failed, so validation is incomplete.'
+  const scenarios = [
+    { reply: '', reportReply: report, loadSession: false, status: 'completed' },
+    { reply: 'I checked the output.', reportReply: report, status: 'completed' },
+    { reply: '## Task result\n\n' + report, status: 'completed', hasReport: true },
+    { reply: '## Task result\n', reportReply: '', status: 'failed' },
+    { reply: '', reportReply: '## Task result\n', status: 'failed' },
+    { reply: '', stopReason: 'max_tokens', status: 'failed', incomplete: true },
+  ]
+  for (const [index, scenario] of scenarios.entries()) {
+    await f.setScenario({ permissionChecks, preamble: 'I will build and test.', ...scenario })
+    const id = await f.agent.openThread(f.root, f.settings)
+    const finished = done(f.agent)
+    await f.agent.startTurn(id, 'Build and run the tests', f.root, f.settings)
+    const outcome = await finished
+    assert.equal(outcome.status, scenario.status)
+    const session = await f.store.load(id)
+    const items = session.turns.at(-1).items
+    const reports = items.filter(item => item.type === 'agentMessage' && item.text.includes(report))
+    assert.equal(reports.length, scenario.status === 'completed' ? 1 : 0)
+    assert.deepEqual(items.filter(item => item.type === 'commandExecution').map(item => item.aggregatedOutput).sort(), [...observations].sort())
+    assert.equal(calls, (index + 1) * observations.length, 'operations execute once per task')
+    const capture = f.capture()
+    assert.equal(capture.prompts.length, 1)
+    const prompt = JSON.parse(capture.prompts[0].prompt[0].text)
+    if (scenario.hasReport || scenario.incomplete) {
+      assert.equal(capture.systemRequestsFinalAnswer, true)
+      assert.equal(prompt.latestRequest.content, 'Build and run the tests')
+    } else {
+      assert.match(prompt.latestRequest.content, /entire task/)
+      const sessionRequest = capture.calls.find(call => ['session/new', 'session/load'].includes(call.method))
+      assert.deepEqual(sessionRequest.params.mcpServers, [])
+      assert.deepEqual(capture.clientReplies, [{ jsonrpc: '2.0', id: 'report-permission', result: { outcome: { outcome: 'cancelled' } } }])
+      if (scenario.loadSession === false) {
+        for (const evidence of ['Build and run the tests', ...observations]) assert.ok(prompt.history.some(message => message.content.includes(evidence)))
+      } else {
+        assert.equal(sessionRequest.method, 'session/load')
+        assert.equal(prompt.history, undefined)
+      }
+    }
+    if (scenario.status === 'failed') assert.equal(outcome.terminationReason, 'unfinished')
+    if (scenario.reportReply === '## Task result\n') assert.equal(session.workbuddySession.messageCount, session.messages.length - 1)
+    assert.equal(items.some(item => item.type === 'agentMessage' && item.text.includes('did not provide a final report')), scenario.status === 'failed' && !scenario.incomplete)
+  }
+  assert.equal(delivered.filter(text => text === report).length, 2)
+})
+
+test('WorkBuddy waits for the active goal to end before requesting its task report', async t => {
+  const report = 'The active terminal was verified and the goal was completed.'
+  const f = await fixture(t, {
+    permissionChecks: [{
+      id: 'perm-list', toolCall: { name: 'mcp__tabby__list_tabs', kind: 'other' },
+      mcpCall: { name: 'list_tabs', arguments: {} },
+    }],
+    goalContinuationChecks: [{
+      id: 'perm-goal', toolCall: { name: 'mcp__tabby__agent_goal_update', kind: 'other' },
+      mcpCall: { name: 'agent_goal_update', arguments: { status: 'complete', evidence: 'One terminal found and verified' } },
+    }],
+    reply: '',
+    reportReply: report,
+  })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  await f.agent.setGoal(id, 'Verify the active terminal', 0)
+  const events = []
+  f.agent.on('event', event => {
+    if (event.method === 'item/tool/call') {
+      events.push(event.params.tool)
+      f.agent.respond(event.id, { success: true, contentItems: [{ text: 'One terminal found' }] })
+    }
+    if (event.method === 'thread/goal/updated') events.push(event.params.goal.status)
+    if (event.method === 'item/agentMessage/delta') events.push(event.params.delta)
+  })
+  const finished = done(f.agent)
+  await f.agent.startTurn(id, 'Verify the active terminal', f.root, f.settings)
+  assert.equal((await finished).status, 'completed')
+  assert.deepEqual(events, ['list_tabs', 'complete', report])
+  const saved = await f.store.load(id)
+  assert.equal(saved.totalTokens, 12)
+  assert.equal(saved.goal.usedTokens, 12)
+  assert.match(f.capture().prompts[0].prompt[0].text, /Recorded goal status: complete/)
+})
+
 test('WorkBuddy cancellation cancels pending Tabby approval, enforces deadline cleanup, and preserves session lock isolation', async t => {
   const f = await fixture(t, {
     callToolAndHang: { name: 'send_input', arguments: { tabId: 'tab-1', text: 'echo wait', submit: true } },
@@ -642,7 +801,7 @@ test('WorkBuddy cancellation cancels pending Tabby approval, enforces deadline c
 
 test('sidebar switching, model reconnect, both normal send paths, auth dialog label, settings default, and scheduled-task exclusion work for WorkBuddy', async t => {
   const goalCompleteScenario = {
-    reply: 'Sidebar hello',
+    reply: '## Task result\n\nSidebar hello',
     permissionChecks: [{
       id: 'perm-goal',
       toolCall: { name: 'mcp__tabby__agent_goal_update', kind: 'other' },
@@ -709,8 +868,10 @@ test('sidebar switching, model reconnect, both normal send paths, auth dialog la
   // Selecting a model and thought_level reconnects and persists across restart.
   await panel.openModelPicker()
   await panel.selectModel('glm-4.7-workbuddy')
-  assert.deepEqual(panel.pendingModel.supportedReasoningEfforts.map(option => option.reasoningEffort), ['enabled', 'disabled'])
-  await panel.chooseModel('glm-4.7-workbuddy', 'disabled')
+  assert.equal(persisted.workbuddyModel, 'glm-4.7-workbuddy')
+  await panel.openModelPicker()
+  assert.deepEqual(panel.effortModel.supportedReasoningEfforts.map(option => option.reasoningEffort), ['enabled', 'disabled'])
+  await panel.selectReasoningEffort('disabled')
   assert.equal(panel.modelError, '')
   assert.equal(persisted.workbuddyModel, 'glm-4.7-workbuddy')
   assert.equal(persisted.workbuddyReasoningEffort, 'disabled')

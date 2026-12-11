@@ -7,8 +7,9 @@ import * as os from 'os'
 import { BaseTerminalTabComponent } from 'tabby-terminal'
 import { CodexSidebarService } from './sidebar.service'
 import { translate } from './i18n'
-import { ROBOT_PATH } from './robot-icon'
 import { isWorkBuddyLoginTerminal } from './workbuddy-profile'
+import { TERMINAL_CONTEXT_TOOLBAR_ICON } from './tabby-operations'
+import { ROBOT_PATH } from './robot-icon'
 
 @Injectable()
 export class CodexToolbarButtonProvider extends ToolbarButtonProvider implements OnDestroy {
@@ -23,16 +24,16 @@ export class CodexToolbarButtonProvider extends ToolbarButtonProvider implements
       observeOn(asyncScheduler),
     ).subscribe(() => {
       if (this.config.store.codexAgent.openOnStartup !== false && !this.sidebar.isVisible) {
-        void this.open().catch(error => console.error('Could not open AI Tools sidebar on startup:', error))
+        void this.open(false).catch(error => console.error('Could not open AI Tools sidebar on startup:', error))
       }
     })
   }
 
   provide (): ToolbarButton[] {
-    return [{ icon: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="${ROBOT_PATH}"/></svg>`, title: 'AI Tools', weight: 8, click: () => { void this.open().catch(error => console.error("Could not open Codex sidebar:", error)) } }]
+    return [{ icon: `<svg class="${TERMINAL_CONTEXT_TOOLBAR_ICON}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="${ROBOT_PATH}"/></svg>`, title: 'AI Tools', weight: 8, click: () => { void this.open().catch(error => console.error("Could not open Codex sidebar:", error)) } }]
   }
 
-  private async open (): Promise<void> {
+  private async open (bindTerminal = true): Promise<void> {
     const configured = String(this.config.store.codexAgent.cwd || '').trim()
     let cwd = configured || os.homedir()
     const current = this.app.activeTab
@@ -46,7 +47,7 @@ export class CodexToolbarButtonProvider extends ToolbarButtonProvider implements
     }
     cwd = path.resolve(cwd)
     if (this.destroyed) return
-    try { this.sidebar.show(cwd, sourceTerminal) } catch (error: any) {
+    try { this.sidebar.show(cwd, bindTerminal ? sourceTerminal : undefined) } catch (error: any) {
       this.notifications.error(translate('无法打开 AI Tools 侧栏'), translate(error?.message || error))
       throw error
     }

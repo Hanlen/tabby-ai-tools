@@ -2,7 +2,7 @@
 
 **Available in v1.0.0:** default `read_tab` snapshots wake on new output or reliable shell completion, with about 50 ms for rendering/burst coalescing and a 200 ms coalescing cap for continuous output. A task also sees unread output received after its own input and before the read; a successful snapshot advances that task's observation baseline. Other observers do not consume this baseline, and stdin/keys rearm it. No output means waiting up to `waitMs` (default 1000 ms when controlled, otherwise 0); explicit zero remains immediate. Snapshot `wakeReason` and `waitedMs` explain the wait. Output is not completion: multiline batches retain ownership even at intermediate prompts. Explicit `waitFor` and delta cursors keep their existing policies.
 
-`read_tab` reads the current screen by default. Use `mode="delta"` to read new terminal stream text, then pass the returned `nextCursor` unchanged on the next call. Start without a cursor to establish a baseline. Use `maxChars` (2–20,000) for bounded pages; follow `hasMore` before waiting again.
+In the sidebar, `read_tab` can read the screen of the pane focused when you send a message or continue a goal. An explicit binding takes precedence. That terminal session remains the default for the turn, even if focus moves. Other panes return metadata until the current task submits a command or attaches a verified interactive process there. Task output starts when the task takes control and ends when it releases input. To read new terminal stream text, use `mode="delta"` and pass the returned `nextCursor` unchanged on the next call. Start without a cursor to establish a baseline. Use `maxChars` (2–20,000) for bounded pages and follow `hasMore` before waiting again.
 
 ```json
 {"tabId":"tab-2","mode":"delta","cursor":"<nextCursor>","waitFor":"either","waitMs":10000}
@@ -16,7 +16,7 @@ Delta text preserves arrival order and removes terminal controls. It does not re
 
 ## Saved task logs
 
-**AI Tools → Save task terminal logs** controls local persistence. It defaults to enabled. Only terminals read or operated by the current task are captured; listing tabs or keeping a tab open does not start saving. Captures stop when the owning turn/task releases its resources or the terminal session changes. Disabling saving stops additional output from being saved. Already saved logs remain subject to retention.
+**AI Tools → Save task terminal logs** controls local persistence and defaults to enabled. Sidebar logs capture reads of the selected pane and output while the current task has input ownership in other panes. Captures follow the selected terminal session and stop at the end of the turn. Disabling saving stops additional output from being saved. Already saved logs remain subject to retention.
 
 Logs may contain sensitive terminal output, including command echoes. Attachment transport payloads are excluded using the same privacy boundary as terminal context. Plain text filtering does not identify all secrets.
 

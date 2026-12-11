@@ -88,7 +88,7 @@ test('late provider creation still opens after completed readiness signals', asy
   assert.equal(f.calls.length, 1)
 })
 
-test('startup uses the focused terminal directory and binds it as the source', async t => {
+test('startup uses the focused terminal directory and only a toolbar click binds its output', async t => {
   const f = setup(t, { openOnStartup: true })
   const terminal = new BaseTerminalTabComponent()
   terminal.session = { getWorkingDirectory: async () => os.tmpdir() }
@@ -96,7 +96,10 @@ test('startup uses the focused terminal directory and binds it as the source', a
   ready(f.config.ready$)
   ready(f.app.ready$)
   await flush()
-  assert.deepEqual(f.calls, [[path.resolve(os.tmpdir()), terminal]])
+  assert.deepEqual(f.calls, [[path.resolve(os.tmpdir()), undefined]])
+  f.provider.provide()[0].click()
+  await flush()
+  assert.deepEqual(f.calls[1], [path.resolve(os.tmpdir()), terminal])
 })
 
 test('a fixed directory takes priority without querying the terminal', async t => {
@@ -107,7 +110,7 @@ test('a fixed directory takes priority without querying the terminal', async t =
   ready(f.config.ready$)
   ready(f.app.ready$)
   await flush()
-  assert.deepEqual(f.calls, [[path.resolve(process.cwd()), terminal]])
+  assert.deepEqual(f.calls, [[path.resolve(process.cwd()), undefined]])
 })
 
 test('a failed terminal directory lookup falls back to the home directory', async t => {
@@ -118,7 +121,7 @@ test('a failed terminal directory lookup falls back to the home directory', asyn
   ready(f.config.ready$)
   ready(f.app.ready$)
   await flush()
-  assert.deepEqual(f.calls, [[path.resolve(os.homedir()), terminal]])
+  assert.deepEqual(f.calls, [[path.resolve(os.homedir()), undefined]])
 })
 
 test('startup does not replace an already visible sidebar', async t => {

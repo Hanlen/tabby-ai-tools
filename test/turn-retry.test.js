@@ -9,15 +9,20 @@ const ts = require('typescript')
 class Terminal {
   constructor () {
     this.title = 'project'
-    this.session = { output$: new Subject(), getWorkingDirectory: async () => '/project' }
+    this.session = { output$: new Subject(), closed$: new Subject(), getWorkingDirectory: async () => '/project' }
     this.sessionChanged$ = new Subject()
   }
+}
+class SplitTab {
+  constructor (...tabs) { this.tabs = tabs; this.focused = tabs[0] }
+  getAllTabs () { return this.tabs }
+  getFocusedTab () { return this.focused }
 }
 const originalLoad = Module._load
 const originalTsLoader = require.extensions['.ts']
 Module._load = function (request, parent, isMain) {
   if (request === '@angular/core') return { Injectable: () => target => target, Component: () => target => target, Input: () => () => {}, Output: () => () => {}, ViewChild: () => () => {}, EventEmitter: class {} }
-  if (request === 'tabby-core') return { ConfigService: class {}, SplitTabComponent: class {} }
+  if (request === 'tabby-core') return { ConfigService: class {}, SplitTabComponent: SplitTab }
   if (request === 'tabby-terminal') return { BaseTerminalTabComponent: Terminal }
   if (['./codex.service', './tab-tools', './agent-backend.service'].includes(request)) return {}
   if (request.endsWith('.pug') || request.endsWith('.css')) return ''
@@ -28,6 +33,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 }).outputText, filename)
 const { CodexPanelComponent } = require('../src/codex-panel.component.ts')
 const { CodexTerminalOutputService } = require('../src/terminal-output.service.ts')
+const { TabbyTabToolsService } = require('../src/tab-tools.ts')
 const { retryDeadline, retryDuration, isRateLimitError } = require('../src/turn-retry.ts')
 const { setLanguage, formatDateTime } = require('../src/i18n.ts')
 Module._load = originalLoad
@@ -36,7 +42,8 @@ require.extensions['.ts'] = originalTsLoader
 function fixture (t) {
   setLanguage('en')
   const terminal = new Terminal()
-  const output = new CodexTerminalOutputService({ tabs: [terminal] })
+  const app = { tabs: [terminal] }
+  const output = new CodexTerminalOutputService(app)
   const started = [], steered = [], interrupted = [], released = []
   const backend = { client: new EventEmitter(), setGoal: async () => {}, getGoal: async () => ({ status: 'active' }),
     startTurn: async (...args) => { started.push(args); return `turn-${started.length}` },
@@ -50,7 +57,7 @@ function fixture (t) {
   t.after(() => panel.ngOnDestroy())
   const event = (method, params = {}) => backend.client.emit('event', { method, params: { threadId: 'thread', ...params } })
   const retry = (error = { message: '429 Too Many Requests' }, turnId = panel.turnId) => event('error', { turnId, error, willRetry: true })
-  return { panel, terminal, output, started, steered, interrupted, released, backend, event, retry }
+  return { panel, terminal, app, output, started, steered, interrupted, released, backend, event, retry }
 }
 
 async function start (f) {
@@ -58,6 +65,99 @@ async function start (f) {
   f.panel.prompt = 'continue the workflow'
   await f.panel.send()
 }
+
+test('sending and continuing use only the explicitly bound live stream', async t => {
+  const f = fixture(t)
+  // An unrelated terminal can already be buffered by the tools, even with the same cwd.
+  f.output.watch(f.terminal)
+  t.after(() => f.output.unwatch(f.terminal))
+  f.panel.sourceTerminal = undefined
+  await f.panel.ngOnInit()
+  f.panel.prompt = 'unbound question'
+  await f.panel.send()
+  f.terminal.session.output$.next('private output from the only same-directory pane')
+  const complete = () => f.event('turn/completed', { turn: { id: f.panel.turnId, status: 'completed' } })
+  complete()
+  await f.panel.continueTask()
+  assert.deepEqual(f.started.map(args => args[4]), ['', ''])
+  complete()
+
+  const other = new Terminal()
+  f.app.tabs.push(other)
+  f.panel.bindSource(f.terminal)
+  other.session.output$.next('private output from a different pane')
+  f.terminal.session.output$.next('explicitly bound output')
+  f.panel.prompt = 'bound question'
+  await f.panel.send()
+  assert.match(f.started[2][4], /explicitly bound output/)
+  assert.doesNotMatch(f.started[2][4], /private output/)
+  complete()
+
+  const old = f.terminal.session
+  old.closed$.next()
+  f.terminal.session = other.session
+  f.terminal.sessionChanged$.next(other.session)
+  other.session.output$.next('private output after session replacement')
+  await f.panel.continueTask()
+  assert.equal(f.panel.sourceTerminal, undefined)
+  assert.equal(f.started[3][4], '')
+})
+
+test('a sidebar turn reads the focused pane without binding and keeps its scope through focus changes and steering', async t => {
+  const f = fixture(t)
+  const other = new Terminal()
+  const split = new SplitTab(f.terminal, other)
+  f.app.tabs = [split]
+  f.app.activeTab = split
+  f.app.tabsChanged$ = new Subject()
+  f.app.activeTabChange$ = new Subject()
+  for (const [terminal, prompt] of [[f.terminal, 'project$ '], [other, 'private$ ']]) {
+    terminal.session.open = true
+    terminal.frontend = { xterm: { buffer: { active: { length: 1, getLine: () => ({ translateToString: () => prompt }) } } } }
+  }
+  const tools = new TabbyTabToolsService(f.app, f.output)
+  t.after(() => tools.ngOnDestroy())
+  f.panel.tabTools = tools
+  f.panel.sourceTerminal = undefined
+  await f.panel.ngOnInit()
+
+  let toolId = 0
+  const call = (tool, args = {}) => new Promise((resolve, reject) => {
+    const id = ++toolId
+    f.backend.client.respond = (responseId, response) => {
+      assert.equal(responseId, id)
+      const text = response.contentItems[0].text
+      if (response.success) resolve(JSON.parse(text))
+      else reject(new Error(text))
+    }
+    f.backend.client.emit('event', { method: 'item/tool/call', id, params: {
+      threadId: 'thread', turnId: f.panel.turnId, namespace: 'tabby_tabs', tool, arguments: args,
+    } })
+  })
+
+  f.backend.setGoal = async () => { split.focused = other }
+  f.panel.prompt = 'read the shell prompt'
+  await f.panel.send()
+  const [first, second] = await call('list_tabs')
+  assert.deepEqual([first.outputScope, second.outputScope], ['bound', 'metadata'])
+  assert.equal((await call('read_tab', { tabId: first.id })).text, 'project$ ')
+  assert.equal((await call('read_tab', { tabId: second.id })).text, '')
+  assert.equal(f.started[0][4], '', 'the automatic selection does not attach terminal text to the prompt')
+  f.panel.prompt = 'continue in this turn'
+  await f.panel.send()
+  assert.equal(f.steered.length, 1)
+  assert.equal((await call('read_tab', { tabId: second.id })).text, '')
+
+  f.terminal.session = { ...f.terminal.session, output$: new Subject() }
+  f.terminal.sessionChanged$.next(f.terminal.session)
+  assert.equal((await call('read_tab', { tabId: first.id })).text, '')
+  f.event('turn/completed', { turn: { id: f.panel.turnId, status: 'completed' } })
+  assert.deepEqual((await call('list_tabs')).map(tab => tab.outputScope), ['metadata', 'metadata'])
+
+  await f.panel.continueTask()
+  assert.equal((await call('read_tab', { tabId: second.id })).text, 'private$ ')
+  assert.equal((await call('read_tab', { tabId: first.id })).text, '')
+})
 
 test('high-frequency echo stays in the bounded terminal buffer without steering or new model turns', async t => {
   const f = fixture(t)

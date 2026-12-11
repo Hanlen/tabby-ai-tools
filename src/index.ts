@@ -1,6 +1,7 @@
-import { NgModule } from '@angular/core'
-import { CommonModule } from '@angular/common'
+import { Inject, NgModule, OnDestroy } from '@angular/core'
+import { CommonModule, DOCUMENT } from '@angular/common'
 import { FormsModule } from '@angular/forms'
+import { combineLatest, Subscription } from 'rxjs'
 import TabbyCoreModule, { ConfigProvider, ToolbarButtonProvider } from 'tabby-core'
 import { SettingsTabProvider } from 'tabby-settings'
 import { CodexConfigProvider } from './config'
@@ -49,6 +50,26 @@ import { WorkBuddyLoginService } from './workbuddy-login.service'
     { provide: SettingsTabProvider, useClass: CodexSettingsTabProvider, multi: true },
   ],
 })
-export default class CodexAgentModule {
-  constructor (runtime: CodexRuntimeService, schedules: ScheduledTasksService, i18n: AgentI18nService, mcp: McpService) { i18n.start(); runtime.start(); schedules.start(); void mcp.start() }
+export default class CodexAgentModule implements OnDestroy {
+  private readonly robotStyle: HTMLStyleElement
+  private readonly scheduleStatus: Subscription
+
+  constructor (runtime: CodexRuntimeService, schedules: ScheduledTasksService, i18n: AgentI18nService, mcp: McpService, @Inject(DOCUMENT) private document: Document) {
+    this.robotStyle = document.createElement('style')
+    this.robotStyle.textContent = require('./robot-icon.css')
+    document.head.appendChild(this.robotStyle)
+    this.scheduleStatus = combineLatest([schedules.running$, schedules.approvals$]).subscribe(([running, approval]) => {
+      document.documentElement.classList.toggle('tabby-ai-schedule-running', running && !approval)
+    })
+    i18n.start()
+    runtime.start()
+    schedules.start()
+    void mcp.start()
+  }
+
+  ngOnDestroy (): void {
+    this.scheduleStatus.unsubscribe()
+    this.document.documentElement.classList.remove('tabby-ai-schedule-running')
+    this.robotStyle.remove()
+  }
 }

@@ -7,7 +7,10 @@ const ts = require('typescript')
 const originalLoad = Module._load
 const originalTsLoader = require.extensions['.ts']
 Module._load = function (request, parent, isMain) {
-  if (request === '@angular/core') return { Injectable: () => target => target }
+  if (request === '@angular/core') return { Injectable: () => target => target, Component: () => target => target,
+    Input: () => () => {}, Output: () => () => {}, ViewChild: () => () => {}, EventEmitter: class {} }
+  if (['tabby-core', 'tabby-terminal', './terminal-output.service', './agent-backend.service'].includes(request)) return { ConfigProvider: class {} }
+  if (request.endsWith('.pug') || request.endsWith('.css')) return ''
   if (request === './tab-tools') return { TAB_TOOLS: [{ type: 'namespace', name: 'tabby_tabs', tools: [] }] }
   return originalLoad.call(this, request, parent, isMain)
 }
@@ -17,6 +20,8 @@ require.extensions['.ts'] = (module, filename) => {
   module._compile(output, filename)
 }
 const { CodexService } = require('../src/codex.service.ts')
+const { CodexPanelComponent } = require('../src/codex-panel.component.ts')
+const { CodexConfigProvider } = require('../src/config.ts')
 Module._load = originalLoad
 require.extensions['.ts'] = originalTsLoader
 
@@ -40,7 +45,7 @@ test('old threads are upgraded and new threads retain Tabby tools on resume', as
   assert.equal(calls[0].params.dynamicTools[1].name, 'tabby_tasks')
   assert.ok(calls[0].params.dynamicTools[1].tools.some(tool => tool.name === 'scheduled_task_create'))
   assert.equal(settings.tabToolThreads['/project'], 'tool-thread')
-  assert.equal(persistedVersions['tool-thread'], 6)
+  assert.equal(persistedVersions['tool-thread'], 8)
   assert.equal(await service.openThread('/project', settings, 'tool-thread'), 'tool-thread')
   assert.equal(calls[1].method, 'thread/resume')
   assert.equal(calls[1].params.excludeTurns, true)
@@ -62,6 +67,26 @@ test('a saved thread without a rollout is replaced without starting inference', 
   assert.equal(calls[1].params.model, 'chosen')
   assert.equal(calls[1].params.dynamicTools[0].name, 'tabby_tabs')
   assert.equal(settings.tabToolThreads['/project'], 'replacement')
+})
+
+test('CLI upgrade retains persisted thread IDs and only recreates a known unsent conversation', async () => {
+  const service = new CodexService(), calls = []
+  const settings = { model: 'chosen', approvalPolicy: 'never', sandbox: 'read-only' }
+  let freshId = 'empty'
+  service.client.request = async (method, params) => {
+    calls.push(method)
+    if (method === 'thread/start') return { thread: { id: freshId } }
+    assert.equal(method, 'thread/resume')
+    if (params.threadId === 'persisted') return { thread: { id: 'persisted' } }
+    throw new Error('no rollout found for thread id ' + params.threadId)
+  }
+  assert.equal(await service.openThread('/project', settings), 'empty')
+  service.client.generation++
+  assert.equal(await service.resumeExistingThread('persisted', '/project', settings, true), 'persisted')
+  await assert.rejects(service.resumeExistingThread('unknown', '/project', settings, true), /no rollout/)
+  freshId = 'replacement'
+  assert.equal(await service.resumeExistingThread('empty', '/project', settings, true), 'replacement')
+  assert.deepEqual(calls, ['thread/start', 'thread/resume', 'thread/resume', 'thread/resume', 'thread/start'])
 })
 
 test('resume errors never replace a thread with recoverable context or unrelated failures', async () => {
@@ -262,18 +287,35 @@ test('selected reasoning effort reaches new threads, resumed threads and subsequ
   assert.equal(calls[2].params.summary, 'auto')
 })
 
-test('full access and user approval are passed to the next turn', async () => {
+test('the Codex sidebar passes its selected model, thinking level and default permissions to the next turn', async () => {
   const service = new CodexService()
-  let params
-  service.client.request = async (method, value) => {
+  const calls = []
+  service.client.request = async (method, params) => {
+    calls.push({ method, params })
+    if (method === 'account/read') return { account: { type: 'chatgpt' }, requiresOpenaiAuth: true }
+    if (method === 'model/list') return { data: [{ model: 'chosen-model', displayName: 'Chosen', defaultReasoningEffort: 'medium',
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }] }
     assert.equal(method, 'turn/start')
-    params = value
-    return { turn: { id: 'turn-1' } }
+    return { turn: { id: 'next-turn' } }
   }
-  await service.startTurn('thread-1', 'Do a task', '/project', {
-    sandbox: 'danger-full-access', approvalPolicy: 'on-request', model: '',
-  })
-  assert.deepEqual(params.sandboxPolicy, { type: 'dangerFullAccess' })
+  const settings = new CodexConfigProvider().defaults.codexAgent
+  const panel = new CodexPanelComponent({ store: { codexAgent: settings }, save: async () => {} }, service,
+    { run: fn => fn() }, {}, {})
+  panel.loading = false
+  panel.threadId = 'existing-thread'
+  panel.prompt = '/model chosen-model'
+  await panel.send()
+  assert.equal(settings.model, 'chosen-model')
+  assert.equal(settings.reasoningEffort, '')
+  await panel.openModelPicker()
+  await panel.selectReasoningEffort('high')
+  assert.equal(calls.some(call => call.method === 'turn/start'), false)
+  await service.startTurn(panel.threadId, 'Do a task', '/project', panel.settings)
+  const { params } = calls.at(-1)
+  assert.equal(params.threadId, 'existing-thread')
+  assert.equal(params.model, 'chosen-model')
+  assert.equal(params.effort, 'high')
+  assert.deepEqual(params.sandboxPolicy, { type: 'workspaceWrite', writableRoots: ['/project'], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false })
   assert.equal(params.approvalPolicy, 'on-request')
 })
 
@@ -361,7 +403,7 @@ test('resuming a pre-capabilities thread preserves context and upgrades tools wi
   assert.equal(saved.get('upgraded').context.messages[0].content, transcript[0].content)
   assert.ok(saved.get('upgraded').context.messages.some(m => m.content === 'Server is running'))
   assert.equal(saved.get('upgraded').goalPending, true)
-  assert.equal(settings.tabToolVersions.upgraded, 6)
+  assert.equal(settings.tabToolVersions.upgraded, 8)
   assert.equal(settings.tabToolThreads['/project'], 'upgraded')
   assert.equal(calls.some(c => c.method === 'turn/start'), false)
   const start = calls.find(c => c.method === 'thread/start')
@@ -383,7 +425,7 @@ test('recovered process resumes the same private thread only for a new explicit 
     calls.push({ method, params })
     return method === 'turn/start' ? { turn: { id: 'explicit-new-turn' } } : { thread: { id: 'original', status: { type: 'idle' } } }
   }
-  const settings = { model: 'chosen-model', reasoningEffort: 'high', approvalPolicy: 'on-request', sandbox: 'read-only', tabToolVersions: { original: 6 } }
+  const settings = { model: 'chosen-model', reasoningEffort: 'high', approvalPolicy: 'on-request', sandbox: 'read-only', tabToolVersions: { original: 8 } }
   service.client.generation = 1
   await service.resumeThread('original', '/project', settings)
   calls.length = 0

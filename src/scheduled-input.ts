@@ -12,7 +12,7 @@ interface DecisionPorts {
   call: (name: string, args: any, context: TabToolContext) => Promise<any>
 }
 
-const lookupTools = new Set(['get_capabilities', 'read_skill', 'list_profiles', 'get_profile', 'list_commands', 'list_hotkeys', 'read_config', 'list_tabs', 'read_tab', 'read_window', 'get_command_result'])
+const lookupTools = new Set(['get_capabilities', 'read_skill', 'list_profiles', 'get_profile', 'list_commands', 'list_hotkeys', 'read_config', 'list_tabs', 'read_tab', 'read_window', 'get_command_result', 'terminal_task_list', 'terminal_task_read'])
 
 /** Ask the task's model to choose from evidence, with a separate read-only context. */
 export async function resolveScheduledInput (backend: AgentBackend, task: ScheduledTask, questions: UserQuestion[], ports: DecisionPorts): Promise<{ answers: Record<string, { answers: string[] }> }> {

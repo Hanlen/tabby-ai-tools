@@ -5,17 +5,19 @@ import * as path from 'path'
 import { Readable } from 'stream'
 import { CliSelectorUnavailableError, codexExecutableCandidates, codexEnvironment, environmentValue, executableEnvironment, executableFile, ExecutableContext, normalizeExecutable, resolveCodexExecutable } from './codex-executable'
 import { packageManagerDirectories } from './codex-prefix'
-import { newestCodexExecutable } from './codex-version'
+import { selectCodexVersion, VersionSelection } from './codex-version'
 import { checkCodexInstallation, codexCompanions, CodexInstallationError, CodexCapabilities } from './codex-installation'
 
 export interface CodexLaunch {
   executable: string
   env: NodeJS.ProcessEnv
   companions?: string[]
+  versionSelection?: VersionSelection
 }
 
 export interface DiscoveryContext extends ExecutableContext, CodexCapabilities {
   onInvalidExecutable?: (configured: string) => void
+  onVersionSelection?: (selection: VersionSelection) => void
   excludedExecutables?: ReadonlySet<string>
   signal?: AbortSignal
   shellTimeoutMs?: number
@@ -244,11 +246,21 @@ export async function resolveCodexLaunch (configured: string, context: Discovery
   let executable: string | undefined
   let originalError: Error | undefined
   const companions = new Map<string, string[]>()
+  let versionSelection: VersionSelection = { candidates: [] }
   const validateWindowsCandidate = (file: string, version: Parameters<typeof codexCompanions>[1]): void => {
     if (context.excludedExecutables?.has(file)) throw new CodexInstallationError(file, file, 'rejected after a confirmed installation failure; rescanned once')
     const required = codexCompanions(file, version, resolution)
     checkCodexInstallation(file, required, resolution)
     companions.set(file, required)
+  }
+  const selectWindows = async (files: string[]): Promise<string> => {
+    const fresh = files.filter(file => !versionSelection.candidates.some(candidate => candidate.executable === file))
+    const selection = await selectCodexVersion(fresh, env, { ...context, cwd, validateCandidate: validateWindowsCandidate })
+    versionSelection = { candidates: [...versionSelection.candidates, ...selection.candidates], selected: selection.selected }
+    if (fresh.length) context.onVersionSelection?.(versionSelection)
+    if (selection.selected) return selection.selected.executable
+    const rejected = selection.candidates.map(candidate => candidate.rejection).filter(Boolean)
+    throw Object.assign(new Error(`No complete Codex installation is available.\n${rejected.join('\n')}`), { installationFailure: true })
   }
   try {
     if (windows) {
@@ -268,9 +280,7 @@ export async function resolveCodexLaunch (configured: string, context: Discovery
         }
       }
       if (!candidates.length) throw discoveryError
-      executable = await newestCodexExecutable(candidates, env, { ...context, cwd,
-        validateCandidate: validateWindowsCandidate,
-      })
+      executable = await selectWindows(candidates)
       checkCancelled(context.signal)
     } else executable = resolveCodexExecutable(configured, { ...resolution, env })
   } catch (error: any) {
@@ -282,7 +292,8 @@ export async function resolveCodexLaunch (configured: string, context: Discovery
     if (!automatic || !supported) throw error
     originalError = error
   }
-  if (!supported || (windows && executable)) return { ...launchEnvironment(executable!, env, platform), companions: companions.get(executable!) }
+  if (!supported) return launchEnvironment(executable!, env, platform)
+  if (windows && executable) return { ...launchEnvironment(executable, env, platform), companions: companions.get(executable), versionSelection }
 
   const missingNode = async (selected: string): Promise<boolean> => {
     const launch = launchEnvironment(selected, env, platform)
@@ -312,17 +323,24 @@ export async function resolveCodexLaunch (configured: string, context: Discovery
   // Validate only this candidate. Never re-enter automatic Windows scanning or
   // CODEX_INSTALL_DIR while iterating fallback directories.
   const select = async (candidates: string[]): Promise<string | undefined> => {
+    const windowsCandidates: string[] = []
     for (const directory of candidates) {
       checkCancelled(context.signal)
       for (const name of windows ? ['codex.exe', 'codex.cmd'] : ['codex']) {
         const filename = paths.resolve(cwd, directory, name)
         try {
           executableFile(filename, resolution)
-          if (windows) await newestCodexExecutable([filename], env, { ...context, cwd, validateCandidate: validateWindowsCandidate })
-          return filename
+          if (!windows) return filename
+          if (!versionSelection.candidates.some(candidate => candidate.executable === filename)) windowsCandidates.push(filename)
         } catch (error: any) {
           reasons.push(`${filename}: ${error.code || error.message}`)
         }
+      }
+    }
+    if (windowsCandidates.length) {
+      try { return await selectWindows(windowsCandidates) } catch (error: any) {
+        checkCancelled(context.signal)
+        reasons.push(error.message)
       }
     }
     return undefined
@@ -364,5 +382,5 @@ export async function resolveCodexLaunch (configured: string, context: Discovery
   }
   checkCancelled(context.signal)
   if (context.excludedExecutables?.has(executable)) throw new CodexInstallationError(executable, executable, 'rejected after a confirmed installation failure; configured CLI remains pinned')
-  return windows ? { ...launch, companions: companions.get(executable) } : launch
+  return windows ? { ...launch, companions: companions.get(executable), versionSelection } : launch
 }

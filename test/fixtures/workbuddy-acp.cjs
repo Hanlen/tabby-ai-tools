@@ -22,7 +22,10 @@ const captured = {
 const systemPromptIndex = captured.args.indexOf('--system-prompt-file')
 if (systemPromptIndex >= 0) {
   const filename = captured.args[systemPromptIndex + 1]
-  captured.systemIncludesInstructions = fs.readFileSync(filename, 'utf8').includes('Use the tabby MCP tools for Tabby terminal operations.')
+  const system = fs.readFileSync(filename, 'utf8')
+  captured.systemIncludesInstructions = system.includes('Use the tabby MCP tools for Tabby terminal operations.')
+  captured.systemRequestsFinalAnswer = system.includes('When the user\'s task ends, give a final answer')
+  captured.reporting = system.startsWith('Give the user a final answer in their language for the entire task')
   captured.systemMode = fs.statSync(filename).mode & 0o777
 }
 const save = () => fs.writeFileSync(captureFile, JSON.stringify(captured, null, 2))
@@ -86,6 +89,7 @@ const rl = readline.createInterface({ input: process.stdin })
 let promptId
 let promptSessionId
 let pendingPermissions = 0
+let permissionChecks = scenario.permissionChecks
 
 async function callTabbyMcp (name, args) {
   const headers = { 'Content-Type': 'application/json', ...Object.fromEntries((tabbyMcp.headers || []).map(h => [h.name, h.value])) }
@@ -103,8 +107,13 @@ rl.on('line', async line => {
   if (!msg.method) {
     captured.clientReplies.push(msg)
     save()
-    if (scenario.permissionChecks && typeof msg.id === 'string' && msg.id.startsWith('perm-')) {
-      const check = scenario.permissionChecks.find(item => item.id === msg.id)
+    if (msg.id === 'report-permission') {
+      if (scenario.reportReply) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: promptSessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: scenario.reportReply } } } })
+      send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 } } })
+      return
+    }
+    if (permissionChecks && typeof msg.id === 'string' && msg.id.startsWith('perm-')) {
+      const check = permissionChecks.find(item => item.id === msg.id)
       if (check?.mcpCall && msg.result?.outcome?.outcome === 'selected') {
         const mcpReply = await callTabbyMcp(check.mcpCall.name, check.mcpCall.arguments)
         captured.mcpReplies = captured.mcpReplies || []
@@ -113,7 +122,8 @@ rl.on('line', async line => {
       }
       pendingPermissions--
       if (pendingPermissions === 0) {
-        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: promptSessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: scenario.reply || 'Permission flow done.' } } } })
+        const reply = scenario.reply ?? '## Task result\n\nPermission flow done.'
+        if (reply) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: promptSessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } } })
         send({ jsonrpc: '2.0', id: promptId, result: { stopReason: scenario.stopReason || 'end_turn', ...(scenario.usage ? { usage: scenario.usage } : {}) } })
       }
     }
@@ -202,6 +212,14 @@ rl.on('line', async line => {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'Internal error', data: scenario.promptError } })
       return
     }
+    if (captured.reporting) {
+      send({ jsonrpc: '2.0', id: 'report-permission', method: 'session/request_permission', params: {
+        sessionId: promptSessionId,
+        toolCall: { name: 'mcp__tabby__read_tab', kind: 'other' },
+        options: [{ optionId: 'allow', kind: 'allow_once' }],
+      } })
+      return
+    }
     if (scenario.hangPrompt) return
     if (scenario.callToolAndHang && tabbyMcp) {
       callTabbyMcp(scenario.callToolAndHang.name, scenario.callToolAndHang.arguments).then(reply => {
@@ -213,9 +231,13 @@ rl.on('line', async line => {
     if (scenario.crossSessionUpdate) {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'other-session-id', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'foreign session text' } } } })
     }
-    if (scenario.permissionChecks) {
-      pendingPermissions = scenario.permissionChecks.length
-      for (const check of scenario.permissionChecks) {
+    if (scenario.goalContinuationChecks && msg.params.prompt[0].text.includes('The current goal is still active. Continue from the latest observed results')) {
+      permissionChecks = scenario.goalContinuationChecks
+    }
+    if (permissionChecks) {
+      if (scenario.preamble) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: scenario.preamble } } } })
+      pendingPermissions = permissionChecks.length
+      for (const check of permissionChecks) {
         send({
           jsonrpc: '2.0',
           id: check.id,
@@ -231,6 +253,9 @@ rl.on('line', async line => {
         })
       }
       return
+    }
+    for (const update of scenario.contextUpdates || []) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'usage_update', ...update } } })
     }
     send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking...' } } } })
     send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: scenario.reply || 'WorkBuddy ACP reply' } } } })

@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import { ApiProfile, apiKeySource, apiPath, usesResponsesApi, isKimiProvider, kimiAlwaysThinks } from './agent-types'
+import { ApiProfile, ModelContextUsage, apiKeySource, apiPath, usesResponsesApi, isKimiProvider, kimiAlwaysThinks } from './agent-types'
 import { apiUrl, streamApi } from './api-transport'
 import { modelReasoningEfforts } from './model-reasoning'
 import { anthropicAttachment, attachmentCaption, attachmentDataUrl, attachmentText, messageAttachments, ModelAttachment } from './model-attachments'
@@ -17,6 +17,9 @@ export interface ToolResult { id: string; result: string; error?: boolean }
 export interface StreamProgress { phase: 'thinking' | 'tools'; receivedChars: number; delta?: string }
 export interface ModelResult {
   text: string
+  needsTaskReport?: boolean
+  goalUpdateDenied?: boolean
+  toolCompleted?: boolean
   messages: any[]
   tools: ModelToolCall[]
   inputTokens: number
@@ -56,7 +59,7 @@ export class ApiProviderAdapter {
     return results.map(result => ({ role: 'tool', tool_call_id: result.id, content: result.result }))
   }
 
-  async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (totalTokens: number) => void): Promise<ModelResult> {
+  async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (totalTokens: number) => void, _onContext?: (usage: ModelContextUsage) => void): Promise<ModelResult> {
     messages = messages.map(message => this.wireMessage(message))
     const p = this.profile
     const openai = usesResponsesApi(p)

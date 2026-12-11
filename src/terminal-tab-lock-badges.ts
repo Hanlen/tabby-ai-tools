@@ -6,51 +6,51 @@ const SVG_NS = 'http://www.w3.org/2000/svg'
 
 export class TerminalTabLockBadges {
   private readonly badges = new Map<BaseTabComponent, SVGSVGElement>()
-  private readonly stopLanguageUpdates = onLanguageChange(() => {
-    for (const badge of this.badges.values()) badge.setAttribute('aria-label', translate('AI 正在控制终端输入'))
-  })
   private style?: HTMLStyleElement
+  private container: Element | null = null
+  private strip: Element | null = null
   private observer?: MutationObserver
   private queued = false
   private destroyed = false
+  private readonly stopLanguageUpdates = onLanguageChange(() => {
+    for (const badge of this.badges.values()) badge.setAttribute('aria-label', translate('AI 正在控制终端输入'))
+  })
 
-  constructor (private tabs: () => BaseTabComponent[], private lockedPanes: () => Iterable<BaseTabComponent>) {}
+  constructor (private tabs: () => readonly BaseTabComponent[], private lockedPanes: () => Iterable<BaseTabComponent>) {}
 
   refresh (): void {
     if (this.queued || this.destroyed || typeof document === 'undefined') return
+    const doc = document
     this.queued = true
     queueMicrotask(() => {
       this.queued = false
-      if (!this.destroyed) this.render()
+      if (!this.destroyed) this.render(doc)
     })
   }
 
-  private render (): void {
+  private render (doc: Document): void {
     const tabs = this.tabs()
     const locked = new Set(Array.from(this.lockedPanes(), pane => pane.topmostParent ?? pane).filter(tab => tabs.includes(tab)))
-    this.observer?.disconnect()
     for (const [tab, badge] of this.badges) {
-      if (locked.has(tab)) continue
-      badge.remove()
-      this.badges.delete(tab)
+      if (!locked.has(tab)) {
+        badge.remove()
+        this.badges.delete(tab)
+      }
     }
-    if (!locked.size) return
+    if (!locked.size) {
+      this.observe(null, null)
+      return
+    }
 
-    // The host can recreate or reorder headers independently of the pane locks.
-    const strip = document.querySelector('app-root .tab-bar > .tabs')
-    const bar = strip?.parentElement
-    const container = bar?.parentElement ??
-      document.querySelector('app-root > .content, app-root > .window > .content, app-root .codex-agent-workspace > .content') ??
-      document.querySelector('app-root')
-    const Observer = document.defaultView?.MutationObserver
-    if (Observer) {
-      this.observer ??= new Observer(() => this.refresh())
-      if (container) this.observer.observe(container, { childList: true })
-      if (bar) this.observer.observe(bar, { childList: true })
-      if (strip) this.observer.observe(strip, { childList: true, subtree: true, attributeFilter: ['class'] })
-    }
+    const strip = doc.querySelector?.('app-root .tab-bar > .tabs') ?? null
+    const container = strip?.parentElement?.parentElement ??
+      doc.querySelector?.('app-root > .content, app-root > .window > .content, app-root .codex-agent-workspace > .content') ??
+      doc.querySelector?.('app-root') ?? null
+    this.observe(container, strip)
     if (!strip || strip.querySelector('.cdk-drag-placeholder')) return
-    const headers = strip.querySelectorAll(':scope > tab-header')
+
+    // Tabby renders a header for each top-level tab in app.tabs order.
+    const headers = Array.from(strip.querySelectorAll(':scope > tab-header'))
     if (headers.length !== tabs.length) return
     for (const [index, tab] of tabs.entries()) {
       if (!locked.has(tab)) continue
@@ -59,8 +59,20 @@ export class TerminalTabLockBadges {
       if (!name) continue
       const badge = this.badges.get(tab) ?? this.createBadge(header.ownerDocument)
       this.badges.set(tab, badge)
-      if (badge.nextElementSibling !== name) header.insertBefore(badge, name)
+      if (badge.parentElement !== header || badge.nextElementSibling !== name) header.insertBefore(badge, name)
     }
+  }
+
+  private observe (container: Element | null, strip: Element | null): void {
+    if (container === this.container && strip === this.strip) return
+    this.observer?.disconnect()
+    this.container = container
+    this.strip = strip
+    const Observer = container?.ownerDocument.defaultView?.MutationObserver
+    this.observer = Observer ? new Observer(() => this.refresh()) : undefined
+    if (container) this.observer?.observe(container, { childList: true })
+    if (strip?.parentElement) this.observer?.observe(strip.parentElement, { childList: true })
+    if (strip) this.observer?.observe(strip, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
   }
 
   private createBadge (doc: Document): SVGSVGElement {
@@ -86,8 +98,8 @@ export class TerminalTabLockBadges {
 
   destroy (): void {
     this.destroyed = true
-    this.observer?.disconnect()
     this.stopLanguageUpdates()
+    this.observe(null, null)
     for (const badge of this.badges.values()) badge.remove()
     this.badges.clear()
     this.style?.remove()

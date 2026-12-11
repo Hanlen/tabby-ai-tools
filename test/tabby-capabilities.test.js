@@ -24,7 +24,7 @@ class CommandProvider {}
 class ToolbarButtonProvider {}
 class TabContextMenuItemProvider {}
 const core = { SplitTabComponent: Split, CommandProvider, ToolbarButtonProvider, TabContextMenuItemProvider,
-  Command: { fromToolbarButton: button => ({ label: button.title, run: button.click }), fromMenuItem: item => ({ label: item.label, run: item.click }) } }
+  Command: { fromToolbarButton: button => ({ label: button.title, icon: button.icon, run: button.click }), fromMenuItem: item => ({ label: item.label, run: item.click }) } }
 const load = Module._load, tsLoader = require.extensions['.ts']
 Module._load = function (request, parent, isMain) {
   if (request === '@angular/core') return { Injectable: () => target => target }
@@ -38,7 +38,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 }).outputText, filename)
 const { TabbyCapabilitiesService } = require('../src/tabby-capabilities.service.ts')
 const { TabbyTabToolsService, TAB_TOOLS } = require('../src/tab-tools.ts')
-const { TABBY_MUTATIONS } = require('../src/tabby-operations.ts')
+const { TABBY_MUTATIONS, TERMINAL_CONTEXT_TOOLBAR_ICON } = require('../src/tabby-operations.ts')
 Module._load = load
 require.extensions['.ts'] = tsLoader
 
@@ -57,7 +57,10 @@ function fixture () {
   const providers = new Map([
     [SettingsTabProvider, [{ id: 'hotkeys', title: 'Hotkeys' }]],
     [CommandProvider, [{ provide: async () => [{ id: 'search', label: 'Search', run: async () => counters.ran++ }] }]],
-    [ToolbarButtonProvider, [{ provide: () => [{ title: 'Settings', click: () => counters.ran++ }] }]],
+    [ToolbarButtonProvider, [{ provide: () => [
+      { title: 'Settings', click: () => counters.ran++ },
+      { title: 'AI Tools', icon: `<svg class="${TERMINAL_CONTEXT_TOOLBAR_ICON}"></svg>`, click: () => assert.fail('models cannot bind via a command') },
+    ] }]],
     [TabContextMenuItemProvider, [{ getItems: async () => [{ label: 'SSH', submenu: [{ label: 'SFTP', click: () => counters.ran++ }] }, { label: 'Disabled', enabled: false, click: () => { throw new Error('disabled') } }] }]],
   ])
   const config = { store: { terminal: { fontSize: 14, password: 'secret' }, hotkeys: { search: ['Ctrl-F'] }, codexAgent: { sandbox: 'read-only' } },

@@ -4,6 +4,7 @@ import type { CodexModel, SavedSession, SessionPage, ThreadConfiguration } from 
 import type { AgentInstructions } from './agent-instructions'
 import type { NativeSessionSpace } from './session-space'
 import type { ModelAttachment } from './model-attachments'
+import type { CodexCliStatus } from './codex-client'
 
 export type ApiProvider = 'openai' | 'deepseek' | 'glm' | 'kimi' | 'kimi-coding' | 'bailian-coding' | 'claude' | 'custom'
 export type ApiKeySource = 'direct' | 'environment' | 'vault' | 'none'
@@ -48,6 +49,15 @@ export function apiKeySource (profile: ApiProfile): ApiKeySource {
   return profile.keySource || (profile.useVault ? 'vault' : 'environment')
 }
 
+export interface ModelContextUsage {
+  usedTokens: number
+  windowTokens: number | null
+}
+
+export function tokenCount (value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
 export interface AgentContext {
   sourceSpace?: string
   sourceThreadId: string
@@ -62,6 +72,9 @@ export interface AgentContext {
 /** Transitional UI port. Provider HTTP adapters never depend on this event shape. */
 export interface AgentClient extends EventEmitter {
   readonly isConnected: boolean
+  readonly codexCliStatus?: CodexCliStatus
+  addUpgradeGuard?(isIdle: () => boolean): () => void
+  holdConnection?(): () => void
   request(method: string, params?: any): Promise<any>
   respond(id: number, result: any): void
   respondError(id: number, message: string): void
@@ -84,7 +97,8 @@ export interface AgentBackend {
   signOut?(): Promise<void>
   openThread(cwd: string, settings: AgentSettings, savedId?: string, onRecovery?: (notice: SessionRecoveryNotice) => void): Promise<string>
   resumeThread(threadId: string, cwd: string, settings: AgentSettings): Promise<string>
-  resumeExistingThread?(threadId: string, cwd: string, settings: AgentSettings): Promise<string>
+  resumeExistingThread?(threadId: string, cwd: string, settings: AgentSettings, replaceEmptyAfterUpgrade?: boolean): Promise<string>
+  isUnsubmittedThread?(threadId: string): boolean
   listSessions(cwd: string, cursor?: string | null): Promise<SessionPage>
   listModels(): Promise<CodexModel[]>
   exportContext?(threadId: string): Promise<AgentContext>

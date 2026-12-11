@@ -41,7 +41,8 @@ async function fixture (t, scenario = {}, overrides = {}) {
   const agent = new AntigravityAgent(antigravityProfile(settings), store, executable)
   t.after(() => agent.close())
   const capture = () => JSON.parse(fs.readFileSync(path.join(root, 'capture.json'), 'utf8'))
-  return { root, executable, settings, store, agent, capture }
+  const promptCount = () => fs.readFileSync(path.join(root, 'prompts.log'), 'utf8').trimEnd().split('\n').length
+  return { root, executable, settings, store, agent, capture, promptCount }
 }
 
 const done = agent => new Promise(resolve => {
@@ -159,6 +160,30 @@ test('Antigravity connects and sends a turn with the CLI defaults when model set
   assert.equal((await result).status, 'completed')
   assert.deepEqual(f.capture().calls.map(call => call.method), ['initialize', 'session/new', 'session/prompt'])
   assert.match(f.capture().prompts[0].prompt[0].text, /Use provider default/)
+})
+
+test('Antigravity streams only valid current-session context snapshots independently of prompt totals', async t => {
+  const f = await fixture(t, { contextUpdates: [
+    { used: 6000, size: 100000 }, { used: 1200, size: 200000 },
+    { sessionId: 'foreign-session', used: 10, size: 20000 }, { used: '60000', size: 80000 },
+  ] })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  const snapshots = []
+  f.agent.on('event', event => {
+    const usage = event.method === 'thread/tokenUsage/updated' && event.params.tokenUsage
+    if (usage?.last) snapshots.push([usage.last.totalTokens, usage.modelContextWindow, usage.total.totalTokens])
+  })
+  const completed = done(f.agent)
+  await f.agent.startTurn(id, 'Context snapshot', f.root, f.settings)
+  assert.equal((await completed).status, 'completed')
+  assert.deepEqual(snapshots, [[6000, 100000, 0], [1200, 200000, 0], [1200, 200000, 42]])
+  const resumed = new AntigravityAgent(antigravityProfile(f.settings), f.store, f.executable)
+  t.after(() => resumed.close())
+  await resumed.connect(f.settings)
+  await resumed.resumeThread(id, f.root, f.settings)
+  assert.deepEqual((await resumed.request('thread/read', { threadId: id })).thread.tokenUsage,
+    { last: { totalTokens: 1200 }, modelContextWindow: 200000, total: { totalTokens: 42 } })
 })
 
 test('Antigravity handshake succeeds when logged out, but activation and model discovery require authentication', async t => {
@@ -295,6 +320,109 @@ test('Antigravity still enforces Tabby approval policy when a Tabby mutation MCP
   assert.ok(captured.args.includes('--dangerously-skip-permissions'))
   assert.equal(captured.mcpReplies[0].reply.result.isError, true)
   assert.match(captured.mcpReplies[0].reply.result.content[0].text, /用户拒绝/)
+})
+
+test('Antigravity accepts a qualified Tabby MCP goal permission and completes a greeting in one prompt', { timeout: 10000 }, async t => {
+  const f = await fixture(t, {
+    reply: 'Hi!',
+    permissionChecks: [
+      { id: 'perm-native', toolCall: { kind: 'execute', title: 'mcp(tabby/agent_goal_update)' } },
+      { id: 'perm-other-mcp', toolCall: { name: 'mcp(other/agent_goal_update)', title: 'mcp(tabby/agent_goal_update)' } },
+      { id: 'perm-title', toolCall: { kind: 'other', title: 'mcp(tabby/read_tab)' } },
+      {
+        id: 'perm-goal', toolCall: { name: 'mcp(tabby/agent_goal_update)', kind: 'other' },
+        mcpCall: { name: 'agent_goal_update', arguments: { status: 'complete', evidence: 'Replied to the greeting' } },
+      },
+    ],
+  }, { sandbox: 'read-only' })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  await f.agent.setGoal(id, 'hi', 0)
+  const result = done(f.agent)
+  await f.agent.startTurn(id, 'hi', f.root, f.settings)
+  assert.equal((await result).status, 'completed')
+  assert.equal((await f.agent.getGoal(id)).status, 'complete')
+  assert.equal(f.promptCount(), 1)
+  assert.deepEqual(f.capture().clientReplies.map(reply => [reply.id, reply.result.outcome.outcome]), [
+    ['perm-native', 'cancelled'], ['perm-other-mcp', 'cancelled'], ['perm-title', 'selected'], ['perm-goal', 'selected'],
+  ])
+})
+
+test('Antigravity stops on an ACP goal permission denial and preserves native history for the next explicit message', { timeout: 10000 }, async t => {
+  const f = await fixture(t, {
+    reply: 'Hi! The goal update was denied.',
+    permissionChecks: [{
+      id: 'perm-goal', toolCall: { name: 'mcp_tabby_agent_goal_update', kind: 'other' },
+      options: [{ kind: 'reject_once', optionId: 'deny' }],
+    }],
+  })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  await f.agent.setGoal(id, 'hi', 0)
+  const result = done(f.agent)
+  await f.agent.startTurn(id, 'hi', f.root, f.settings)
+  const failed = await result
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.terminationReason, 'unfinished')
+  assert.match(failed.error.message, /agent_goal_update/)
+  assert.equal((await f.agent.getGoal(id)).status, 'blocked')
+  assert.equal(f.promptCount(), 1)
+  assert.equal(f.capture().clientReplies[0].result.outcome.outcome, 'cancelled')
+  const session = await f.store.load(id)
+  assert.equal(session.antigravitySession.id, 'agy-session-1')
+  assert.ok(session.messages.some(message => message.content === 'Hi! The goal update was denied.'))
+  assert.ok(session.messages.every(message => !String(message.content).includes('The current goal is still active.')))
+
+  await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ reply: 'Next message answered.' }))
+  const next = done(f.agent)
+  await f.agent.startTurn(id, 'Next explicit message', f.root, f.settings)
+  assert.equal((await next).status, 'completed')
+  assert.equal(f.promptCount(), 2)
+  const capture = f.capture()
+  assert.equal(capture.calls.find(call => call.method === 'session/load').params.sessionId, session.antigravitySession.id)
+  assert.ok(!capture.prompts[0].prompt[0].text.includes('Hi! The goal update was denied.'))
+  assert.ok(capture.prompts[0].prompt[0].text.includes('Next explicit message'))
+})
+
+test('Antigravity bounds automatic continuation when differently worded denials arrive without any tool event', { timeout: 10000 }, async t => {
+  const f = await fixture(t, { promptReplies: [
+    'Hi! The goal update was denied.',
+    'The greeting is answered. Permission to close the goal was refused.',
+    'No further work is pending.',
+  ] })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  await f.agent.setGoal(id, 'hi', 0)
+  const result = done(f.agent)
+  await f.agent.startTurn(id, 'hi', f.root, f.settings)
+  const failed = await result
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.terminationReason, 'unfinished')
+  assert.equal((await f.agent.getGoal(id)).status, 'blocked')
+  assert.equal(f.promptCount(), 2)
+  assert.deepEqual((await f.store.load(id)).turns[0].items.filter(item => item.type === 'agentMessage').map(item => item.text), [
+    'Hi! The goal update was denied.',
+    'The greeting is answered. Permission to close the goal was refused.',
+  ])
+})
+
+test('Antigravity continuation recognizes completed native tools only in the current session', { timeout: 10000 }, async t => {
+  const f = await fixture(t, {
+    promptReplies: ['Planning.', 'Read the file.', 'Checking the goal.', 'Waiting for the goal update.'],
+    promptToolUpdates: [[], [{ toolCallId: 'read-1', status: 'completed' }], [
+      { sessionId: 'foreign-session', toolCallId: 'foreign-read', status: 'completed' },
+      { toolCallId: 'read-2', status: 'failed' },
+      { status: 'completed' },
+    ]],
+  })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  await f.agent.setGoal(id, 'Inspect the file', 0)
+  const result = done(f.agent)
+  await f.agent.startTurn(id, 'Inspect the file', f.root, f.settings)
+  assert.equal((await result).terminationReason, 'unfinished')
+  assert.equal((await f.agent.getGoal(id)).status, 'blocked')
+  assert.equal(f.promptCount(), 4)
 })
 
 test('Antigravity passes the native bypass only to opted-in full-access turns', async t => {
@@ -455,7 +583,9 @@ test('switching to Antigravity and choosing a model persists as the default prov
 
   await panel.openModelPicker()
   await panel.selectModel('gemini-3-pro')
-  await panel.chooseModel('gemini-3-pro', 'high')
+  assert.equal(persisted.antigravityModel, 'gemini-3-pro')
+  await panel.openModelPicker()
+  await panel.selectReasoningEffort('high')
   assert.equal(panel.modelError, '')
   assert.equal(panel.currentModel, 'gemini-3-pro')
   assert.equal(panel.currentReasoningEffort, 'high')

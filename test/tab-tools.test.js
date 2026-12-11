@@ -1,10 +1,12 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
 const Module = require('node:module')
 const ts = require('typescript')
 const { Subject } = require('rxjs')
-const { execFileSync } = require('node:child_process')
+const { execFileSync, spawnSync } = require('node:child_process')
 
 class FakeTab {
   constructor (title) { this.title = title; this.topmostParent = null; this.hostView = { rootNodes: [{ textContent: 'Settings content' }] } }
@@ -108,6 +110,7 @@ test('a split tab shares one compact input lock badge even with Tabby profile ic
       assert.equal(sibling, name)
       assert.ok(!this.badge)
       this.badge = badge
+      badge.parentElement = this
       badge.nextElementSibling = sibling
     },
   }
@@ -151,6 +154,285 @@ test('Codex dynamic tool definitions contain the Tabby operations', () => {
   const names = TAB_TOOLS[0].tools.map(tool => tool.name)
   for (const name of ['list_tabs', 'read_tab', 'select_tab', 'send_input', 'release_tab', 'interact_tab', 'get_capabilities', 'read_skill', 'open_profile', 'run_command', 'split_tab']) assert.ok(names.includes(name))
   assert.equal(names.length, new Set(names).size)
+})
+
+function idleTaskPrompt (tab) {
+  tab.session.output$.next('\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07')
+}
+
+test('task routing never probes a local shell with an unfinished input line or a running builtin', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-unverified-prompt-'))
+  const tab = new FakeTerminal('Target', [])
+  tab.session.middleware = { outputToSession$: new Subject() }
+  const app = { tabs: [tab], activeTab: tab, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app), undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
+  t.after(() => { tools.ngOnDestroy(); fs.rmSync(root, { force: true, recursive: true }) })
+  const args = { key: 'unsafe-probe', title: 'Check', command: 'echo result' }
+  const context = { workspace: root, owner: 'task-run' }
+  idleTaskPrompt(tab)
+  tab.session.middleware.outputToSession$.next('echo pending')
+  await assert.rejects(tools.call('terminal_task_start', args, context), /prompt cannot be verified/)
+  idleTaskPrompt(tab)
+  tab.session.output$.next('\x1b]133;C\x07')
+  await assert.rejects(tools.call('terminal_task_start', args, context), /prompt cannot be verified/)
+  assert.deepEqual(tab.sent, [])
+})
+
+test('tmux off can dispatch through a verified SSH shell with exec disabled', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-ssh-original-shell-'))
+  const tab = new FakeTerminal('SSH', [])
+  tab.profile = { type: 'ssh', id: 'interactive-only', options: { host: 'fixture', user: 'operator' } }
+  tab.session.middleware = { outputToSession$: new Subject() }
+  let execCalls = 0
+  tab.sshSession = { open: true, ssh: { openSessionChannel: async () => { execCalls++; throw new Error('exec disabled') } } }
+  tab.session.getWorkingDirectory = async () => '/remote'
+  const app = { tabs: [tab], activeTab: tab, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app), undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
+  t.after(() => { tools.ngOnDestroy(); fs.rmSync(root, { force: true, recursive: true }) })
+  const [{ id: tabId }] = await tools.call('list_tabs', {})
+  const context = { workspace: root, owner: 'operator', terminalTaskScope: 'run', preferTmux: false }
+  idleTaskPrompt(tab)
+  const routed = await tools.call('send_input', { tabId, text: 'echo workflow', submit: true }, context)
+  assert.equal(routed.execution, 'shell')
+  tools.releaseOwner(context.owner)
+  idleTaskPrompt(tab)
+  const start = await tools.call('terminal_task_start', { tabId, key: 'direct', title: 'Direct', command: 'echo direct', cwd: '/remote' }, context)
+  assert.equal(start.execution, 'shell')
+  assert.deepEqual(tab.sent, ['echo workflow\r', 'echo direct\r'])
+  assert.equal(execCalls, 0)
+})
+
+test('task dispatch falls back to the selected shell once when tmux is absent or disabled', { skip: process.platform === 'win32' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-task-route-'))
+  const limited = path.join(root, 'bin')
+  fs.mkdirSync(limited)
+  for (const command of ['uname', 'cat', 'id', 'tr', process.platform === 'darwin' ? 'shasum' : 'sha256sum']) {
+    const executable = execFileSync('/bin/sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).trim()
+    fs.symlinkSync(executable, path.join(limited, command))
+  }
+  const tab = new FakeTerminal('Target', [])
+  tab.session.middleware = { outputToSession$: new Subject() }
+  tab.session.getWorkingDirectory = async () => root
+  let noTmux = true
+  tab.sendInput = value => {
+    if (value.startsWith('/bin/sh /tmp/tabby-route-')) {
+      execFileSync('/bin/sh', ['-c', value.trim()], { cwd: root, env: noTmux ? { ...process.env, PATH: limited, TMUX: '' } : { ...process.env, TMUX: '' } })
+      idleTaskPrompt(tab)
+    } else tab.sent.push(value)
+  }
+  const app = { tabs: [tab], activeTab: tab, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const output = new CodexTerminalOutputService(app)
+  const tools = new TabbyTabToolsService(app, output, undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
+  t.after(() => { tools.ngOnDestroy(); fs.rmSync(root, { force: true, recursive: true }) })
+  const workspace = root
+  const context = { workspace, owner: 'task-run', preferTmux: true }
+  const args = { key: 'fallback', title: 'Fallback', command: 'echo hello' }
+  idleTaskPrompt(tab)
+  const result = await tools.call('terminal_task_start', args, context)
+  assert.equal(result.execution, 'shell')
+  assert.match(result.reason, /unavailable/)
+  tools.releaseOwner(context.owner)
+  idleTaskPrompt(tab)
+  assert.equal((await tools.call('terminal_task_start', args, context)).state, 'already_recorded')
+  assert.deepEqual(tab.sent, ['echo hello\r'])
+  noTmux = false
+  const disabled = await tools.call('terminal_task_start', { ...args, key: 'disabled' }, { ...context, preferTmux: false })
+  assert.equal(disabled.execution, 'shell')
+  assert.deepEqual(tab.sent, ['echo hello\r', 'echo hello\r'])
+})
+
+test('workflow and scheduled command scope uses the saved tmux route for reads and subsequent steps', {
+  skip: process.platform === 'win32' || spawnSync('tmux', ['-V']).status !== 0,
+}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-scoped-tmux-'))
+  fs.mkdirSync(path.join(root, 'target'))
+  const tab = new FakeTerminal('Target', [])
+  tab.session.middleware = { outputToSession$: new Subject() }
+  tab.session.getWorkingDirectory = async () => root
+  tab.sendInput = value => {
+    assert.match(value, /^\/bin\/sh \/tmp\/tabby-route-/)
+    execFileSync('/bin/sh', ['-c', value.trim()], { cwd: root, env: { ...process.env, TMUX: '', TMUX_PANE: '' } })
+    idleTaskPrompt(tab)
+  }
+  const app = { tabs: [tab], activeTab: tab, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app), undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
+  const context = { workspace: root, owner: 'workflow', terminalTaskScope: 'workflow-execution', preferTmux: true }
+  t.after(async () => {
+    const saved = await tools.call('terminal_task_list', {}, context)
+    for (const task of saved.tasks) {
+      const socket = task.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)?.[1]
+      if (socket) spawnSync('tmux', ['-L', socket, 'kill-server'], { env: { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' } })
+    }
+    tools.ngOnDestroy()
+    fs.rmSync(root, { force: true, recursive: true })
+  })
+  const [{ id: tabId }] = await tools.call('list_tabs', {})
+  idleTaskPrompt(tab)
+  const first = await tools.call('send_input', { tabId, text: 'cd target; echo first', submit: true }, context)
+  assert.equal(first.execution, 'tmux')
+  const read = () => tools.call('read_tab', { tabId, waitMs: 2000 }, context)
+  const observed = await read()
+  assert.equal(observed.commandState, 'prompt')
+  assert.equal(fs.realpathSync(observed.server.cwd), fs.realpathSync(path.join(root, 'target')))
+  await assert.rejects(tools.call('read_tab', { tabId, mode: 'delta' }, context), /Read a snapshot/)
+  const next = await tools.call('send_input', { tabId, text: 'pwd; echo second', submit: true, verificationFor: 0 }, { ...context, preferTmux: false })
+  assert.equal(next.taskId, first.taskId)
+  assert.match((await read()).text, /second/)
+  tab.session = { ...tab.session }
+  await assert.rejects(tools.call('send_input', { tabId, text: 'echo unexpected', submit: true }, context), /terminal changed/i)
+})
+
+test('sidebar tools expose only the bound pane or output captured while the current task used a pane', async t => {
+  const bound = new FakeTerminal('Bound', ['bound screen'])
+  const privatePane = new FakeTerminal('Personal', ['PRIVATE_SCROLLBACK'])
+  const split = new FakeSplit([bound, privatePane])
+  const app = { tabs: [split], activeTab: split, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const output = new CodexTerminalOutputService(app)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-output-scope-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const tools = new TabbyTabToolsService(app, output, undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
+  t.after(() => tools.ngOnDestroy())
+  const context = { owner: 'first', logScope: 'space:first', terminalContext: () => bound }
+  const other = { owner: 'second', logScope: 'space:second', terminalContext: () => undefined }
+  const [a, b] = await tools.call('list_tabs', {}, context)
+  assert.deepEqual([a.outputScope, b.outputScope], ['bound', 'metadata'])
+  assert.equal((await tools.call('read_tab', { tabId: a.id }, context)).text, 'bound screen')
+  split.focus(privatePane)
+  app.activeTabChange$.next()
+  privatePane.session.output$.next('PRIVATE_BEFORE\n')
+  const read = (args = {}, caller = context) => tools.call('read_tab', { tabId: b.id, ...args }, caller)
+  const unbound = await read({ waitMs: 30000 })
+  assert.equal(unbound.outputScope, 'metadata')
+  assert.equal(unbound.text, '')
+  assert.equal(unbound.waitedMs, 0)
+  assert.equal(unbound.nextCursor, undefined)
+  await assert.rejects(read({ mode: 'delta' }), /Terminal output is unavailable/)
+  assert.equal((await tools.call('list_logs', {}, context)).length, 1, 'only the bound pane was logged')
+
+  privatePane.frontend.xterm.buffer.active.type = 'alternate'
+  await tools.call('send_input', { tabId: b.id, text: 'echo task', submit: true }, context)
+  privatePane.session.output$.next('\x1b]133;C\x07TASK_RESULT\n')
+  assert.equal((await read({ waitMs: 0 })).text, 'TASK_RESULT\n')
+  assert.equal((await read({}, other)).text, '')
+  const firstPage = await read({ mode: 'delta', maxChars: 8 })
+  assert.equal(firstPage.text, '_RESULT\n')
+  privatePane.frontend.xterm.buffer.active.type = 'normal'
+  privatePane.session.output$.next('TASK_TAIL\n\x1b]133;D;0\x07\x1b]133;A\x07')
+  assert.equal(tools.getControl(context.owner), undefined)
+  privatePane.session.output$.next('PRIVATE_AFTER\n')
+  assert.equal((await read()).text, 'TASK_RESULT\nTASK_TAIL\n')
+  const finalPage = await read({ mode: 'delta', cursor: firstPage.nextCursor, waitMs: 30000 })
+  assert.equal(finalPage.text, 'TASK_TAIL\n')
+  assert.equal(finalPage.hasMore, false)
+  const taskLog = (await tools.call('list_logs', {}, context)).find(log => log.status === 'sealed')
+  assert.ok(taskLog)
+  const saved = await tools.call('read_log', { logId: taskLog.logId }, context)
+  assert.equal(saved.text, 'TASK_RESULT\nTASK_TAIL\n')
+
+  tools.releaseOwner(context.owner)
+  assert.equal((await read()).outputScope, 'metadata')
+  await assert.rejects(read({ mode: 'delta', cursor: finalPage.nextCursor }), /Terminal output is unavailable/)
+})
+
+test('a sidebar read rechecks the binding after awaiting terminal metadata', async t => {
+  const tab = new FakeTerminal('Personal', ['PRIVATE_SCREEN'])
+  const app = { tabs: [tab], tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app))
+  t.after(() => tools.ngOnDestroy())
+  let source = tab
+  let resume
+  tab.session.getChildProcesses = () => new Promise(resolve => { resume = resolve })
+  const context = { owner: 'task', terminalContext: () => source }
+  const pending = tools.call('read_tab', { tabId: tools.attachmentTabId(tab) }, context)
+  source = undefined
+  resume([])
+  await assert.rejects(pending, /access changed/)
+})
+
+test('sidebar window tools exclude terminal text and cannot activate the terminal binding control', async t => {
+  const app = { tabs: [], tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, {})
+  t.after(() => tools.ngOnDestroy())
+  const previous = global.document
+  t.after(() => { global.document = previous })
+  const settings = { tagName: 'BUTTON', textContent: 'Settings', closest: () => null, getAttribute: () => null }
+  const toolbar = { ...settings, textContent: 'AI Tools', isConnected: true,
+    querySelector: selector => selector === '.tabby-ai-tools-toolbar-icon' ? {} : null,
+    click: () => assert.fail('sidebar tools must not bind a terminal through the toolbar') }
+  const body = { innerText: 'Settings\nPRIVATE_TERMINAL_TEXT', querySelectorAll: () => [settings, toolbar] }
+  global.document = { body, querySelectorAll: () => [] }
+  const context = { owner: 'task', terminalContext: () => undefined }
+  const result = await tools.call('read_window', {}, context)
+  assert.equal(result.text, '')
+  assert.deepEqual(result.controls.map(control => control.label), ['Settings'])
+  const unrestricted = await tools.call('read_window', {})
+  const controlId = unrestricted.controls.find(control => control.label === 'AI Tools').id
+  await assert.rejects(tools.call('interact_window', { controlId, action: 'click' }, context), /unavailable to sidebar/)
+})
+
+test('tab headers show one robot until the last input lock in the tab is released', async t => {
+  const first = new FakeTerminal('First pane', [])
+  const second = new FakeTerminal('Second pane', [])
+  const group = new FakeSplit([first, second])
+  const other = new FakeTerminal(group.title, [])
+  const app = { tabs: [group, other], activeTab: other, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const makeHeader = () => {
+    const name = {}
+    const children = [name]
+    return { children, name, ownerDocument: document, querySelector: () => name, insertBefore (badge, child) {
+      assert.equal(child, name)
+      children.unshift(badge)
+      badge.parentElement = this
+      badge.nextElementSibling = name
+      badge.remove = () => { children.splice(children.indexOf(badge), 1) }
+    } }
+  }
+  const css = require.resolve('../src/terminal-tab-lock-badges.css')
+  const previousStyle = require.cache[css]
+  require.cache[css] = { exports: fs.readFileSync(css, 'utf8'), loaded: true }
+  const previous = global.document
+  global.document = {
+    head: { appendChild () {} },
+    querySelector: selector => selector === 'app-root .tab-bar > .tabs' ? strip : null,
+    createElement: () => ({ remove () {} }),
+    createElementNS: () => ({
+      attributes: {}, append () {},
+      setAttribute (key, value) { this.attributes[key] = value },
+    }),
+  }
+  const groupHeader = makeHeader(), otherHeader = makeHeader()
+  const strip = { querySelector: () => null, querySelectorAll: () => [groupHeader, otherHeader] }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app))
+  t.after(() => {
+    tools.ngOnDestroy()
+    global.document = previous
+    if (previousStyle) require.cache[css] = previousStyle
+    else delete require.cache[css]
+  })
+  const [a, b, c] = await tools.call('list_tabs', {})
+  const context = { owner: 'test' }
+  const lock = tabId => tools.call('send_input', { tabId, text: 'echo test', submit: true }, context)
+
+  await lock(a.id)
+  const [robot] = groupHeader.children
+  assert.equal(robot.attributes.class, 'tabby-ai-terminal-lock-badge')
+  assert.equal(robot.attributes.role, 'img')
+  assert.deepEqual(otherHeader.children, [otherHeader.name])
+  await lock(b.id)
+  assert.deepEqual(groupHeader.children, [robot, groupHeader.name])
+
+  await tools.call('release_tab', { tabId: a.id }, context)
+  assert.deepEqual(groupHeader.children, [robot, groupHeader.name])
+  second.session.output$.next('\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07')
+  await Promise.resolve()
+  assert.deepEqual(groupHeader.children, [groupHeader.name])
+
+  await lock(c.id)
+  assert.equal(otherHeader.children[0].attributes.class, 'tabby-ai-terminal-lock-badge')
+  app.tabs = [group]
+  app.tabsChanged$.next()
+  await Promise.resolve()
+  assert.deepEqual(otherHeader.children, [otherHeader.name])
 })
 
 test('submitted commands show only in their target pane and the toggle clears the notice without changing execution', async t => {

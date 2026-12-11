@@ -1,10 +1,10 @@
 # Files, clipboard images and SSH transfers
 
-Choose **Add attachments**, paste a screenshot or copied file with **Ctrl+V** (**Cmd+V** on macOS), or drag files into the AI Tools composer. The composer displays names, sizes and image thumbnails. Select a thumbnail to enlarge it. Press Esc, use the close button or click the backdrop to close the preview and return focus to the thumbnail. Plain text pastes normally.
+Paste a screenshot or copied file with **Ctrl+V** (**Cmd+V** on macOS), or drag files into the AI Tools composer. The composer shows filenames and image thumbnails. With more than three attachments, it switches to a shorter, scrollable list. Select a thumbnail to enlarge it. Press Esc, use the close button or click the backdrop to close the preview and return focus to the thumbnail. Plain text pastes normally.
 
 ## Send attachments to the sidebar model
 
-**Send with message** selects attachments for the next turn on the current connection. Adding a file in the composer selects it. Files downloaded over SSH and files already in the cache stay unselected until you choose them. You can send attachments by themselves or with a prompt. A message with attachments uses the current connection and skips automatic task classification. A submitted image moves to its message and frees a slot in the composer. Click the image name in that message to open it, including after reopening the conversation. Other cached files remain available for the next message or an SSH transfer.
+**Send with message** selects attachments for the next turn on the current connection. Pasting or dropping a file the current connection supports selects it by default. Files downloaded over SSH and files already in the cache stay unselected until you choose them. You can send attachments by themselves or with a prompt. A message with attachments uses the current connection and skips automatic task classification. A submitted image moves to its message and frees a slot in the composer. Click the image name in that message to open it, including after reopening the conversation. Other cached files remain available for the next message or an SSH transfer.
 
 | File | Connections |
 | --- | --- |

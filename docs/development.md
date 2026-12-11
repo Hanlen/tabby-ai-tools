@@ -16,6 +16,8 @@ v0.4.1 已优先加入 `provider: custom`：可选 `apiFormat: chat-completions 
 
 `test/antigravity.test.js` 通过本地 ACP 子进程覆盖认证探测、模型列表、默认及显式选模、附件、会话续接、协议版本拒绝、会话内 Tabby MCP 工具的 `allow_once` 放行与 Tabby 审批策略兜底、原生及其他审批取消，以及 30 分钟模型目录缓存。缓存夹具覆盖切换连接复用、到期后后台去重、旧选项快照及认证失效。`test/user-input.test.js` 验证连接失败时的草稿／会话保留及旧模型列表隔离。`test/task-memory-panel.test.js` 验证顶部新会话入口和重复点击保护。真实账号、桌面与自动化夹具证据分别记录。 [配置说明](antigravity.md)
 
+Antigravity 的 Goal 续跑回归覆盖 `mcp(tabby/TOOL)` 和既有权限名称、缺少 `allow_once` 后立即结束、连续两次无工具进展时结束，以及当前会话的 ACP 工具成功后继续。夹具分别核验提示发送次数、目标状态、原生会话 ID 与续接时的历史去重。 [ACP Tool Calls](https://agentclientprotocol.com/protocol/v1/tool-calls)
+
 ## WorkBuddy Code CLI（ACP）
 
 WorkBuddy 复用 `AcpClient` 与 `ApiAgent`，通过独立的 `codebuddy --acp` 进程接入。每次启动重新解析配置的命令；默认发现路径只在进程明确以 `ENOENT` 启动失败时重查一次。连接执行 `initialize` 和空工具的 `session/new` 取得模型目录。RPC 错误 `-32000` 且 `data.category=auth` 时提示使用官方 CLI 登录。
@@ -52,6 +54,8 @@ Markdown 解析器与高亮器随 webpack 主包打包，仅为构建依赖，�
 
 ### 对话与终端输出
 
+侧栏仅通过工具栏手动绑定当前窗格和输出流。自动打开可以读取工作目录，终端会话更换时清除绑定。侧栏工具对其他窗格默认只返回元数据。提交命令或验证接管后，从发送／接管时的游标开始读取，输入权释放时冻结末尾游标。快照与增量等待都在异步操作后复核读取范围，终端日志也按该范围保存。
+
 图片发送得到回合 ID 后，将已验证缓存图片的元数据标记为已发送，输入区只列暂存文件。历史按原会话及回合关联，在预览时重新校验内容及所有权。跨连接只交接本地显示关联和模型可用的文本。可读取旧历史中的本地图片数据，远程 URL 和文件路径不用于内联预览。面板回归覆盖恢复、切换、发送失败保留及预览。
 
 对话过程展示由 `chat-activity.ts` 统一转换实时条目与历史条目。思考摘要／文本增量与工具开始、完成事件更新同一记录；原生 `details/summary` 默认折叠，正文按需挂载，`trackBy` 保留展开状态。API、Claude Code 和 Pi 仅转发服务提供的可展示文本，不渲染加密载荷；展示记录与模型原生历史分开保存。默认终端快照可由规范化的新输出或 OSC 133 的 C→D→A 完成序列提前唤醒，保留约 50 ms 渲染／合并时间、持续输出约 200 ms 合并上限和原 waitMs 上限。控制状态保存 observedCursor，在输入前重置、同 owner 成功快照后推进（屏幕读取前的高水位），因此读屏前已到达的输出不必继续空等，其他 owner 不消费该游标。只订阅过滤后的 output.updates$，遵循附件遮蔽；取消、会话更换／关闭清理等待订阅。快照返回 wakeReason/waitedMs；目录和进程元数据并行读取，读取后仍复核 session。输出唤醒只触发观察；多行中间提示符不释放批次锁，新命令、会话更换或结束会清除旧完成记录。
@@ -86,6 +90,8 @@ Tabby 在应用内安装、升级插件后，已由[内置插件管理器](https
 既有运行状态和日志继续保留原始字符串，在展示边界翻译，以维持完成状态判断和历史兼容。已知组合状态中只有明确标记为插件标签的参数会进一步翻译。部分语言文件由机器翻译起稿，需要人工校对。`test/i18n.test.js` 检查语言文件覆盖、占位符和产品名、语言切换、回退、布局方向、订阅清理与 Angular 模板；`test/sidebar-startup.test.js` 覆盖默认自动打开、缺失配置兼容、明确关闭、启动顺序、目录规则和销毁清理。真实 Tabby 桌面显示仍需人工验证。
 
 ## 介绍页效果图
+
+设置页的 AI Tools 机器人随本窗口的侧栏和定时任务状态闪蓝，并显示一个状态圆点。终端标签机器人随输入锁显示，分屏汇总逻辑由 `TerminalTabLockBadges` 管理。共享动画样式位于 `src/robot-icon.css`，系统减弱动态效果和 Tabby 动画偏好均可切换为蓝色常亮。
 
 中英文 README 共用 `docs/assets/two-terminal-demo.gif` 和减弱动态效果时使用的 `two-terminal-demo.png`。6 秒 GIF 由真实 Tabby 界面截图合成。隔离的 OpenAI 兼容 HTTP 测试后端返回工具调用，真实终端先把 `brief.md` 从 Tab 1 复制到 Tab 2，再把 `checks.txt` 复制回来。演示脚本读取两个终端的输出，并逐字节核对两份副本。重新录制时使用示例文件和隔离配置，检查两方向的操作、最终结果、文字可读性和静态回退。`overview.svg` 和 `overview.png` 保留为可编辑的界面示意及导出图。
 
@@ -136,6 +142,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\validate-windows.ps1 -Executa
 
 `TabbyCapabilitiesService` 通过公开的 `CommandProvider`、`ToolbarButtonProvider`、`TabContextMenuItemProvider`、`ProfilesService` 与设置提供者发现当前可用功能。未导出的 `CommandService` 不能作为插件依赖。第三方功能只有注册命令、配置档或可访问的标签控件时才能操作。所有修改工具共享只读检查，API 模式继续走已有审批流程。
 
+终端输入锁由 `TabbyTabToolsService` 管理。`TerminalTabLockBadges` 按顶层标签汇总受控分屏，使用 Tabby 标签栏的原生顺序绘制图标。验证时检查多窗格释放、标签重排、会话失效和标签栏重新挂载。
+
 ```bash
 npm run skill:update # 联网获取官方固定提交的功能摘要、公开 API 签名和快捷键
 npm run skill:bundle # 离线重新生成内嵌知识
@@ -168,7 +176,7 @@ npm run skill:check  # 检查内嵌知识与 skill 文件是否一致
 
 API / Claude Code 的 active Goal 在普通文本响应结束后由 `ApiAgent` 自动续行，保持同一个 turn、原生工具和推理历史、预算累计以及停止句柄。测试覆盖超过历史 20 轮、普通响应后的继续、完成/阻塞/显式暂停、文字空转检测与预算/中断。历史默认 20 迁移为 0；主动设置的限制带 `toolRoundLimitConfigured` 标记。
 
-`model-reasoning.ts` 为缺少服务端能力元数据的已知模型提供保守等级，模型浮窗对 API / Claude Code 统一提供第二步、默认值与手动输入。离线 HTTP / CLI 测试覆盖选中后保存、下一次推理请求中的供应商原生参数、默认值清除及保存失败回滚。不以真实模型调用作为常规验证。
+`model-reasoning.ts` 为缺少服务端能力元数据的已知模型提供保守等级，侧栏使用单个双栏下拉框，预览左栏模型时更新右栏档位。点击模型保留已保存的档位，点击档位通过同一个保存流程应用模型和档位。WorkBuddy 按预览模型读取 ACP 选项，切换预览或关闭菜单会取消旧查询。点击同一模型会等待已开始的档位查询。旧档位不兼容时，请用户选择可用档位或服务商默认，再保存模型。API／Claude Code 支持手动输入。离线 HTTP / CLI 测试覆盖选中后保存、下一次推理请求中的供应商原生参数、默认值清除及保存失败回滚。不以真实模型调用作为常规验证。
 
 Kimi／百炼 Coding Plan 的实现与验证边界见 [配置说明](coding-plans.md)。本地夹具还验证区域端点预设、保留自定义代理和密钥草稿、切换区域取消旧模型发现、两套 Kimi Key 配置、持久缓存标识、仅思考模型参数和百炼 `enable_thinking`。没有运行收费模型或证明真实套餐准入；区域的可用模型与额度须以各平台控制台为准。
 
@@ -291,4 +299,10 @@ Header actions share `.codex-header-action`: 32px border-box targets, 16px inlin
 
 CLI account-menu regression: verify Codex → Claude Code → Codex and API transitions, including stale failed-target authentication warnings. The header targets the current backend; Claude uses the existing selected-space login-command/check dialog and never inherits Codex account status. Keep busy/request guards and verify draft preservation with no task/tool replay.
 
+Windows 默认 Codex 选版由 `codex-discovery.ts` 收集候选，`codex-version.ts` 记录每条路径的两次有界探测结果。已连接的自动选择器在 `CodexClient` 生命周期内按抖动间隔复查。新版只做 app-server 握手，等当前连接空闲且旧进程释放会话写锁后启用。回归覆盖 1.5 秒超时、第二次探测选中新版、候选启动失败保留当前进程、较低版本不可替换当前版本、活动回合与工具请求边界，以及关闭时取消复查。用 Windows 宿主另验批处理进程树、桌面路径变更和侧栏状态详情。
+
 本机登录复验包括 Codex 默认入口、Claude Code 的系统登录和 Tabby 空间隔离，以及 Antigravity ACP 的权限参数、指定会话续接、并发写锁和取消。无账号的 CLI 握手、模拟模型回环、真实账号和宿主桌面分别记录。官方 CLI 未验证的参数不得默认为受支持。
+
+### tmux 任务验证
+
+`node --test test/terminal-tasks.test.js` 在安装 tmux 的 POSIX 主机上使用独立套接字验证进程保留及无重放。任务元数据保存在 Tabby 配置目录同级的 `tabby-terminal-tasks/`。记录在启动前以排他方式写入，同一工作目录、运行范围和任务 key 只调度一次。终端窗格、滚动历史和退出码由执行主机上的 tmux 保存。每次恢复核对主机摘要和执行账号，再校验专用实例标记或既有服务与窗格。原生 SSH 使用当前已连接资料的独立 exec 通道。路由探针通过权限受限的临时目录把选中 Shell 的现场回传给同主机运行器，工作流原有的步骤验收继续根据任务输出推进。测试还覆盖主机摘要变化、SIGKILL 后同套接字重建、原窗格复用及派发前 Shell 回退。

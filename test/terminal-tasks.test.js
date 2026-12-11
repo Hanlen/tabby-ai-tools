@@ -1,0 +1,326 @@
+const assert = require('node:assert/strict')
+const { execFileSync, spawn, spawnSync } = require('node:child_process')
+const { once } = require('node:events')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const { test } = require('node:test')
+const { setTimeout: delay } = require('node:timers/promises')
+const { Subject } = require('rxjs')
+const ts = require('typescript')
+
+const load = require.extensions['.ts']
+require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(require('node:fs').readFileSync(filename, 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
+}).outputText, filename)
+const { TerminalTasks } = require('../src/terminal-tasks.ts')
+require.extensions['.ts'] = load
+
+const hasTmux = process.platform !== 'win32' && spawnSync('tmux', ['-V']).status === 0
+
+async function fixture (t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tabby-task-test-'))
+  const workspace = await fs.mkdtemp(path.join(root, "workspace '; "))
+  const state = path.join(root, 'state')
+  const context = { workspace, ssh: () => undefined }
+  const tasks = new TerminalTasks(state)
+  const call = (name, args, extra) => tasks.call('terminal_task_' + name, args, { ...context, ...extra })
+  t.after(async () => {
+    const { tasks: saved } = await call('list', {})
+    for (const { attachCommand } of saved) {
+      const socket = attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)?.[1]
+      if (!socket) continue
+      spawnSync('tmux', ['-L', socket, 'kill-server'], { env: { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' } })
+    }
+    await fs.rm(root, { force: true, recursive: true })
+  })
+  return { workspace, state, context, call }
+}
+
+async function until (read, predicate) {
+  const end = Date.now() + 5000
+  let value
+  do {
+    value = await read()
+    if (predicate(value)) return value
+    await delay(30)
+  } while (Date.now() < end)
+  assert.fail('The pane did not reach the expected state: ' + JSON.stringify(value))
+}
+
+test('tmux task recovers the original process, passes literal input once and retains the exit result', { skip: !hasTmux }, async t => {
+  const { workspace, state, context, call } = await fixture(t)
+  const args = { key: 'check', title: 'Run checks', command: `printf 'start\\n' >> starts; printf 'waiting %s\\n' "$PWD"; IFS= read -r line; printf 'received [%s]\\n' "$line"; sleep .1; exit 23` }
+  const [a, b] = await Promise.all([call('start', args), call('start', args)])
+  assert.deepEqual([a.state, b.state].sort(), ['already_recorded', 'started'])
+  const { id } = a
+  const recovered = new TerminalTasks(state)
+  assert.equal((await recovered.call('terminal_task_list', {}, context)).tasks[0].id, id)
+  const read = () => recovered.call('terminal_task_read', { id }, context)
+  const initial = await until(read, value => value.output?.includes('waiting'))
+  assert.match(initial.output, /waiting .*workspace/)
+  assert.equal(initial.state, 'running')
+  const write = () => recovered.call('terminal_task_input', { id, observation: initial.observation, text: "你好 ; 'literal' #", submit: true }, context)
+  const results = await Promise.allSettled([write(), write()])
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1, JSON.stringify(results.map(result => result.reason?.message)))
+  const ended = await until(read, value => value.state === 'exited')
+  assert.match(ended.output, /received \[你好 ; 'literal' #\]/)
+  assert.equal(ended.exitCode, 23)
+  assert.equal(ended.pid, initial.pid)
+  assert.equal(await fs.readFile(path.join(workspace, 'starts'), 'utf8'), 'start\n')
+  assert.equal((await call('close', { id })).state, 'closed')
+  assert.equal((await read()).state, 'missing')
+  assert.equal((await call('start', args)).state, 'already_recorded')
+})
+
+test('task scope and cancellation protect unrelated panes', { skip: !hasTmux }, async t => {
+  const { workspace, call } = await fixture(t)
+  const runId = 'a'.repeat(24)
+  const task = await call('start', { key: 'paused', title: 'Wait', command: 'sleep 30' }, { runId })
+  assert.equal(task.state, 'started')
+  assert.equal((await call('list', {}, { runId: 'b'.repeat(24) })).total, 0)
+  assert.equal((await call('list', {})).total, 1)
+  await assert.rejects(call('read', { id: task.id }, { runId: 'b'.repeat(24) }), /outside this scheduled run/)
+  await assert.rejects(call('read', { id: task.id }, { workspace: path.dirname(workspace) }), { code: 'ENOENT' })
+  const live = await call('read', { id: task.id })
+  await assert.rejects(call('close', { id: task.id }), /exited pane/)
+  await assert.rejects(call('input', { id: task.id, observation: live.observation, key: 'C-c' }, { signal: AbortSignal.abort() }), /abort/i)
+  assert.equal((await call('read', { id: task.id })).state, 'running')
+  await call('input', { id: task.id, observation: live.observation, key: 'C-c' })
+  assert.equal((await until(() => call('read', { id: task.id }), value => value.state === 'exited')).state, 'exited')
+})
+
+test('an exited tmux server leaves the saved task reserved without starting it again', { skip: !hasTmux }, async t => {
+  const { call } = await fixture(t)
+  const args = { key: 'server-exit', title: 'Server exit', command: 'sleep 30' }
+  const start = await call('start', args)
+  const socket = start.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)[1]
+  execFileSync('tmux', ['-L', socket, 'kill-server'], { env: { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' } })
+  assert.equal((await call('read', { id: start.id })).state, 'missing')
+  assert.equal((await call('start', args)).state, 'already_recorded')
+})
+
+test('SIGKILL and replacement on the same socket cannot recover or control the replacement pane', { skip: !hasTmux }, async t => {
+  const { call } = await fixture(t)
+  const args = { key: 'server-kill', title: 'Server kill', command: 'echo original; sleep 30' }
+  const start = await call('start', args)
+  const socket = start.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)[1]
+  const env = { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' }
+  const tmux = (...flags) => execFileSync('tmux', ['-L', socket, ...flags], { env, encoding: 'utf8' }).trim()
+  const original = await call('read', { id: start.id })
+  process.kill(Number(tmux('display-message', '-pt', '%0', '#{pid}')), 'SIGKILL')
+  const lost = await until(() => call('read', { id: start.id }), value => value.state === 'missing')
+  assert.equal(lost.hostFingerprint, start.hostFingerprint)
+  tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'task', '/bin/sh -c "echo replacement; sleep 30"')
+  const replacement = await call('read', { id: start.id })
+  assert.equal(replacement.reason, 'instance_changed')
+  assert.equal(replacement.output, undefined)
+  await assert.rejects(call('input', { id: start.id, observation: original.observation, key: 'C-c' }), /pane changed/i)
+  assert.equal((await call('close', { id: start.id })).state, 'missing')
+  assert.equal(tmux('has-session', '-t', '=task'), '')
+  assert.equal((await call('start', args)).state, 'already_recorded')
+})
+
+test('commands in one managed shell retain working directory and environment', { skip: !hasTmux }, async t => {
+  const { workspace, call } = await fixture(t)
+  await fs.mkdir(path.join(workspace, 'child'))
+  const route = { managedShell: true }
+  const { id } = await call('start', { key: 'steps', title: 'Workflow', command: 'exec /bin/sh -i' }, route)
+  const read = () => call('read', { id })
+  await call('run_command', { id, command: 'cd child; export TABBY_TEST_STEP=preserved' }, route)
+  const first = await until(read, value => value.commandExit === 0)
+  assert.equal(await fs.realpath(first.paneCwd), await fs.realpath(path.join(workspace, 'child')))
+  await call('run_command', { id, command: 'printf "%s %s\\n" "$TABBY_TEST_STEP" "$PWD"; false' }, route)
+  const second = await until(read, value => value.commandExit === 1)
+  assert.match(second.output, /preserved .*\/child/)
+  assert.equal(second.pid, first.pid)
+})
+
+test('a live existing tmux client keeps its original pane and receives the command there', {
+  skip: !hasTmux || process.platform !== 'linux' || spawnSync('script', ['--version']).status !== 0,
+}, async t => {
+  const { workspace, state, call } = await fixture(t)
+  const privateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tabby-existing-'))
+  const socket = path.join(privateDir, 'socket')
+  const env = { ...process.env, TMUX: '', TERM: 'xterm' }
+  const tmux = (...flags) => execFileSync('tmux', ['-S', socket, ...flags], { env, encoding: 'utf8' }).trim()
+  tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'existing', '-c', workspace, '/bin/sh', '-i')
+  const client = spawn('script', ['-qefc', `tmux -S '${socket}' attach-session -t existing`, '/dev/null'], { env, stdio: ['pipe', 'ignore', 'ignore'] })
+  t.after(async () => {
+    if (client.exitCode === null && client.signalCode === null) client.kill()
+    spawnSync('tmux', ['-S', socket, 'kill-server'], { env })
+    await fs.rm(privateDir, { recursive: true, force: true })
+  })
+  await until(async () => tmux('list-clients', '-F', '#{client_pid}'), Boolean)
+  const manager = new TerminalTasks(state)
+  const selected = await manager.probeShell(undefined, command => {
+    tmux('send-keys', '-lt', '%0', command)
+    tmux('send-keys', '-t', '%0', 'Enter')
+  })
+  assert.equal(selected.existing.socket, socket)
+  assert.equal(selected.existing.pane, '%0')
+  const context = { existing: selected.existing, expectedHost: selected.hostIdentity }
+  const start = await call('start', { key: 'original', title: 'Reuse original', command: 'echo captured-in-original', cwd: selected.cwd }, context)
+  assert.equal(start.state, 'reused')
+  tmux('send-keys', '-lt', '%0', 'echo private-before-start')
+  tmux('send-keys', '-t', '%0', 'Enter')
+  await until(async () => tmux('capture-pane', '-pt', '%0'), output => output.split('\n').includes('private-before-start'))
+  const longCommand = 'i=0; while [ "$i" -lt 400 ]; do printf "task row %03d\\n" "$i"; i=$((i+1)); done; echo captured-in-original'
+  await call('send_existing', { id: start.id, command: longCommand }, context)
+  const live = await until(() => call('read', { id: start.id }), value => value.commandExit === 0)
+  assert.match(live.output, /captured-in-original/)
+  assert.match(live.output, /task row 399/)
+  assert.doesNotMatch(live.output, /private-before-start/)
+  const [workspaceKey] = await fs.readdir(state)
+  const record = JSON.parse(await fs.readFile(path.join(state, workspaceKey, 'manual.original.json'), 'utf8'))
+  t.after(() => fs.rm(`/tmp/${record.socket}-output-${live.pending}`, { force: true, recursive: true }))
+  for (const command of ['echo private-after-task', 'i=0; while [ "$i" -lt 175 ]; do echo unrelated; i=$((i+1)); done']) {
+    tmux('send-keys', '-lt', '%0', command)
+    tmux('send-keys', '-t', '%0', 'Enter')
+  }
+  await until(async () => tmux('capture-pane', '-pt', '%0'), output => output.split('\n').includes('unrelated'))
+  const later = await call('read', { id: start.id })
+  assert.equal(later.commandExit, 0)
+  assert.match(later.output, /task row 399[\s\S]*captured-in-original/)
+  assert.doesNotMatch(later.output, /private-|unrelated/)
+  assert.equal(tmux('list-sessions', '-F', '#{session_name}'), 'existing')
+  await assert.rejects(call('close', { id: start.id }), /user tmux pane/)
+})
+
+test('a redraw during the write request prevents a response to the previous tmux prompt', {
+  skip: !hasTmux || process.platform !== 'linux',
+}, async t => {
+  const { state, context, call } = await fixture(t)
+  const start = await call('start', { key: 'redraw', title: 'Wait for input', command: 'echo ORIGINAL_PROMPT; read line; echo "received $line"; sleep 5' })
+  const socket = start.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)[1]
+  const env = { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' }
+  const tmux = (...flags) => execFileSync('tmux', ['-L', socket, ...flags], { env, encoding: 'utf8' }).trim()
+  const current = await until(() => call('read', { id: start.id }), value => value.output?.includes('ORIGINAL_PROMPT'))
+  const manager = new TerminalTasks(state)
+  const executor = manager.executor.bind(manager)
+  manager.executor = (...args) => {
+    const run = executor(...args)
+    return async script => {
+      if (script.includes('tabby_screen=$(')) {
+        await fs.appendFile(tmux('display-message', '-pt', '%0', '#{pane_tty}'), '\nCHANGED_PROMPT\n')
+        await until(async () => tmux('capture-pane', '-pt', '%0'), output => output.includes('CHANGED_PROMPT'))
+      }
+      return run(script)
+    }
+  }
+  await assert.rejects(manager.call('terminal_task_input', {
+    id: start.id, observation: current.observation, text: 'previous answer', submit: true,
+  }, context), /pane changed before input/)
+  assert.doesNotMatch(tmux('capture-pane', '-pt', '%0'), /previous answer/)
+})
+
+test('an exited pane can be closed when only its printed receipt reports an exit code', {
+  skip: !hasTmux || process.platform !== 'linux',
+}, async t => {
+  const { state, call } = await fixture(t)
+  const start = await call('start', { key: 'receipt-only', title: 'Close receipt', command: 'echo ready; exec sleep 30' })
+  const socket = start.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)[1]
+  const env = { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' }
+  const tmux = (...flags) => execFileSync('tmux', ['-L', socket, ...flags], { env, encoding: 'utf8' }).trim()
+  const [workspaceKey] = await fs.readdir(state)
+  const { instance } = JSON.parse(await fs.readFile(path.join(state, workspaceKey, 'manual.receipt-only.json'), 'utf8'))
+  const current = await until(() => call('read', { id: start.id }), value => value.output?.includes('ready'))
+  await fs.appendFile(tmux('display-message', '-pt', '%0', '#{pane_tty}'), `\nTABBY_TASK_EXIT_${instance}:17\n`)
+  await until(() => call('read', { id: start.id }), value => value.commandExit === 17)
+  process.kill(-Number(current.pid), 'SIGKILL')
+  const exited = await until(() => call('read', { id: start.id }), value => value.state === 'exited')
+  assert.equal(exited.rawExitStatus, '')
+  assert.equal(exited.exitCode, 17)
+  assert.equal((await call('close', { id: start.id })).state, 'closed')
+})
+
+test('killing the launching process leaves the original PTY and pending interaction alive', { skip: !hasTmux }, async t => {
+  const { workspace, state, call } = await fixture(t)
+  const args = { key: 'crash', title: 'PTY continuity', command: 'tty; echo ready; read line; tty; printf "done %s\\n" "$line"; exit 0' }
+  const source = `
+    const ts = require(${JSON.stringify(require.resolve('typescript'))});
+    require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(require('fs').readFileSync(filename, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 }
+    }).outputText, filename);
+    const { TerminalTasks } = require(${JSON.stringify(require.resolve('../src/terminal-tasks.ts'))});
+    const [state, workspace, args] = process.argv.slice(1);
+    new TerminalTasks(state).call('terminal_task_start', JSON.parse(args), { workspace, ssh: () => undefined })
+      .then(result => process.send(result), error => { throw error });
+    process.on('message', () => {});
+  `
+  const child = spawn(process.execPath, ['-e', source, state, workspace, JSON.stringify(args)], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+  const [started] = await Promise.race([
+    once(child, 'message', { signal: AbortSignal.timeout(10000) }),
+    once(child, 'exit').then(() => assert.fail('Task launcher exited before acknowledgement')),
+  ])
+  assert.equal(started.state, 'started')
+  const read = () => call('read', { id: started.id })
+  const before = await until(read, value => value.output?.includes('ready'))
+  const exited = once(child, 'exit')
+  assert.equal(child.kill('SIGKILL'), true)
+  assert.deepEqual(await exited, [null, 'SIGKILL'])
+  const initial = await until(read, value => value.output?.includes('ready'))
+  assert.equal(initial.pid, before.pid)
+  await call('input', { id: started.id, observation: initial.observation, text: 'continued', submit: true })
+  const finished = await until(read, value => value.state === 'exited' && value.exitCode === 0)
+  const terminals = finished.output.split('\n').filter(line => /^\/dev\//.test(line))
+  assert.equal(terminals.length, 2)
+  assert.equal(terminals[0], terminals[1])
+  assert.equal(finished.exitCode, 0)
+  assert.match(finished.output, /done continued/)
+})
+
+test('SSH recovery uses a fresh channel on the recorded profile and account', { skip: !hasTmux }, async t => {
+  const { workspace, call } = await fixture(t)
+  let channels = 0
+  let differentHost = false
+  const digest = path.join(workspace, 'sha256sum')
+  await fs.writeFile(digest, '#!/bin/sh\ncat >/dev/null\nprintf "%064d  -\\n" 1\n', { mode: 0o700 })
+  const connection = { profileId: 'staging', host: 'staging.example', port: 22, username: 'operator' }
+  const ssh = (identity = connection) => ({
+    ...identity,
+    target: { valid: () => true, ssh: { ssh: {
+      openSessionChannel: async () => ++channels,
+      activateChannel: async () => {
+        const data$ = new Subject(), extendedData$ = new Subject(), closed$ = new Subject()
+        let child
+        return { data$, extendedData$, closed$,
+          requestExec: async command => {
+            child = spawn('/bin/sh', ['-c', command], { stdio: ['pipe', 'pipe', 'pipe'], env: differentHost
+              ? { ...process.env, PATH: workspace + path.delimiter + process.env.PATH } : process.env })
+            child.stdout.on('data', bytes => data$.next(bytes))
+            child.stderr.on('data', bytes => extendedData$.next([1, bytes]))
+            child.on('close', () => closed$.next())
+          },
+          eof: async () => child.stdin.end(),
+          close: async () => { if (child?.exitCode === null) child.kill() },
+        }
+      },
+    } } },
+  })
+  const started = await call('start', {
+    key: 'remote', title: 'SSH task', tabId: 'original-ssh-tab', cwd: workspace, command: 'echo remote-ready; read line; echo "resumed $line"',
+  }, { ssh: tabId => tabId === 'original-ssh-tab' ? ssh() : undefined })
+  assert.equal(started.state, 'started')
+  const { id } = started
+  await assert.rejects(call('read', { id }), /Reconnect the saved SSH profile staging/)
+  await assert.rejects(call('read', { id }, { ssh: () => ssh({ ...connection, username: 'other' }) }), /Reconnect the saved SSH profile staging/)
+  assert.equal(channels, 2)
+  const reconnect = { ssh: (tabId, saved) => { assert.equal(tabId, undefined); assert.deepEqual(saved, connection); return ssh() } }
+  const read = () => call('read', { id }, reconnect)
+  const current = await until(read, value => value.output?.includes('remote-ready'))
+  assert.match(current.hostFingerprint, /^[a-f0-9]{64}$/)
+  const alias = await call('read', { id, tabId: 'explicit-alias' }, { ssh: tabId => {
+    assert.equal(tabId, 'explicit-alias')
+    return ssh({ ...connection, profileId: 'other-profile', host: 'alias.example' })
+  } })
+  assert.equal(alias.hostFingerprint, current.hostFingerprint)
+  differentHost = true
+  await assert.rejects(read(), /fingerprint.*changed/)
+  await assert.rejects(call('input', { id, observation: current.observation, key: 'C-c' }, reconnect), /fingerprint.*changed/)
+  await assert.rejects(call('close', { id }, reconnect), /fingerprint.*changed/)
+  differentHost = false
+  await call('input', { id, observation: current.observation, text: 'SSH', submit: true }, reconnect)
+  assert.match((await until(read, value => value.state === 'exited')).output, /resumed SSH/)
+})

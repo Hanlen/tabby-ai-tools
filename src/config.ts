@@ -48,6 +48,7 @@ export interface AgentSettings {
   apiProfiles?: ApiProfile[]
   terminalLogsEnabled?: boolean
   showTerminalCommands?: boolean
+  preferTmux?: boolean
   taskMemoryEnabled?: boolean
   openOnStartup?: boolean
   language?: string
@@ -83,6 +84,7 @@ export class CodexConfigProvider extends ConfigProvider {
       apiProfiles: [],
       terminalLogsEnabled: true,
       showTerminalCommands: true,
+      preferTmux: true,
       taskMemoryEnabled: true,
       // The settings editor replaces this policy atomically, including omitted tiers.
       taskRouting: { ...defaultTaskRouting(), __nonStructural: true } as TaskRoutingPolicy,

@@ -463,7 +463,8 @@ rl.on('line', line => {
     process.stdout.write(JSON.stringify({ method: 'error', params: { threadId: m.params.threadId, error: { message: HELPER_ERROR } } }) + '\n')
   } else if (m.method === 'finish') {
     process.stdout.write(JSON.stringify({ id: m.id, result: {} }) + '\n')
-    process.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId: m.params.threadId, turn: { id: 'turn-original', status: 'failed', error: { message: HELPER_ERROR } } } }) + '\n')
+    const turn = m.params.healthy ? { id: 'turn-original', status: 'completed' } : { id: 'turn-original', status: 'failed', error: { message: HELPER_ERROR } }
+    process.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId: m.params.threadId, turn } }) + '\n')
   } else if (m.method === 'tool') {
     process.stdout.write(JSON.stringify({ id: m.id, result: {} }) + '\n')
     process.stdout.write(JSON.stringify({ id: 100, method: 'item/tool/call', params: { threadId: m.params.threadId } }) + '\n')
@@ -608,4 +609,109 @@ test('an active resumed thread is accounted for before an RPC reply can open a r
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(f.scans.length, 1)
   assert.ok(c.activeTurns.has('resumed'))
+})
+
+function versionedLaunch (executable, minor) {
+  const version = { core: [0, minor, 0] }
+  const selected = { executable, version, attempts: [{ version }] }
+  return { executable, env: process.env, versionSelection: { candidates: [selected], selected } }
+}
+
+test('Windows auto-upgrade waits for turns, server requests and panel work, then switches without replay', async t => {
+  const f = recoveryFixture(t), c = f.client
+  const discovery = require('../src/codex-discovery.ts')
+  let chosen = versionedLaunch(f.first, 153)
+  t.mock.method(discovery, 'resolveCodexLaunch', async () => chosen)
+  await c.connect('')
+  const original = c.process
+  assert.ok(c.upgradeTimer, 'automatic selector starts a background timer')
+
+  chosen = versionedLaunch(f.second, 174)
+  await c.request('turn/start', { threadId: 'original' })
+  const tool = waitForEvent(c, 'item/tool/call')
+  await c.request('tool', { threadId: 'original' }); await tool
+  await c.checkForUpgrade()
+  assert.equal(c.process, original)
+  assert.equal(c.codexCliStatus.upgrade, 'waiting')
+  const completed = waitForEvent(c, 'turn/completed')
+  await c.request('finish', { threadId: 'original', healthy: true }); await completed
+  await c.checkForUpgrade()
+  assert.equal(c.process, original)
+  assert.ok(c.serverRequests.has(100))
+  const releasePanel = c.addUpgradeGuard(() => false)
+  c.respond(100, { success: true })
+  await c.checkForUpgrade()
+  assert.equal(c.process, original)
+  releasePanel()
+  await c.request('ping')
+
+  assert.equal(c.activeTurns.size, 0)
+  await c.checkForUpgrade()
+  await c.waitUntilReady()
+  assert.equal(c.codexCliStatus.running.executable, f.second)
+  assert.equal(c.generation, 2)
+  assert.notEqual(c.process.pid, original.pid)
+  assert.ok(original.exitCode !== null || original.signalCode)
+  await c.request('ping')
+  assert.deepEqual(f.requests().filter(call => call.method === 'turn/start').map(call => call.params.threadId), ['original'])
+  assert.equal(f.requests().filter(call => call.method === 'thread/resume').length, 0)
+})
+
+test('a newer CLI that fails app-server initialization leaves the old connection in service', async t => {
+  const f = recoveryFixture(t), c = f.client
+  const discovery = require('../src/codex-discovery.ts')
+  let chosen = versionedLaunch(f.first, 153)
+  t.mock.method(discovery, 'resolveCodexLaunch', async () => chosen)
+  await c.connect('codex')
+  const previousPid = c.process.pid
+  const broken = mockServer(f.dir, 'version-works-app-server-fails', 'process.exit(17)')
+  chosen = versionedLaunch(broken, 174)
+  await c.checkForUpgrade()
+  assert.equal(c.codexCliStatus.upgrade, 'failed')
+  assert.equal(c.codexCliStatus.running.executable, f.first)
+  assert.equal(c.codexCliStatus.scan.selected.executable, broken)
+  assert.equal(c.process.pid, previousPid)
+  assert.equal(c.generation, 1)
+  assert.deepEqual(await c.request('ping'), {})
+  assert.equal(f.requests().filter(call => call.method === 'turn/start').length, 0)
+})
+
+test('auto-upgrade keeps the running version when a later scan only verifies an older candidate', async t => {
+  const f = recoveryFixture(t), c = f.client
+  const discovery = require('../src/codex-discovery.ts')
+  let chosen = versionedLaunch(f.second, 174)
+  t.mock.method(discovery, 'resolveCodexLaunch', async () => chosen)
+  await c.connect('codex')
+  const pid = c.process.pid
+  chosen = versionedLaunch(f.first, 153)
+  await c.checkForUpgrade()
+  assert.equal(c.codexCliStatus.running.executable, f.second)
+  assert.equal(c.codexCliStatus.scan.selected.executable, f.first)
+  assert.equal(c.process.pid, pid)
+  await c.close()
+  assert.equal(c.upgradeTimer, undefined)
+  await c.connect(f.second)
+  assert.equal(c.upgradeTimer, undefined, 'an explicit file remains pinned')
+})
+
+test('automatic Windows monitoring runs on its own timer and can cancel a scheduled scan', async t => {
+  const f = recoveryFixture(t), c = f.client
+  const discovery = require('../src/codex-discovery.ts')
+  t.mock.method(discovery, 'resolveCodexLaunch', async () => versionedLaunch(f.first, 153))
+  await c.connect('codex')
+  clearTimeout(c.upgradeTimer)
+  c.upgradeTimer = undefined
+  const scan = t.mock.method(c, 'checkForUpgrade', async () => {})
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    c.scheduleUpgrade()
+    t.mock.timers.tick(44999)
+    assert.equal(scan.mock.callCount(), 0)
+    t.mock.timers.tick(45001)
+    assert.equal(scan.mock.callCount(), 1)
+    c.scheduleUpgrade()
+    c.stopUpgradeChecks()
+    t.mock.timers.tick(90000)
+    assert.equal(scan.mock.callCount(), 1)
+  } finally { t.mock.timers.reset() }
 })

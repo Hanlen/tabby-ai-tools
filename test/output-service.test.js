@@ -90,14 +90,18 @@ test('only bound terminals are observed and all watchers must release them', () 
   assert.equal(selected.session.output$.observers.length, 0)
 })
 
-test('same-directory recovery binds only an unambiguous terminal', async () => {
+test('stream validation requires the exact live pane in the window', () => {
   const first = new FakeTerminal('/project')
   const second = new FakeTerminal('/project')
   const app = { tabs: [new FakeSplitTab([first, second])] }
   const service = new CodexTerminalOutputService(app)
-  assert.equal(await service.findSource('/project'), undefined)
-  app.tabs = [first]
-  assert.equal(await service.findSource('/project'), first)
+  service.watch(first)
+  const stream = service.streamId(first)
+  assert.equal(service.isCurrent(first, stream), true)
+  assert.equal(service.isCurrent(second, stream), false)
+  app.tabs = [second]
+  assert.equal(service.isCurrent(first, stream), false)
+  service.unwatch(first)
 })
 
 test('changing sessions starts a fresh stream and filtered chunks exclude attachment bytes', () => {

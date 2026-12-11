@@ -20,6 +20,7 @@ require.extensions['.ts'] = (module, file) => module._compile(ts.transpileModule
   compilerOptions: { target: ts.ScriptTarget.ES2019, module: ts.ModuleKind.CommonJS, experimentalDecorators: true },
 }).outputText, file)
 const { TabbyTabToolsService } = require('../src/tab-tools.ts')
+const { CodexTerminalOutputService } = require('../src/terminal-output.service.ts')
 Module._load = load; require.extensions['.ts'] = extension
 
 const available = process.platform === 'linux' && ['script', 'bash', 'less'].every(name => spawnSync('which', [name], { stdio: 'ignore' }).status === 0)
@@ -49,8 +50,8 @@ test('real Linux PTY bash/less stays operable with unavailable enumeration and r
     session.output$.next(text)
   })
   child.on('exit', () => { session.open = false; session.closed$.next() })
-  const tools = new TabbyTabToolsService({ tabs: [terminal], tabsChanged$: new Subject(), activeTabChange$: new Subject() },
-    { watch () {}, unwatch () {}, cursor: () => output.length, readSince: (_tab, start) => ({ text: output.slice(start), truncated: false }) })
+  const app = { tabs: [terminal], tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app))
   t.after(async () => {
     tools.ngOnDestroy()
     child.stdin.write('\x03exit\r')
@@ -66,7 +67,12 @@ test('real Linux PTY bash/less stays operable with unavailable enumeration and r
   }
   await waitFor(() => output.includes('PTY_PROMPT> '))
   const tabId = (await tools.call('list_tabs', {}))[0].id
-  const context = { owner: 'pty-task' }
+  const context = { owner: 'pty-task', terminalContext: () => undefined }
+  terminal.sendInput('echo PERSONAL_BEFORE\r')
+  await waitFor(() => output.includes('\x1b]133;C\x07PERSONAL_BEFORE\r\n'))
+  const initial = await tools.call('read_tab', { tabId }, context)
+  assert.equal(initial.outputScope, 'metadata')
+  assert.equal(initial.text, '')
   assert.equal((await tools.call('send_input', { tabId, text: "printf 'pager fixture\\n' | less", submit: true }, context)).userInputLocked, true)
   await waitFor(() => output.includes('(END)'))
   await new Promise(resolve => setTimeout(resolve, 1200))
@@ -86,5 +92,13 @@ test('real Linux PTY bash/less stays operable with unavailable enumeration and r
   await tools.call('send_input', { tabId, mode: 'stdin', text: 'fixture-answer', submit: true }, context)
   await waitFor(() => !tools.getControl(context.owner))
   assert.match(output, /READ_RESULT=fixture-answer/)
+  terminal.sendInput('echo PERSONAL_AFTER\r')
+  await waitFor(() => output.includes('\x1b]133;C\x07PERSONAL_AFTER\r\n'))
+  const snapshot = await tools.call('read_tab', { tabId }, context)
+  const delta = await tools.call('read_tab', { tabId, mode: 'delta' }, context)
+  for (const result of [snapshot, delta]) {
+    assert.match(result.text, /READ_RESULT=fixture-answer/)
+    assert.doesNotMatch(result.text, /PERSONAL_(BEFORE|AFTER)/)
+  }
   assert.equal(session.open, true)
 })

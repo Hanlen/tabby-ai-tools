@@ -1045,13 +1045,13 @@ test('/model opens the picker and saves the selected model without sending a tur
   panel.loading = false
   panel.prompt = '/model'
   await panel.send()
-  assert.equal(panel.modelPickerOpen, true)
+  assert.equal(panel.modelPicker, true)
   assert.deepEqual(panel.models, models)
   assert.equal(panel.prompt, '')
   await panel.chooseModel('model-a')
   assert.equal(settings.model, 'model-a')
   assert.equal(saved, 1)
-  assert.equal(panel.modelPickerOpen, false)
+  assert.equal(panel.modelPicker, false)
 })
 
 test('selecting Codex default saves its concrete model for an existing session', async () => {
@@ -1063,35 +1063,46 @@ test('selecting Codex default saves its concrete model for an existing session',
   await panel.openModelPicker()
   await panel.chooseModel('')
   assert.equal(settings.model, 'new-default')
-  assert.equal(panel.modelPickerOpen, false)
+  assert.equal(panel.modelPicker, false)
 })
 
-test('selecting a model waits for its supported thinking level before saving both values', async () => {
+test('model preview writes nothing, model click preserves thinking, and an effort click applies the previewed pair', async () => {
   let saved = 0
   const model = { model: 'new-model', displayName: 'New', defaultReasoningEffort: 'medium', supportedReasoningEfforts: [
     { reasoningEffort: 'medium', description: 'Default' }, { reasoningEffort: 'ultra', description: 'Thorough' },
   ] }
   const settings = { model: 'old-model', reasoningEffort: 'low' }
   const panel = new CodexPanelComponent({ store: { codexAgent: settings }, save: async () => { saved++ } }, {
-    client: {}, listModels: async () => [model],
+    client: {}, listModels: async () => [{ model: 'old-model', displayName: 'Old' }, model],
   }, { run: callback => callback() }, {}, fakeTabTools)
   panel.loading = false
   await panel.openModelPicker()
-  await panel.selectModel('new-model')
-  assert.equal(panel.pendingModel, model)
-  assert.equal(panel.modelPickerOpen, true)
+  assert.equal(panel.effortModel.model, 'old-model')
+  await panel.previewModel('new-model')
+  assert.equal(panel.effortModel, model)
+  assert.equal(panel.modelPickerEffort, 'low')
   assert.equal(settings.model, 'old-model')
   assert.equal(saved, 0)
-  await panel.chooseModel('new-model', 'ultra')
+  await panel.selectModel('new-model')
+  assert.equal(panel.modelPicker, false)
+  assert.equal(settings.model, 'new-model')
+  assert.equal(settings.reasoningEffort, 'low')
+  assert.equal(saved, 1)
+  await panel.openModelPicker()
+  await panel.selectModel('old-model')
+  await panel.openModelPicker()
+  await panel.previewModel('new-model')
+  await panel.selectReasoningEffort('ultra')
   assert.equal(settings.model, 'new-model')
   assert.equal(settings.reasoningEffort, 'ultra')
-  assert.equal(saved, 1)
-  assert.equal(panel.modelPickerOpen, false)
+  assert.equal(saved, 3)
+  assert.equal(panel.modelPicker, false)
 })
 
 test('thinking level can change for the current model and unsupported values are rejected', async () => {
   const settings = { model: 'current', reasoningEffort: 'medium' }
   const panel = new CodexPanelComponent({ store: { codexAgent: settings }, save: async () => {} }, { client: {} }, { run: callback => callback() }, {}, fakeTabTools)
+  panel.loading = false
   panel.models = [{ model: 'current', supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }]
   await panel.chooseModel('current', 'high')
   assert.equal(settings.reasoningEffort, 'high')
@@ -1104,12 +1115,12 @@ test('failed model save restores both model and thinking level', async () => {
   const settings = { model: 'old', reasoningEffort: 'high' }
   const panel = new CodexPanelComponent({ store: { codexAgent: settings }, save: async () => { throw new Error('disk full') } }, { client: {} }, { run: callback => callback() }, {}, fakeTabTools)
   panel.models = [{ model: 'new', defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }]
-  panel.modelPickerOpen = true
+  panel.modelPicker = true
+  panel.loading = false
   await panel.selectModel('new')
-  await panel.chooseModel('new', 'low')
   assert.equal(settings.model, 'old')
   assert.equal(settings.reasoningEffort, 'high')
-  assert.equal(panel.modelPickerOpen, true)
+  assert.equal(panel.modelPicker, true)
   assert.match(panel.modelError, /disk full/)
 })
 
@@ -1289,6 +1300,17 @@ test('token usage events update the active session context gauge', () => {
   assert.equal(panel.contextWindowTokens, 1000)
   assert.equal(panel.sessionTotalTokens, 2000)
   assert.equal(panel.contextPercent, 25)
+  const apply = tokenUsage => panel.handleEvent({ method: 'thread/tokenUsage/updated', params: { threadId: 'current', tokenUsage } })
+  apply({ last: { totalTokens: null }, modelContextWindow: '10000', total: { totalTokens: 3000 } })
+  assert.equal(panel.contextUsedTokens, 250)
+  assert.equal(panel.contextWindowTokens, 1000)
+  assert.equal(panel.sessionTotalTokens, 3000)
+  apply({ last: { totalTokens: 0 }, modelContextWindow: null })
+  assert.equal(panel.contextUsedTokens, 0)
+  assert.equal(panel.contextWindowTokens, null)
+  apply({ last: null, modelContextWindow: null })
+  assert.equal(panel.contextUsedTokens, null)
+  assert.equal(panel.sessionTotalTokens, 3000)
 })
 
 test('closing and reopening details ignores earlier in-flight status responses', async () => {
@@ -1403,7 +1425,7 @@ test('an unauthenticated provider stays selected, discards late models from Code
   await panel.openModelPicker()
   await panel.send()
   assert.equal(listCalls, 1)
-  assert.equal(panel.modelPickerOpen, false)
+  assert.equal(panel.modelPicker, false)
   assert.equal(panel.modelLoading, false)
   assert.deepEqual(panel.models, [])
   assert.equal(panel.prompt, 'Draft')
