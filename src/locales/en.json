@@ -1225,6 +1225,7 @@
   "当前模型未提供推理强度选项。": "The current model does not offer reasoning level options.",
   "刷新推理强度选项": "Refresh reasoning level options",
   "AI 提交的命令": "Command submitted by AI",
+  "AI 正在控制终端输入": "AI is controlling terminal input",
   "在目标终端显示 AI 命令": "Show AI commands in the target terminal",
   "AI 提交命令时，在目标终端内显示命令，不切换标签。": "Display commands in the terminal where the AI submits them. Keep the current tab selected.",
   "WorkBuddy 未能完成模型请求，无法确认 Token 或额度状态。": "WorkBuddy could not complete the model request. Token and quota status could not be verified.",

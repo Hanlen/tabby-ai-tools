@@ -1225,6 +1225,7 @@
   "当前模型未提供推理强度选项。": "O modelo atual não oferece opções de nível de raciocínio.",
   "刷新推理强度选项": "Atualizar opções de nível de raciocínio",
   "AI 提交的命令": "Comando enviado pela IA",
+  "AI 正在控制终端输入": "A IA controla a entrada do terminal",
   "在目标终端显示 AI 命令": "Mostrar comandos da IA no terminal de destino",
   "AI 提交命令时，在目标终端内显示命令，不切换标签。": "Exibe os comandos no terminal onde a IA os envia. A aba atual continua selecionada.",
   "WorkBuddy 未能完成模型请求，无法确认 Token 或额度状态。": "O WorkBuddy não concluiu a solicitação ao modelo. Não foi possível verificar o status do token ou da cota.",

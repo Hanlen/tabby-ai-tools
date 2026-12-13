@@ -23,6 +23,7 @@ import { TERMINAL_INPUT_MAX_LENGTH } from './terminal-limits'
 import { randomBytes } from 'crypto'
 import { mcpSftpTransfer, mcpSshExec } from './mcp-ssh'
 import { TerminalCommandNotices } from './terminal-command-notices'
+import { TerminalTabLockBadges } from './terminal-tab-lock-badges'
 
 export interface ControlledTab { tabId: string; title: string; owner: string; command: string; startedAt: number }
 export interface TabToolContext {
@@ -64,6 +65,7 @@ export class TabbyTabToolsService implements OnDestroy {
   private captures = new Map<string, { owner: string; scope: string; tab: BaseTerminalTabComponent<any>; stream: string; logId: string }>()
   private sudoLeases = new Map<string, Map<BaseTerminalTabComponent<any>, { lease: SudoWorkflowLease; session: any }>>()
   private controlled = new Map<BaseTerminalTabComponent<any>, ControlState>()
+  private readonly tabLockBadges = new TerminalTabLockBadges(() => this.app.tabs, () => this.controlled.keys())
   private completionRevisions = new WeakMap<BaseTerminalTabComponent<any>, number>()
   private completedCommands = new WeakMap<BaseTerminalTabComponent<any>, any>()
   private sshPrompts = new WeakMap<BaseTerminalTabComponent<any>, any>()
@@ -176,9 +178,11 @@ export class TabbyTabToolsService implements OnDestroy {
       this.tracked.delete(terminal)
     }
     for (const state of this.controlled.values()) if (state.tab.session !== state.session || !state.tab.session?.open) this.release(state.tab)
+    this.tabLockBadges.refresh()
   }
 
   private publishControls (): void {
+    this.tabLockBadges.refresh()
     this.controls$.next(Array.from(this.controlled.values(), ({ tabId, title, owner, command, startedAt }) => ({ tabId, title, owner, command, startedAt })))
   }
 
@@ -1029,6 +1033,7 @@ export class TabbyTabToolsService implements OnDestroy {
     this.subscriptions.unsubscribe()
     for (const tab of Array.from(this.controlled.keys())) this.release(tab)
     this.commandNotices.destroy()
+    this.tabLockBadges.destroy()
     for (const terminal of this.tracked) this.output.unwatch(terminal)
     this.tracked.clear()
   }

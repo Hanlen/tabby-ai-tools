@@ -1225,6 +1225,7 @@
   "当前模型未提供推理强度选项。": "Das aktuelle Modell bietet keine Einstellungen für die Denktiefe an.",
   "刷新推理强度选项": "Optionen für die Denktiefe aktualisieren",
   "AI 提交的命令": "Von der KI gesendeter Befehl",
+  "AI 正在控制终端输入": "Die KI steuert die Terminaleingabe",
   "在目标终端显示 AI 命令": "KI-Befehle im Zielterminal anzeigen",
   "AI 提交命令时，在目标终端内显示命令，不切换标签。": "Zeigt gesendete KI-Befehle im Zielterminal an. Der aktuelle Tab bleibt ausgewählt.",
   "WorkBuddy 未能完成模型请求，无法确认 Token 或额度状态。": "WorkBuddy konnte die Modellanfrage nicht abschließen. Der Status von Token und Kontingent konnte nicht geprüft werden.",

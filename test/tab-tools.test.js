@@ -90,6 +90,62 @@ test('Tabby tools list, read, select, and operate every open terminal pane', asy
   } finally { tools.ngOnDestroy() }
 })
 
+test('a split tab shares one compact input lock badge even with Tabby profile icon styles', async t => {
+  const css = require.resolve('../src/terminal-tab-lock-badges.css')
+  const previousDocument = global.document
+  const previousStyle = require.cache[css]
+  require.cache[css] = { exports: fs.readFileSync(css, 'utf8'), loaded: true }
+  t.after(() => {
+    if (previousDocument === undefined) delete global.document
+    else global.document = previousDocument
+    if (previousStyle) require.cache[css] = previousStyle
+    else delete require.cache[css]
+  })
+  const name = {}
+  const header = {
+    querySelector: selector => selector === ':scope > .name' ? name : null,
+    insertBefore (badge, sibling) {
+      assert.equal(sibling, name)
+      assert.ok(!this.badge)
+      this.badge = badge
+      badge.nextElementSibling = sibling
+    },
+  }
+  const strip = { querySelector: () => null, querySelectorAll: () => [header] }
+  const doc = {
+    head: { appendChild (style) { this.style = style } },
+    querySelector: selector => selector.endsWith('.tab-bar > .tabs') ? strip : null,
+    createElement: () => ({ remove () { delete doc.head.style } }),
+    createElementNS: () => ({
+      setAttribute (key, value) { this[key] = value },
+      append (path) { this.path = path },
+      remove () { delete header.badge },
+    }),
+  }
+  header.ownerDocument = global.document = doc
+  const panes = [new FakeTerminal('A', []), new FakeTerminal('B', [])]
+  const app = { tabs: [new FakeSplit(panes)], tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app))
+  t.after(() => tools.ngOnDestroy())
+  tools.lock(panes[0], 'a', 'first')
+  tools.lock(panes[1], 'b', 'second')
+  await Promise.resolve()
+  const badge = header.badge
+  assert.equal(badge.class, 'tabby-ai-terminal-lock-badge')
+  assert.equal(badge.width, '16')
+  assert.equal(badge.height, '16')
+  // Tabby's global svg { width: 100%; height: 100% } overrides both attributes.
+  const rule = doc.head.style.textContent.match(/svg\.tabby-ai-terminal-lock-badge\s*\{([^}]+)\}/)[1]
+  assert.match(rule, /max-width:\s*16px/)
+  assert.match(rule, /max-height:\s*16px/)
+  tools.releaseOwner('a')
+  await Promise.resolve()
+  assert.equal(header.badge, badge)
+  tools.releaseOwner('b')
+  await Promise.resolve()
+  assert.equal(header.badge, undefined)
+})
+
 test('Codex dynamic tool definitions contain the Tabby operations', () => {
   assert.equal(TAB_TOOLS[0].name, 'tabby_tabs')
   const names = TAB_TOOLS[0].tools.map(tool => tool.name)

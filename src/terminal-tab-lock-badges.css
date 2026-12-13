@@ -1,0 +1,22 @@
+/* Tabby's profile-icon component sets both dimensions to 100% on every SVG,
+   overriding SVG width and height attributes. Limit only our tab badge. */
+svg.tabby-ai-terminal-lock-badge {
+  flex: none;
+  align-self: center;
+  max-width: 16px;
+  max-height: 16px;
+  margin-inline: 2px 4px;
+  pointer-events: none;
+  color: #387de4;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.no-animations) .tabby-ai-terminal-lock-badge {
+    animation: tabby-ai-robot-pulse 1.8s ease-in-out infinite;
+  }
+}
+
+@keyframes tabby-ai-robot-pulse {
+  0%, 100% { color: #327be8; filter: drop-shadow(0 0 1px transparent); }
+  50% { color: #4085e9; filter: drop-shadow(0 0 3px rgb(30 94 189 / 75%)); }
+}
