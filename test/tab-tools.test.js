@@ -179,6 +179,60 @@ test('task routing never probes a local shell with an unfinished input line or a
   assert.deepEqual(tab.sent, [])
 })
 
+test('SSH submit with no reported cwd verifies one foreground shell, even after cd, without typing a probe', {
+  skip: process.platform !== 'linux' || spawnSync('tmux', ['-V']).status !== 0,
+}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-ssh-cwd-'))
+  const working = path.join(root, 'after cd')
+  fs.mkdirSync(working)
+  const tab = new FakeTerminal('SSH', [])
+  tab.profile = { type: 'ssh', id: 'remote', options: { host: 'fixture', user: 'operator', cwd: '/stale' } }
+  tab.session.getWorkingDirectory = async () => null
+  tab.sshSession = { open: true }
+  const app = { tabs: [tab], activeTab: tab, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app), undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
+  const context = { workspace: root, owner: 'ssh-sidebar' }
+  const shell = require('node:child_process').spawn('/bin/sh', ['-c', 'exec sleep 60'], { cwd: working })
+  t.after(() => shell.kill())
+  t.after(async () => {
+    tools.ngOnDestroy()
+    for (const task of (await tools.call('terminal_task_list', {}, context)).tasks) {
+      const socket = task.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)?.[1]
+      if (socket) spawnSync('tmux', ['-L', socket, 'kill-server'], { env: { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' } })
+    }
+    fs.rmSync(root, { force: true, recursive: true })
+  })
+  const [{ id: tabId }] = await tools.call('list_tabs', {})
+  const submit = () => tools.call('send_input', { tabId, submit: true, text: 'pwd; echo started >> count' }, context)
+  const executor = tools.terminalTasks.executor.bind(tools.terminalTasks)
+  let processes = ''
+  tools.terminalTasks.executor = (signal, ssh) => {
+    assert.equal(ssh.profileId, 'remote')
+    const run = executor(signal)
+    // Model only the connection parent and PTY ownership. Use a real process
+    // cwd, real host checks and a real tmux server for the rest of dispatch.
+    return script => run([
+      'cd "' + root + '" || exit 1',
+      'cat() { case "$1" in /proc/*/comm) echo sshd-session ;; *) command cat "$@" ;; esac; }',
+      'ps() { test "$1" = --ppid || exit 1; printf "%s\\n" "' + processes.replaceAll('$$', String(shell.pid)) + '"; }',
+      script,
+    ].join('\n'))
+  }
+  for (processes of ['', '$$ pts/1 22 33 bash', '$$ pts/1 22 22 bash\n1234 pts/2 44 44 zsh']) {
+    await assert.rejects(submit(), /unique foreground shell directory.*terminal_task_start/)
+  }
+  assert.equal((await tools.call('terminal_task_list', {}, context)).total, 0)
+  processes = '$$ pts/1 22 22 bash\n1234 ? 44 -1 sh'
+  const sent = await submit()
+  assert.equal(sent.execution, 'tmux')
+  const result = await tools.call('read_tab', { tabId, waitMs: 2000 }, context)
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.server.cwd, working)
+  assert.equal(fs.readFileSync(path.join(working, 'count'), 'utf8'), 'started\n')
+  assert.equal(fs.existsSync(path.join(root, 'count')), false)
+  assert.deepEqual(tab.sent, [])
+})
+
 test('tmux off can dispatch through a verified SSH shell with exec disabled', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-ssh-original-shell-'))
   const tab = new FakeTerminal('SSH', [])

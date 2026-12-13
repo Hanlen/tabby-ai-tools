@@ -16,6 +16,31 @@ export interface TerminalRouteProbe {
   existing?: ExistingTmuxPane
 }
 
+// A fresh SSH exec channel starts in the login directory, which may differ
+// from the selected shell after cd. Only inspect direct children of this
+// connection's OpenSSH process. Never guess among multiplexed terminals.
+export const sshPaneDirectoryProbe = String.raw`tabby_ssh_directory() {
+  tabby_parent=$$
+  for tabby_depth in 1 2 3 4 5 6; do
+    tabby_parent=$(awk '/^PPid:/ {print $2}' "/proc/$tabby_parent/status" 2>/dev/null) || return 1
+    case "$tabby_parent" in ''|0|1|*[!0-9]*) return 1 ;; esac
+    case "$(cat "/proc/$tabby_parent/comm" 2>/dev/null)" in
+      sshd|sshd-session)
+        tabby_shell_pid=$(LC_ALL=C ps --ppid "$tabby_parent" -o pid=,tty=,pgid=,tpgid=,comm= 2>/dev/null | awk '
+          $2 ~ /^pts\/[0-9]+$/ {
+            terminals++
+            if ($3 == $4 && $5 ~ /^-?(sh|ash|bash|dash|zsh|ksh|mksh|fish)$/) pid = $1
+          }
+          END { if (terminals == 1 && pid) print pid }')
+        case "$tabby_shell_pid" in ''|*[!0-9]*) return 1 ;; esac
+        cd -P "/proc/$tabby_shell_pid/cwd" 2>/dev/null || return 1
+        return 0 ;;
+    esac
+  done
+  return 1
+}
+tabby_ssh_directory || exit 75`
+
 /** This probe runs at a verified prompt in the selected tab. It does not create a tmux client. */
 export function terminalRouteProbe (receipt: string): string {
   return `${terminalTaskHostFunction}

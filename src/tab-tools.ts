@@ -559,8 +559,11 @@ export class TabbyTabToolsService implements OnDestroy {
       if (busy || this.alternateScreen(tab) || context.preferTmux === false) {
         throw new Error('The target shell is busy or its prompt cannot be verified. Inspect the tab or continue its existing process.')
       }
-      const directory = cwd || await session.getWorkingDirectory?.()
-      if (!directory) throw new Error('Verify the absolute working directory and supply it to terminal_task_start')
+      let directory = cwd
+      if (!directory) {
+        try { directory = await session.getWorkingDirectory?.() || undefined } catch { /* SSH can still verify the pane independently. */ }
+      }
+      if (!directory && !ssh) throw new Error('Verify the absolute working directory and supply it to terminal_task_start')
       const route = await this.terminalTasks!.probeDetached(ssh, directory, context.signal)
       if (tab.session !== session || !session.open || this.controlled.has(tab) || this.alternateScreen(tab)) {
         throw new Error('The terminal changed during the execution check')

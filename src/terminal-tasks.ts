@@ -7,7 +7,7 @@ import type { TransferTarget } from './attachment-transport'
 import { redactMemory } from './task-memory'
 import { TERMINAL_INPUT_MAX_LENGTH } from './terminal-limits'
 import { currentTaskHostPattern, taskHostPattern, terminalTaskHostProbe } from './terminal-task-host'
-import { parseTerminalRoute, terminalRouteProbe } from './terminal-task-route'
+import { parseTerminalRoute, sshPaneDirectoryProbe, terminalRouteProbe } from './terminal-task-route'
 import type { ExistingTmuxPane, TerminalRouteProbe } from './terminal-task-route'
 import { beginTaskOutput, captureTaskOutput, endTaskOutput, readTaskOutput, removeTaskOutput, taskCapturePath } from './terminal-task-capture'
 
@@ -184,21 +184,25 @@ export class TerminalTasks {
 
   /** A shell without OSC 133 must never receive probe keystrokes. Use an
    * independent local process or the selected native SSH exec channel. */
-  async probeDetached (ssh: TerminalTaskSSH | undefined, cwd: string, signal?: AbortSignal): Promise<TerminalRouteProbe> {
-    if (!safePath(cwd)) throw new Error('Verify the working directory before starting a detached task')
+  async probeDetached (ssh: TerminalTaskSSH | undefined, cwd: string | null | undefined, signal?: AbortSignal): Promise<TerminalRouteProbe> {
+    if (!safePath(cwd) && (!ssh || cwd)) throw new Error('Verify the working directory before starting a detached task')
+    const directory = cwd ? `cd ${quote(cwd)} || exit 1` : sshPaneDirectoryProbe
     const controller = new AbortController()
     const cancel = () => controller.abort()
     const timer = setTimeout(cancel, 4500)
     signal?.addEventListener('abort', cancel, { once: true })
     try {
       signal?.throwIfAborted()
-      const result = await this.executor(controller.signal, ssh)(`cd ${quote(cwd)} || exit 1
+      const result = await this.executor(controller.signal, ssh)(`${directory}
 if tabby_tmux=$(command -v tmux); then
   ${terminalTaskHostProbe}
   printf 'available|%s|%s||%s|\\n' "$(pwd -P)" "$tabby_task_identity" "$tabby_tmux"
 else
   printf 'shell|%s||||\\n' "$(pwd -P)"
 fi`)
+      if (result.code === 75 && !cwd) {
+        throw new Error('SSH did not report a unique foreground shell directory. No command ran. Keep tmux enabled and use terminal_task_start with this tabId and a verified absolute remote cwd. The task will open in a foreground tab.')
+      }
       checked(result)
       const probe = parseTerminalRoute(result.stdout)
       if (!probe) throw new Error('The detached execution target could not be verified')
