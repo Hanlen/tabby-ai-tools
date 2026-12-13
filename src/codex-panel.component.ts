@@ -570,6 +570,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   recoveredTerminalTasks = new Set<string>()
   private terminalRecovery?: AbortController
   terminalTaskPreferenceError = ''
+  readonly tmuxHintId = 'codex-tmux-hint-' + randomUUID()
   savingTmuxPreference = false
   private workflowTmux?: { token: string; prefer: boolean }
   schedulePanelOpen = false

@@ -406,9 +406,13 @@
           span.codex-schedule-pending-label {{t("等待审批")}}
       button.codex-task-progress.btn.btn-outline-secondary.btn-sm(type='button', (click)='terminalTaskPanelOpen && terminalTaskWorkspace === cwd ? terminalTaskPanelOpen = false : openTerminalTasks()', [attr.aria-expanded]='terminalTaskPanelOpen && terminalTaskWorkspace === cwd') {{t("tmux 任务")}}
         span(*ngIf='recoveredTerminalTasks.size')  · {{t("运行中")}} {{recoveredTerminalTasks.size}}
-      label.codex-task-tmux([attr.title]='t("优先使用 tmux")')
-        input(type='checkbox', [checked]='preferTmux', [disabled]='savingTmuxPreference', (change)='setPreferTmux($any($event.target).checked)', [attr.aria-label]='t("优先使用 tmux")')
-        span tmux
+      label.codex-task-tmux
+        input(type='checkbox', [checked]='preferTmux', [disabled]='savingTmuxPreference', (change)='setPreferTmux($any($event.target).checked)', [attr.aria-label]='t("断线后继续运行")', [attr.aria-describedby]='tmuxHintId')
+        span {{t("断线后继续运行")}}
+        span([id]='tmuxHintId', role='tooltip')
+          span {{t("新任务会在目标主机的 tmux 中运行。即使关闭 Tabby 或 SSH 断线，任务也能继续。")}}
+          span {{t("用同一账号连回原主机，打开「{0}」即可查看进度。", [t("tmux 任务")])}}
+          span {{t("取消勾选或主机未安装 tmux 时，新任务直接在原终端运行。已启动的任务不受影响。")}}
     small.codex-detail-error(*ngIf='terminalTaskPreferenceError', role='alert') {{terminalTaskPreferenceError}}
     .codex-send-notice.codex-retry-notice(*ngIf='retryState')
       strong(role='status', aria-live='polite') {{t(retryState.rateLimited ? "请求限流，等待后台自动重试" : "等待后台自动重试")}}
