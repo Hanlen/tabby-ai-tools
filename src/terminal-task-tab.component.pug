@@ -14,3 +14,5 @@ section(#console, tabindex='0', dir='ltr')
   pre.command.current(*ngIf='frame.command') {{frame.command}}
   pre.output {{frame.output}}
   span.cursor(*ngIf='frame.running && !frame.fullScreen')
+.task-divider(*ngIf='inline', role='separator', aria-orientation='horizontal', tabindex='0',
+  [attr.aria-label]='t("调整 tmux 面板高度")', [title]='t("上下拖动调整高度，双击恢复默认高度")')

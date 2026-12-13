@@ -1265,6 +1265,8 @@
   "当前任务结束后可切换连接": "Você poderá trocar de conexão quando a tarefa terminar.",
   "当前操作完成后可切换连接": "Você poderá trocar de conexão quando a operação terminar.",
   "tmux 任务": "Tarefas do tmux",
+  "调整 tmux 面板高度": "Ajustar a altura do painel do tmux",
+  "上下拖动调整高度，双击恢复默认高度": "Arraste para cima ou para baixo para ajustar a altura. Clique duas vezes para restaurar a altura padrão.",
   "返回终端": "Voltar ao terminal",
   "关闭标签页不会停止 tmux 任务": "A tarefa do tmux continua ao fechar a aba",
   "关闭 tmux 任务面板": "Fechar o painel de tarefas do tmux",

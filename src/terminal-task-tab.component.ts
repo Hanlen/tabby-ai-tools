@@ -2,6 +2,7 @@ import { ApplicationRef, ComponentFactoryResolver, ChangeDetectorRef, Component,
 import { AppService, BaseTabComponent } from 'tabby-core'
 import { BehaviorSubject, Subscription } from 'rxjs'
 import { translate } from './i18n'
+import { mountTaskDivider } from './terminal-task-divider'
 import type { TaskScreen } from './terminal-task-views'
 
 @Component({
@@ -31,6 +32,7 @@ export class TerminalTaskTabComponent extends BaseTabComponent implements OnInit
 export class TerminalTaskScreenComponent implements OnInit {
   @Input() taskScreen!: BehaviorSubject<TaskScreen>
   @Input() dismiss!: () => void
+  inline = false
   @ViewChild('console') output?: ElementRef<HTMLElement>
   readonly t = translate
   frame!: TaskScreen
@@ -74,6 +76,7 @@ export function mountTaskScreen (injector: Injector, tab: BaseTabComponent, scre
   if (!content) throw new Error('Terminal pane is unavailable')
   const panel = injector.get(ComponentFactoryResolver).resolveComponentFactory(TerminalTaskScreenComponent).create(injector)
   panel.instance.taskScreen = screen
+  panel.instance.inline = true
   panel.instance.dismiss = () => {
     dismiss()
     content.querySelector<HTMLElement>('.xterm-helper-textarea')?.focus()
@@ -83,5 +86,7 @@ export function mountTaskScreen (injector: Injector, tab: BaseTabComponent, scre
   injector.get(ApplicationRef).attachView(panel.hostView)
   content.before(host)
   panel.changeDetectorRef.detectChanges()
-  return () => { panel.destroy(); host.remove() }
+  const divider = host.querySelector<HTMLElement>('.task-divider')!
+  const unmount = injector.get(NgZone).runOutsideAngular(() => mountTaskDivider(host, content, divider))
+  return () => { unmount(); panel.destroy(); host.remove() }
 }

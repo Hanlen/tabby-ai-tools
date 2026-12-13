@@ -1265,6 +1265,8 @@
   "当前任务结束后可切换连接": "Switch connections after the task.",
   "当前操作完成后可切换连接": "Connection switching is available after the current operation.",
   "tmux 任务": "tmux tasks",
+  "调整 tmux 面板高度": "Resize the tmux pane",
+  "上下拖动调整高度，双击恢复默认高度": "Drag up or down to resize. Double-click to reset the height.",
   "返回终端": "Back to terminal",
   "关闭标签页不会停止 tmux 任务": "Closing this tab leaves the tmux task running",
   "关闭 tmux 任务面板": "Close the tmux tasks panel",

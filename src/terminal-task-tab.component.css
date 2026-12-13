@@ -19,7 +19,18 @@ pre {
 .command { color:#a8d4ff; margin-bottom:10px }
 .command::before { content:'$ '; color:#78d7af }
 .cursor { display:inline-block; width:8px; height:16px; background:#8cbffa; margin-top:3px }
-:host(.inline) { flex:0 0 48%; height:48%; border-bottom:1px solid #394450; box-sizing:border-box }
+:host(.inline) { position:relative; z-index:1; flex:0 0 48%; height:auto; box-sizing:border-box }
+.task-divider {
+  position:absolute; inset-inline:0; bottom:-5px; height:11px; z-index:1;
+  display:grid; place-items:center; cursor:row-resize; touch-action:none; user-select:none;
+  color:#718197; outline:none;
+}
+.task-divider::before, .task-divider::after { content:""; grid-area:1 / 1 }
+.task-divider::before { width:100%; height:1px; background:#394450 }
+.task-divider::after { width:36px; height:3px; border-radius:2px; background:currentColor }
+.task-divider:is(:hover,:focus-visible,.dragging) { color:#86baff }
+.task-divider:is(:hover,:focus-visible,.dragging)::before { height:2px; background:#5089cf }
+.task-divider:is(:hover,:focus-visible,.dragging)::after { height:5px }
 header b { color:#86baff; font-family:var(--font-monospace,monospace) }
 header button { flex:none; white-space:nowrap; color:#cee3ff; border-color:#536981 }
 :host(.inline) section { padding:10px 14px }
