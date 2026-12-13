@@ -1278,6 +1278,7 @@
   "添加 tmux 任务：": "Ajouter une tâche tmux :",
   "优先使用 tmux": "Privilégier tmux",
   "主机指纹：{0}": "Empreinte de l’hôte {0}",
+  "账号指纹：{0}": "Empreinte du compte {0}",
   "主机指纹待核验": "Empreinte de l’hôte non vérifiée",
   "使用原 Shell": "Shell d’origine",
   "请选择此模型支持的推理强度或服务商默认": "Choisissez un niveau de raisonnement pris en charge par ce modèle ou la valeur par défaut du fournisseur."

@@ -1138,3 +1138,35 @@ test('account menu follows Codex, Claude and API connections and targets current
   assert.deepEqual(sent, [])
   assert.deepEqual(tools, [])
 })
+
+test('ordinary sidebar turns have a stable tmux scope, and the panel requires verified progress before continuing', async t => {
+  const f = await setup(t)
+  await f.tool('list_tabs', {})
+  await f.tool('read_tab', { tabId: 'target' })
+  const [list, read] = f.tools
+  assert.equal(list.context.workspace, '/project')
+  assert.equal(list.context.preferTmux, true)
+  assert.ok(list.context.terminalTaskScope)
+  assert.equal(read.context.terminalTaskScope, list.context.terminalTaskScope)
+  const { panel } = f
+  panel.config.store.codexAgent.preferTmux = false
+  await f.tool('list_tabs', {})
+  assert.equal(f.tools.at(-1).context.preferTmux, false)
+  const id = 'manual/paused'
+  panel.tabTools.recoverTerminalTasks = async workspace => {
+    assert.equal(workspace, '/project')
+    return [id]
+  }
+  await panel.recoverTerminalTasks()
+  assert.ok(panel.recoveredTerminalTasks.has(id))
+  panel.terminalTaskWorkspace = panel.cwd
+  panel.terminalTaskObservation = { id, state: 'missing' }
+  panel.draftTerminalTask(id)
+  assert.equal(panel.prompt, '')
+  panel.tabTools.call = async () => ({ id, state: 'running', commandOwner: id, managedShell: true, pending: 'abc' })
+  await panel.openTerminalTasks(id)
+  assert.equal(panel.canContinueTerminalTask(id), true)
+  panel.draftTerminalTask(id)
+  assert.ok(panel.prompt.includes(id))
+  assert.equal(f.sent.length, 0)
+})

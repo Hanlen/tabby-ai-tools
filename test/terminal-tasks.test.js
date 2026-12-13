@@ -324,3 +324,39 @@ test('SSH recovery uses a fresh channel on the recorded profile and account', { 
   await call('input', { id, observation: current.observation, text: 'SSH', submit: true }, reconnect)
   assert.match((await until(read, value => value.state === 'exited')).output, /resumed SSH/)
 })
+
+test('startup and manual recovery verify both machine and effective account, even when the UID is reused', { skip: !hasTmux }, async t => {
+  const { state, call, context } = await fixture(t)
+  const started = await call('start', { key: 'identity', title: 'Identity', command: 'echo waiting; read line; echo "$line"' })
+  const { id, hostFingerprint, accountFingerprint } = started
+  assert.match(accountFingerprint, /^[a-f0-9]{64}$/)
+  assert.notEqual(accountFingerprint, hostFingerprint)
+  const before = await until(() => call('read', { id }), row => row.output?.includes('waiting'))
+  const manager = new TerminalTasks(state)
+  const executor = manager.executor.bind(manager)
+  let override = ''
+  manager.executor = (...args) => {
+    const run = executor(...args)
+    return script => run(override + '\n' + script)
+  }
+  assert.deepEqual(await manager.recover(context), [id])
+  for (override of [
+    'id() { if [ "$1" = -un ]; then echo another-user; else command id "$@"; fi; }',
+    'id() { if [ "$1" = -u ]; then echo 9876543; else command id "$@"; fi; }',
+  ]) {
+    assert.deepEqual(await manager.recover(context), [])
+    await assert.rejects(manager.call('terminal_task_read', { id }, context), /account changed/)
+    await assert.rejects(manager.call('terminal_task_input', { id, observation: before.observation, text: 'wrong', submit: true }, context), /account changed/)
+    await assert.rejects(manager.call('terminal_task_close', { id }, context), /account changed/)
+  }
+  override = ''
+  assert.equal((await call('read', { id })).observation, before.observation)
+  const [folder] = await fs.readdir(state)
+  const file = path.join(state, folder, 'manual.identity.json')
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'))
+  // A v1 record can be inspected manually but never silently rebound on startup.
+  saved.hostIdentity = saved.hostIdentity.split(':').slice(0, 2).join(':')
+  await fs.writeFile(file, JSON.stringify(saved))
+  assert.deepEqual(await manager.recover(context), [])
+  assert.equal((await call('read', { id })).pid, before.pid)
+})

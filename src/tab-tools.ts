@@ -24,7 +24,7 @@ import { createHash, randomBytes } from 'crypto'
 import { mcpSftpTransfer, mcpSshExec } from './mcp-ssh'
 import { TerminalCommandNotices } from './terminal-command-notices'
 import { TerminalTabLockBadges } from './terminal-tab-lock-badges'
-import { TerminalTasks, TerminalTaskObservation, TerminalTaskSSH, TmuxUnavailableError } from './terminal-tasks'
+import { TerminalTasks, TerminalTaskObservation, TerminalTaskSSH } from './terminal-tasks'
 import type { ExistingTmuxPane, TerminalRouteProbe } from './terminal-task-route'
 import { activeRun, ScheduledTaskStore } from './scheduled-tasks'
 
@@ -86,7 +86,15 @@ export class TabbyTabToolsService implements OnDestroy {
   private logs?: TerminalLogStore
   private terminalTasks?: TerminalTasks
   private taskSchedules?: ScheduledTaskStore
-  private routedTasks = new WeakMap<BaseTerminalTabComponent<any>, { scope: string; id?: string; session: BaseTerminalTabComponent<any>['session']; existing?: ExistingTmuxPane }>()
+  private routedTasks = new WeakMap<BaseTerminalTabComponent<any>, {
+    fingerprint: string
+    id: string
+    session: BaseTerminalTabComponent<any>['session']
+    existing?: ExistingTmuxPane
+    needsRead?: boolean
+    observation?: string
+  }>()
+  private shellIntegration = new WeakSet<BaseTerminalTabComponent<any>>()
   private routingTabs = new WeakSet<BaseTerminalTabComponent<any>>()
   private captures = new Map<string, { owner: string; tab: BaseTerminalTabComponent<any>; stream: string; logId: string; canCapture: () => boolean }>()
   private taskOutputs = new WeakMap<BaseTerminalTabComponent<any>, TaskOutput>()
@@ -152,6 +160,8 @@ export class TabbyTabToolsService implements OnDestroy {
       let sessionWatcher: Subscription | undefined
       const attach = (session = terminal.session) => {
         sessionWatcher?.unsubscribe()
+        this.shellIntegration.delete(terminal)
+        if (this.routedTasks.get(terminal)?.session !== session) this.routedTasks.delete(terminal)
         this.commandNotices.remove(terminal)
         this.completedCommands.delete(terminal)
         this.sshPrompts.delete(terminal)
@@ -177,6 +187,7 @@ export class TabbyTabToolsService implements OnDestroy {
             const marks = /\x1b\]133;([ABCD])(?:;[^\x07\x1b]*)?(?:\x07|\x1b\\)/g
             let match: RegExpExecArray | null, consumed = 0
             while ((match = marks.exec(tail))) {
+              this.shellIntegration.add(terminal)
               consumed = marks.lastIndex
               const mark = match[1]
               if (mark === 'C') { this.sshPrompts.delete(terminal); phase = 'C' }
@@ -483,6 +494,11 @@ export class TabbyTabToolsService implements OnDestroy {
 
   attachmentTabId (tab: BaseTerminalTabComponent<any>): string { return this.id(tab) }
 
+  async recoverTerminalTasks (workspace: string, signal: AbortSignal): Promise<string[]> {
+    if (!workspace || !this.terminalTasks) return []
+    return this.terminalTasks.recover(this.taskPorts({ workspace, signal, owner: 'terminal-task-panel', readOnly: true }))
+  }
+
   private taskPorts (context: TabToolContext) {
     if (!this.terminalTasks || !context.workspace) throw new Error('Terminal tasks require an active workspace')
     return { workspace: context.workspace, runId: context.scheduledRunId, signal: context.signal,
@@ -500,14 +516,27 @@ export class TabbyTabToolsService implements OnDestroy {
     finally { if (this.controlled.get(tab) === state) this.release(tab) }
   }
 
-  private async probeTaskShell (tab: BaseTerminalTabComponent<any>, context: TabToolContext): Promise<TerminalRouteProbe> {
+  private async probeTaskShell (tab: BaseTerminalTabComponent<any>, context: TabToolContext, cwd?: string): Promise<TerminalRouteProbe> {
     const session = tab.session
     const prompt = this.sshPrompts.get(tab)
-    if (!session?.open || this.controlled.has(tab) || prompt !== session) {
+    if (!session?.open || this.controlled.has(tab) || (prompt !== session && this.shellIntegration.has(tab))) {
       throw new Error('The target shell is busy or its prompt cannot be verified. Inspect the tab or continue its existing process.')
     }
     const ssh = tab.profile?.type === 'ssh' ? this.taskSSH(context.owner, this.id(tab)) : undefined
     if (tab.profile?.type === 'ssh' && !ssh) throw new Error('The selected native SSH connection is unavailable')
+    if (prompt !== session) {
+      const busy = !ssh && (await this.processes(tab))?.length !== 0
+      if (busy || this.alternateScreen(tab) || context.preferTmux === false) {
+        throw new Error('The target shell is busy or its prompt cannot be verified. Inspect the tab or continue its existing process.')
+      }
+      const directory = cwd || await session.getWorkingDirectory?.()
+      if (!directory) throw new Error('Verify the absolute working directory and supply it to terminal_task_start')
+      const route = await this.terminalTasks!.probeDetached(ssh, directory, context.signal)
+      if (tab.session !== session || !session.open || this.controlled.has(tab) || this.alternateScreen(tab)) {
+        throw new Error('The terminal changed during the execution check')
+      }
+      return route
+    }
     return this.holdTaskPane(tab, session, context, async () => {
       const state = this.controlled.get(tab)!
       const route = await this.terminalTasks!.probeShell(ssh, probe => {
@@ -539,9 +568,9 @@ export class TabbyTabToolsService implements OnDestroy {
     const dispatch = async (probe?: TerminalRouteProbe) => {
       if (tab.session !== session || !session?.open) throw new Error('The target terminal changed before dispatch')
       const desiredCwd = args.cwd
-      const actualCwd = probe?.cwd || (await this.serverIdentity(tab)).cwd
+      const actualCwd = probe && this.shellIntegration.has(tab) ? probe.cwd : (await this.serverIdentity(tab)).cwd
       if (desiredCwd && (!actualCwd || path.posix.resolve(desiredCwd) !== path.posix.resolve(actualCwd))) throw new Error('Select the requested working directory in the target shell first')
-      return this.call('send_input', { tabId, text: args.command, submit: true }, { ...contextForTab, terminalTaskScope: undefined, verifiedShell: probe && session })
+      return this.call('send_input', { tabId, text: args.command, submit: true }, { ...contextForTab, terminalTaskScope: undefined, verifiedShell: probe && this.shellIntegration.has(tab) ? session : undefined })
     }
     const fallback = async (reason: string, probe?: TerminalRouteProbe) => {
       const cwd = args.cwd || probe?.cwd || (await this.serverIdentity(tab)).cwd || context.workspace
@@ -550,25 +579,44 @@ export class TabbyTabToolsService implements OnDestroy {
       if (task.state !== 'shell_reserved') return task
       return { ...task, ...(await dispatch(probe)), state: 'shell', execution: 'shell', reason }
     }
-    if (!prefer && tab.profile?.type === 'ssh') return fallback('tmux preference is off')
+    if (!prefer) return fallback('tmux preference is off')
     if (tab.profile?.type !== 'local' && tab.profile?.type !== 'ssh' || process.platform === 'win32' && tab.profile?.type === 'local') {
       return fallback('tmux is unavailable for this terminal')
     }
-    const probe = await this.probeTaskShell(tab, context)
-    if (!probe.existing && (!prefer || !probe.available)) return fallback(prefer ? 'tmux is unavailable on the target host' : 'tmux preference is off', probe)
+    const probe = await this.probeTaskShell(tab, context, args.cwd)
+    if (!probe.available) return fallback('tmux is unavailable on the target host', probe)
     if (probe.existing && args.cwd && path.posix.resolve(args.cwd) !== probe.cwd) throw new Error('Select the requested working directory in the tmux pane before sending the command')
     const targetArgs = { ...args, tabId: tab.profile?.type === 'ssh' ? tabId : undefined, cwd: args.cwd ?? probe.cwd }
-    let task: any
-    try {
-      task = await this.terminalTasks!.call('terminal_task_start', targetArgs, { ...ports, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
-    } catch (error) {
-      if (!probe.existing && error instanceof TmuxUnavailableError) return fallback(error.message, probe)
-      throw error
-    }
+    const task = await this.terminalTasks!.call('terminal_task_start', targetArgs, { ...ports, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
     if (task.state !== 'reused') return { ...task, execution: 'tmux' }
     const sent = await this.holdTaskPane(tab, session, context, () =>
       this.terminalTasks!.call('terminal_task_send_existing', { id: task.id, command: args.command }, { ...ports, existing: probe.existing }))
     return { ...task, ...sent, execution: 'existing_tmux' }
+  }
+
+  private routeFingerprint (tab: BaseTerminalTabComponent<any>, context: TabToolContext): string {
+    const profile = tab.profile as any
+    const options = profile?.options || {}
+    const target = [profile?.type, profile?.id, options.host, options.port, options.user || options.username]
+    return createHash('sha256').update(JSON.stringify([path.resolve(context.workspace!), context.terminalTaskScope, target])).digest('hex')
+  }
+
+  private async restoreTaskRoute (tab: BaseTerminalTabComponent<any>, context: TabToolContext, fingerprint: string): Promise<void> {
+    if (!this.terminalTasks || !context.workspace || this.routedTasks.get(tab)?.fingerprint === fingerprint ||
+        !tab.session?.open || this.controlled.has(tab) || this.routingTabs.has(tab)) return
+    const session = tab.session
+    const id = (context.scheduledRunId || 'manual') + '/route-' + fingerprint.slice(0, 32)
+    if (!await this.terminalTasks.savedRoute(context.workspace, id, fingerprint)) return
+    if (this.routedTasks.get(tab)?.fingerprint === fingerprint) return
+    if (tab.session !== session || !session.open || this.controlled.has(tab) || this.routingTabs.has(tab)) {
+      throw new Error('Terminal changed while recovering its tmux task')
+    }
+    const others = [...this.tracked].filter(other => other !== tab && this.routeFingerprint(other, context) === fingerprint)
+    if (others.some(other => this.routedTasks.get(other)?.id === id)) return
+    if (others.length) throw new Error(`Multiple tabs match tmux task ${id}. Inspect it with terminal_task_read before continuing.`)
+    // Reading verifies the live machine, account and instance. A retry after a
+    // crash must never turn into an implicit replay of the original submission.
+    this.routedTasks.set(tab, { fingerprint, id, session, needsRead: true })
   }
 
   private async routeTaskCommand (tab: BaseTerminalTabComponent<any>, args: any, context: TabToolContext): Promise<any> {
@@ -576,51 +624,43 @@ export class TabbyTabToolsService implements OnDestroy {
     this.routingTabs.add(tab)
     try {
       const ports = { ...this.taskPorts(context), managedShell: true }
-      const scope = context.terminalTaskScope!
+      const routeFingerprint = this.routeFingerprint(tab, context)
       const route = this.routedTasks.get(tab)
       const session = tab.session
       const tabId = this.id(tab)
       const submit = (id: string, existing?: ExistingTmuxPane, freshPane = false) => {
-        const execute = () => this.terminalTasks!.call('terminal_task_run_command', { id, command: args.text }, { ...ports, existing, freshPane })
+        // A fresh tmux PTY cannot inherit the selected tab's sudo timestamp.
+        // Check it in the executing pane and never ask the model for a password.
+        const command = context.sudoLease
+          ? `if sudo -n -v; then eval '${args.text.replace(/'/g, "'\\''")}'; else printf '%s\\n' 'Tabby: attach to this tmux task, run sudo -v, then detach before retrying.' >&2; false; fi`
+          : args.text
+        const execute = () => this.terminalTasks!.call('terminal_task_run_command', { id, command }, { ...ports, existing, freshPane })
         return existing ? this.holdTaskPane(tab, session, context, execute) : execute()
       }
       const normal = (probe?: TerminalRouteProbe) => this.call('send_input', args,
-        { ...context, terminalTaskScope: undefined, allowTakeover: false, verifiedShell: probe && session })
-      const originalShell = async (probe?: TerminalRouteProbe, reason?: string) => {
-        this.routedTasks.set(tab, { scope, session, existing: probe?.existing })
-        return { ...(await normal(probe)), execution: probe?.existing ? 'existing_tmux' : 'shell', ...(reason && { executionReason: reason }) }
-      }
-      if (route?.scope === scope) {
+        { ...context, terminalTaskScope: undefined, allowTakeover: false, verifiedShell: probe && this.shellIntegration.has(tab) ? session : undefined })
+      const originalShell = async (probe: TerminalRouteProbe | undefined, reason: string) =>
+        ({ ...(await normal(probe)), execution: 'shell', executionReason: reason })
+      if (route?.fingerprint === routeFingerprint) {
         if (route.session !== session) throw new Error('The terminal changed. Inspect the saved tmux task before continuing.')
-        if (!route.id) {
-          if (!route.existing) return originalShell()
-          const current = await this.probeTaskShell(tab, context)
-          if (JSON.stringify(current.existing) !== JSON.stringify(route.existing)) throw new Error('The active tmux pane changed. Verify the original pane before continuing.')
-          return originalShell(current)
-        }
+        route.observation = undefined
         const sent = await submit(route.id, route.existing)
         return { ...sent, tabId, submitted: true, execution: route.existing ? 'existing_tmux' : 'tmux', taskId: route.id }
       }
-      if (context.preferTmux === false && tab.profile?.type === 'ssh') return originalShell(undefined, 'tmux preference is off')
+      if (context.preferTmux === false) return originalShell(undefined, 'tmux preference is off')
       if (tab.profile?.type !== 'local' && tab.profile?.type !== 'ssh' || process.platform === 'win32' && tab.profile?.type === 'local') {
         return originalShell(undefined, 'tmux is unavailable for this terminal')
       }
       const probe = await this.probeTaskShell(tab, context)
-      if ((!probe.existing && (!probe.available || context.preferTmux === false)) || context.sudoLease) {
-        return originalShell(probe, probe.available ? undefined : 'tmux is unavailable on the target host')
-      }
-      const key = 'route-' + createHash('sha256').update(JSON.stringify([scope, tabId])).digest('hex').slice(0, 32)
-      let task: any
-      try {
-        const shell = probe.shell ? "'" + probe.shell.replace(/'/g, "'\\''") + "'" : '/bin/sh'
-        task = await this.terminalTasks!.call('terminal_task_start', { key, title: `Task in ${tab.title}`.slice(0, 120), command: `exec ${shell} -i`,
-          cwd: probe.cwd, tabId: tab.profile?.type === 'ssh' ? tabId : undefined }, { ...ports, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
-      } catch (error) {
-        if (!probe.existing && error instanceof TmuxUnavailableError) return originalShell(probe, error.message)
-        throw error
-      }
+      if (!probe.available) return originalShell(probe, 'tmux is unavailable on the target host')
+      const primary = 'route-' + routeFingerprint.slice(0, 32)
+      const inUse = [...this.tracked].some(other => other !== tab && this.routedTasks.get(other)?.id === (context.scheduledRunId || 'manual') + '/' + primary)
+      const key = inUse ? 'route-' + randomBytes(16).toString('hex') : primary
+      const shell = probe.shell ? "'" + probe.shell.replace(/'/g, "'\\''") + "'" : '/bin/sh'
+      const task = await this.terminalTasks!.call('terminal_task_start', { key, title: `Task in ${tab.title}`.slice(0, 120), command: `exec ${shell} -i`,
+        cwd: probe.cwd, tabId: tab.profile?.type === 'ssh' ? tabId : undefined }, { ...ports, routeFingerprint, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
       if (task.state !== 'started' && task.state !== 'reused') throw new Error(`The tmux task ${task.id} is already reserved. Inspect its progress before continuing.`)
-      this.routedTasks.set(tab, { scope, id: task.id, session, existing: probe.existing })
+      this.routedTasks.set(tab, { fingerprint: routeFingerprint, id: task.id, session, existing: probe.existing })
       const sent = await submit(task.id, probe.existing, true)
       return { ...sent, tabId, submitted: true, execution: probe.existing ? 'existing_tmux' : 'tmux', taskId: task.id }
     } finally { this.routingTabs.delete(tab) }
@@ -940,6 +980,9 @@ export class TabbyTabToolsService implements OnDestroy {
   }
 
   async call (name: string, args: any, context?: TabToolContext): Promise<any> {
+    if (context?.workspace && context.owner && !('terminalTaskScope' in context) && context.preferTmux !== false) {
+      context = { ...context, terminalTaskScope: context.scheduledRunId || JSON.stringify(['sidebar', context.logScope || context.owner]) }
+    }
     const checkStopped = () => { if (context?.signal?.aborted) throw new Error('Agent task was stopped; command was not sent'); context?.beforeInput?.() }
     checkStopped()
     if (context?.readOnly && TABBY_MUTATIONS.has(name)) throw new Error('只读模式禁止 Tabby 修改操作')
@@ -1034,8 +1077,14 @@ export class TabbyTabToolsService implements OnDestroy {
     }
     if (!args || typeof args.tabId !== 'string') throw new Error('tabId is required')
     const tab = this.find(args.tabId)
-    const candidateRoute = tab instanceof BaseTerminalTabComponent && context?.terminalTaskScope ? this.routedTasks.get(tab) : undefined
-    const managedRoute = candidateRoute?.id && candidateRoute.scope === context?.terminalTaskScope ? candidateRoute : undefined
+    const fingerprint = context?.terminalTaskScope && context.workspace && tab instanceof BaseTerminalTabComponent
+      ? this.routeFingerprint(tab, context) : undefined
+    if (fingerprint && context && tab instanceof BaseTerminalTabComponent && ['send_input', 'send_keys', 'read_tab'].includes(name)) {
+      await this.restoreTaskRoute(tab, context, fingerprint)
+      checkStopped()
+    }
+    const candidateRoute = tab instanceof BaseTerminalTabComponent ? this.routedTasks.get(tab) : undefined
+    const managedRoute = candidateRoute?.fingerprint === fingerprint ? candidateRoute : undefined
     if (name === 'read_tab' && managedRoute && (args.mode === 'delta' || args.cursor || args.maxChars !== undefined)) {
       throw new Error('Delta reads are unavailable on a managed tmux route. Read a snapshot of this tab for task output.')
     }
@@ -1078,9 +1127,10 @@ export class TabbyTabToolsService implements OnDestroy {
       this.find(args.tabId)
     }
     if (context?.terminalTaskScope && tab instanceof BaseTerminalTabComponent) {
-      const route = this.routedTasks.get(tab)
-      if (route?.id && route.scope === context.terminalTaskScope && !['list_tabs', 'select_tab'].includes(name)) {
+      const route = managedRoute
+      if (route && !['list_tabs', 'select_tab'].includes(name)) {
         if (route.session !== tab.session) throw new Error('The target terminal changed. Read the saved tmux task to recover it.')
+        if (route.needsRead && (name === 'send_input' || name === 'send_keys')) throw new Error(`Recovered tmux task ${route.id}. Read a fresh read_tab snapshot before continuing. Do not replay the previous command.`)
         const ports = { ...this.taskPorts(context), managedShell: true, existing: route.existing }
         const id = route.id
         if (name === 'read_tab') {
@@ -1093,28 +1143,38 @@ export class TabbyTabToolsService implements OnDestroy {
             await new Promise(resolve => setTimeout(resolve, 125))
           } while (!context.signal?.aborted)
           checkStopped()
-          if (!current || current.state !== 'running' && current.state !== 'exited' || route.existing && current.commandOwner !== id) {
+          if (!current || current.state !== 'running' && current.state !== 'exited' || current.commandOwner !== id) {
             throw new Error(`The saved tmux task ${id} is unavailable. The original command may have run; inspect its record.`)
           }
           const server = await this.serverIdentity(tab)
+          if (tab.session !== route.session || !tab.session?.open) throw new Error('Terminal changed while inspecting the recovered task')
+          route.needsRead = false
+          route.observation = current.observation
           return { tabId: args.tabId, title: tab.title, server: { ...server, cwd: current.paneCwd || current.cwd }, controlledByAI: true,
             text: current.output, commandState: current.state === 'exited' ? 'ended' : current.pending && current.commandExit === undefined ? 'running' : 'prompt',
             exitCode: current.commandExit ?? current.exitCode, taskId: id, taskObservation: current.observation }
         }
         if (name === 'send_input' && args.mode === 'stdin' || name === 'send_keys') {
           const verified = await this.verifyObservation(args, context)
+          const observation = verified?.taskObservation ?? route.observation
+          if (!observation) throw new Error('Read a fresh read_tab snapshot before answering the tmux task')
           const current: TerminalTaskObservation = await this.terminalTasks!.call('terminal_task_read', { id }, ports)
-          if (current.state !== 'running' || !current.pending || current.commandExit !== undefined) throw new Error('The tmux command is no longer running')
+          if (current.state !== 'running' || current.commandOwner !== id || !current.pending || current.commandExit !== undefined) throw new Error('The tmux command is no longer running')
           const input = name === 'send_input' ? { text: args.text, submit: !!args.submit } :
             { key: (args.ctrl ? 'C-' : '') + (args.alt ? 'M-' : '') + (args.shift ? 'S-' : '') +
               (args.key === 'Backspace' ? 'BSpace' : args.key === 'Delete' ? 'DC' : args.ctrl && typeof args.key === 'string' ? args.key.toLowerCase() : args.key), repeat: args.repeat }
-          const send = () => this.terminalTasks!.call('terminal_task_input', { id, observation: verified?.taskObservation ?? current.observation, ...input }, ports)
+          route.observation = undefined
+          const send = () => this.terminalTasks!.call('terminal_task_input', { id, observation, ...input }, ports)
           return route.existing ? this.holdTaskPane(tab, route.session, context, send) : send()
         }
         if (name === 'release_tab') return { released: true, taskId: id }
         if (name === 'attach_process') throw new Error('Use read_tab and send_input(stdin) for the managed tmux task')
       }
-      if (name === 'send_input' && args.submit === true && args.mode !== 'stdin' && (args.verificationFor !== 0 || managedRoute) && typeof args.text === 'string') return this.routeTaskCommand(tab, args, context)
+      if (name === 'send_input' && args.submit === true && args.mode !== 'stdin' && typeof args.text === 'string') {
+        if (args.mode && args.mode !== 'command') throw new Error('Unknown input mode')
+        if (!args.text.trim() || args.text.length > TERMINAL_INPUT_MAX_LENGTH || args.text.includes('\0')) throw new Error('A valid shell command is required')
+        return this.routeTaskCommand(tab, args, context)
+      }
     }
     if (name === 'close_tab') {
       if (this.app.tabs.includes(tab)) await this.app.closeTab(tab, true)

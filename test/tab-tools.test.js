@@ -239,6 +239,78 @@ test('task dispatch falls back to the selected shell once when tmux is absent or
   const disabled = await tools.call('terminal_task_start', { ...args, key: 'disabled' }, { ...context, preferTmux: false })
   assert.equal(disabled.execution, 'shell')
   assert.deepEqual(tab.sent, ['echo hello\r', 'echo hello\r'])
+  tools.releaseOwner(context.owner)
+  const tabId = tools.attachmentTabId(tab)
+  const submit = () => tools.call('send_input', { tabId, text: 'echo sidebar', submit: true }, context)
+  noTmux = true
+  idleTaskPrompt(tab)
+  assert.equal((await submit()).execution, 'shell')
+  tools.releaseOwner(context.owner)
+  noTmux = false
+  idleTaskPrompt(tab)
+  // Probe failure after a successful fallback cannot authorize another raw command.
+  tools.terminalTasks.probeShell = async () => { throw new Error('cannot verify target') }
+  await assert.rejects(submit(), /cannot verify target/)
+  assert.deepEqual(tab.sent, ['echo hello\r', 'echo hello\r', 'echo sidebar\r'])
+})
+
+test('sidebar prefers tmux without OSC 133 and recovers the original pending command across Tabby restarts', {
+  skip: process.platform === 'win32' || spawnSync('tmux', ['-V']).status !== 0,
+}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-sidebar-tmux-'))
+  const context = { workspace: root, owner: 'sidebar-thread' }
+  const boot = async (restarted = false) => {
+    const tab = new FakeTerminal('Local shell', [])
+    tab.profile.id = 'local:default'
+    tab.session.getWorkingDirectory = async () => root
+    const tabs = restarted ? [new FakeTab('Settings'), tab] : [tab]
+    const app = { tabs, activeTab: tab, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+    const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app), undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
+    const tabId = (await tools.call('list_tabs', {}, context)).at(-1).id
+    return { tools, tabId, tab, send: (text, mode = 'command') => tools.call('send_input', { tabId, text, mode, submit: true }, context),
+      read: (waitMs = 0) => tools.call('read_tab', { tabId, waitMs }, context),
+      recover: () => tools.recoverTerminalTasks(root, new AbortController().signal) }
+  }
+  let app = await boot()
+  t.after(async () => {
+    const { tasks } = await app.tools.call('terminal_task_list', {}, context)
+    for (const task of tasks) {
+      const socket = task.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)?.[1]
+      if (socket) spawnSync('tmux', ['-L', socket, 'kill-server'], { env: { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' } })
+    }
+    app.tools.ngOnDestroy()
+    fs.rmSync(root, { force: true, recursive: true })
+  })
+  const first = await app.send('echo started >> starts; echo WAITING-$$; read answer; echo RESUMED-$answer-$$')
+  assert.equal(first.execution, 'tmux')
+  assert.deepEqual(app.tab.sent, [])
+  const { taskId: id, tabId } = first
+  const before = await app.tools.call('terminal_task_read', { id }, context)
+  assert.match(before.hostFingerprint, /^[a-f0-9]{64}$/)
+  assert.match(before.accountFingerprint, /^[a-f0-9]{64}$/)
+  app.tools.ngOnDestroy()
+  app = await boot(true)
+  assert.notEqual(app.tabId, tabId)
+  assert.deepEqual(await app.recover(), [id])
+  await assert.rejects(app.send('echo replay >> starts'), /Read a fresh read_tab/)
+  await assert.rejects(app.send('early', 'stdin'), /Read a fresh read_tab/)
+  const current = await app.read(100)
+  assert.equal(current.taskId, id)
+  assert.equal(current.commandState, 'running')
+  assert.ok(current.text.includes('WAITING-' + before.pid))
+  assert.doesNotMatch(current.text, /TABBY_TASK_BEGIN|TABBY_TASK_EXIT/)
+  const other = await app.tools.call('read_tab', { tabId: app.tabId }, { ...context, workspace: path.dirname(root) })
+  assert.equal(other.taskId, undefined)
+  assert.doesNotMatch(other.text, /WAITING/)
+  await app.send('once', 'stdin')
+  const after = await app.read(2000)
+  assert.equal(after.exitCode, 0)
+  assert.ok(after.text.includes('RESUMED-once-' + before.pid))
+  assert.equal(fs.readFileSync(path.join(root, 'starts'), 'utf8'), 'started\n')
+  assert.deepEqual(await app.recover(), [])
+  assert.deepEqual(app.tab.sent, [])
+  assert.equal((await app.send('echo next')).taskId, id)
+  assert.equal((await app.read(2000)).exitCode, 0)
 })
 
 test('workflow and scheduled command scope uses the saved tmux route for reads and subsequent steps', {

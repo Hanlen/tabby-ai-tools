@@ -1278,6 +1278,7 @@
   "添加 tmux 任务：": "Add a tmux task:",
   "优先使用 tmux": "Prefer tmux",
   "主机指纹：{0}": "Host fingerprint {0}",
+  "账号指纹：{0}": "Account fingerprint {0}",
   "主机指纹待核验": "Host fingerprint unverified",
   "使用原 Shell": "Original shell",
   "请选择此模型支持的推理强度或服务商默认": "Select a supported effort for this model or use the provider default."

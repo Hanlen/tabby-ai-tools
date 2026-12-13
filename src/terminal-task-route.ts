@@ -1,4 +1,4 @@
-import { terminalTaskHostFunction, taskHostPattern } from './terminal-task-host'
+import { terminalTaskHostFunction, currentTaskHostPattern } from './terminal-task-host'
 
 export interface ExistingTmuxPane {
   socket: string
@@ -36,7 +36,7 @@ printf '%s|%s|%s|%s|%s|%s\\n' "$tabby_mode" "$(pwd -P)" "$(tabby_task_host)" "$t
 export function parseTerminalRoute (line: string): TerminalRouteProbe | undefined {
   const [mode, cwd, hostIdentity, shellPath, tmuxPath, socket, session, pane, server, clients, copyMode, alternate] = line.trimEnd().split('|')
   if (!['tmux', 'available', 'shell'].includes(mode) || !cwd?.startsWith('/') || /[\x00-\x1f\x7f]/.test(cwd) ||
-      hostIdentity && !taskHostPattern.test(hostIdentity)) return undefined
+      (mode !== 'shell' || hostIdentity) && !currentTaskHostPattern.test(hostIdentity)) return undefined
   const executable = (value: string) => value?.startsWith('/') && !/[\x00-\x1f\x7f]/.test(value) ? value : undefined
   const route = { cwd, available: mode !== 'shell', hostIdentity, shell: executable(shellPath), tmux: executable(tmuxPath) }
   if (mode === 'tmux') {

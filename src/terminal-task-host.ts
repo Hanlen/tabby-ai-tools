@@ -32,10 +32,15 @@ tabby_task_host() {
   [ "$tabby_id" != 00000000000000000000000000000000 ] && [ "$tabby_id" != 00000000-0000-0000-0000-000000000000 ] || return 1
   tabby_digest=$(printf '%s\\n%s' 'tabby-ai-tasks-v1:f76f3cd2518c47b0b0ad4a2d4d811e8d' "$tabby_id" | tabby_task_sha256) || return 1
   tabby_uid=$(id -u) || return 1
-  printf '%s:%s\\n' "\${tabby_digest%% *}" "$tabby_uid"
+  tabby_user=$(id -un) || return 1
+  [ -n "$tabby_user" ] || return 1
+  tabby_account=$(printf '%s\\n%s\\n%s' "\${tabby_digest%% *}" "$tabby_uid" "$tabby_user" | tabby_task_sha256) || return 1
+  printf '%s:%s:%s\\n' "\${tabby_digest%% *}" "$tabby_uid" "\${tabby_account%% *}"
 }`
 
 export const terminalTaskHostProbe = `${terminalTaskHostFunction}
 tabby_task_identity=$(tabby_task_host) || { printf '%s\\n' 'Tabby could not verify the execution host fingerprint' >&2; exit 74; }`
 
-export const taskHostPattern = /^[a-f0-9]{64}:\d+$/
+// Older records only stored a machine digest and the effective UID.
+export const taskHostPattern = /^[a-f0-9]{64}:\d+(:[a-f0-9]{64})?$/
+export const currentTaskHostPattern = /^[a-f0-9]{64}:\d+:[a-f0-9]{64}$/

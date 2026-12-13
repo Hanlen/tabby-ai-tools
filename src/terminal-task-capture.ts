@@ -32,7 +32,10 @@ export const endTaskOutput = (command: string): string => 'TABBY_TASK_EXIT_' + c
 
 export function captureTaskOutput (directory: string, command: string): string {
   // All substitutions come from validated socket names and random hex IDs.
-  return `umask 077; LC_ALL=C exec awk -v dir=${directory} -v begin=${beginTaskOutput(command)} -v end=${endTaskOutput(command)} '${collector}'`
+  // mawk otherwise waits for a full input buffer on a live pipe, even when
+  // the command's final receipt is already visible in the pane.
+  return `umask 077; case "$(awk -W version </dev/null 2>/dev/null)" in mawk*) set -- -W interactive ;; *) set -- ;; esac
+LC_ALL=C exec awk "$@" -v dir=${directory} -v begin=${beginTaskOutput(command)} -v end=${endTaskOutput(command)} '${collector}'`
 }
 
 export function readTaskOutput (directory: string): string {

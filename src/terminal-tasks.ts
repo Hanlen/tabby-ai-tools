@@ -6,7 +6,7 @@ import { execStream } from './attachment-transport'
 import type { TransferTarget } from './attachment-transport'
 import { redactMemory } from './task-memory'
 import { TERMINAL_INPUT_MAX_LENGTH } from './terminal-limits'
-import { taskHostPattern, terminalTaskHostProbe } from './terminal-task-host'
+import { currentTaskHostPattern, taskHostPattern, terminalTaskHostProbe } from './terminal-task-host'
 import { parseTerminalRoute, terminalRouteProbe } from './terminal-task-route'
 import type { ExistingTmuxPane, TerminalRouteProbe } from './terminal-task-route'
 import { beginTaskOutput, captureTaskOutput, endTaskOutput, readTaskOutput, removeTaskOutput, taskCapturePath } from './terminal-task-capture'
@@ -27,6 +27,7 @@ interface Task {
   existing?: ExistingTmuxPane
   shellFallback?: boolean
   legacyServer?: string
+  routeFingerprint?: string
   tmuxExecutable?: string
 }
 interface Context {
@@ -39,6 +40,7 @@ interface Context {
   existing?: ExistingTmuxPane
   shellFallback?: boolean
   freshPane?: boolean
+  routeFingerprint?: string
   tmuxExecutable?: string
 }
 interface Result { code: number; stdout: string; stderr: string }
@@ -75,9 +77,10 @@ function taskFilename (id: unknown): string {
   return `${scope}.${key}.json`
 }
 
-function publicTask ({ socket, hostIdentity, instance, shell, existing, legacyServer, tmuxExecutable, ...task }: Task) {
+function publicTask ({ socket, hostIdentity, instance, shell, existing, legacyServer, tmuxExecutable, routeFingerprint, ...task }: Task) {
   const target = existing ? `-S ${quote(existing.socket)} attach-session -t ${quote(existing.session)}` : `-L ${socket} attach-session -t '=task'`
-  return { ...task, hostFingerprint: hostIdentity?.split(':')[0], attachCommand: task.shellFallback ? '' : `TMUX= TMUX_TMPDIR=/tmp ${tmuxExecutable ? quote(tmuxExecutable) : 'tmux'} ${target}` }
+  const [hostFingerprint, , accountFingerprint] = hostIdentity?.split(':') || []
+  return { ...task, hostFingerprint, accountFingerprint, managedShell: !!shell, attachCommand: task.shellFallback ? '' : `TMUX= TMUX_TMPDIR=/tmp ${tmuxExecutable ? quote(tmuxExecutable) : 'tmux'} ${target}` }
 }
 export type TerminalTaskSummary = ReturnType<typeof publicTask>
 export type TerminalTaskObservation = TerminalTaskSummary & (
@@ -95,9 +98,10 @@ function validPane (pane: ExistingTmuxPane): boolean {
 
 function bindHost (run: Run, identity: string): Run {
   if (!taskHostPattern.test(identity)) throw new Error('Invalid saved terminal task host fingerprint')
+  const actual = currentTaskHostPattern.test(identity) ? '$tabby_task_identity' : '${tabby_task_identity%:*}'
   return async script => {
     const result = await run(`${terminalTaskHostProbe}
-if [ "$tabby_task_identity" != ${quote(identity)} ]; then
+if [ "${actual}" != ${quote(identity)} ]; then
   printf '%s\\n' 'Terminal task host fingerprint or execution account changed. Reconnect to the original host and account.' >&2
   exit 73
 fi
@@ -109,10 +113,17 @@ ${script}`)
 
 function localExec (script: string, signal: AbortSignal): Promise<Result> {
   return new Promise((resolve, reject) => {
-    execFile('/bin/sh', ['-c', script], { signal, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    signal.throwIfAborted()
+    // In Tabby's renderer Zone.js mutates the frozen listener options passed
+    // by Node's child_process signal handler. Manage cancellation ourselves.
+    const cancel = () => child.kill()
+    const child = execFile('/bin/sh', ['-c', script], { maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+      signal.removeEventListener('abort', cancel)
+      if (signal.aborted) { reject(signal.reason); return }
       if (error && typeof error.code !== 'number') { reject(error); return }
       resolve({ code: Number(error?.code || 0), stdout, stderr })
     })
+    signal.addEventListener('abort', cancel)
   })
 }
 
@@ -130,6 +141,70 @@ async function remoteExec (target: TransferTarget, script: string, signal: Abort
 /** A durable task ID is reserved before launch. Only that first caller may create its tmux server. */
 export class TerminalTasks {
   constructor (private root: string) {}
+
+  // Recovery is read-only. Never use startup as the first trust decision for a
+  // legacy record, start an SSH connection, or submit a command on a retry.
+  async recover (context: Context): Promise<string[]> {
+    const directory = path.join(this.root, hash(path.resolve(context.workspace)))
+    const { tasks } = await this.list(directory, context.runId, true)
+    const candidates = tasks.filter(task => !task.shellFallback && task.accountFingerprint)
+    const running: string[] = []
+    for (let i = 0; i < candidates.length; i += 4) {
+      context.signal?.throwIfAborted()
+      await Promise.all(candidates.slice(i, i + 4).map(async ({ id }) => {
+        try {
+          const current: TerminalTaskObservation = await this.call('terminal_task_read', { id }, context)
+          if (current.state === 'running' && (!current.managedShell ||
+            current.commandOwner === id && current.pending && current.commandExit === undefined)) running.push(id)
+        } catch {
+          // A disconnected or mismatched host must not prevent other recoveries.
+          // A manual read still reports its exact failure.
+          context.signal?.throwIfAborted()
+        }
+      }))
+    }
+    return running
+  }
+
+  // Never infer ownership from the transient Tabby tab number or tmux socket alone.
+  async savedRoute (workspace: string, id: string, fingerprint: string): Promise<boolean> {
+    const directory = path.join(this.root, hash(path.resolve(workspace)))
+    let task: Task
+    try { task = await this.load(directory, id) }
+    catch (error: any) { if (error.code === 'ENOENT') return false; throw error }
+    if (!task.shell || (!task.instance && !task.existing) || task.routeFingerprint !== fingerprint ||
+        !task.hostIdentity || !currentTaskHostPattern.test(task.hostIdentity)) {
+      throw new Error(`Inspect saved tmux task ${id} before continuing. Its original pane cannot be rebound automatically.`)
+    }
+    return true
+  }
+
+  /** A shell without OSC 133 must never receive probe keystrokes. Use an
+   * independent local process or the selected native SSH exec channel. */
+  async probeDetached (ssh: TerminalTaskSSH | undefined, cwd: string, signal?: AbortSignal): Promise<TerminalRouteProbe> {
+    if (!safePath(cwd)) throw new Error('Verify the working directory before starting a detached task')
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    const timer = setTimeout(cancel, 4500)
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      signal?.throwIfAborted()
+      const result = await this.executor(controller.signal, ssh)(`cd ${quote(cwd)} || exit 1
+if tabby_tmux=$(command -v tmux); then
+  ${terminalTaskHostProbe}
+  printf 'available|%s|%s||%s|\\n' "$(pwd -P)" "$tabby_task_identity" "$tabby_tmux"
+else
+  printf 'shell|%s||||\\n' "$(pwd -P)"
+fi`)
+      checked(result)
+      const probe = parseTerminalRoute(result.stdout)
+      if (!probe) throw new Error('The detached execution target could not be verified')
+      return probe
+    } finally {
+      signal?.removeEventListener('abort', cancel)
+      clearTimeout(timer)
+    }
+  }
 
   async probeShell (ssh: TerminalTaskSSH | undefined, send: (probe: string) => void, signal?: AbortSignal): Promise<TerminalRouteProbe> {
     const directory = '/tmp/tabby-route-' + random()
@@ -216,6 +291,9 @@ export class TerminalTasks {
       return this.runShellCommand(task, run, current, args.command, true)
     }
     const sameExistingPane = !!task.existing && JSON.stringify(context.existing) === JSON.stringify(task.existing)
+    if (name === 'terminal_task_run_command' && task.existing && !sameExistingPane) {
+      throw new Error('This task reused a user pane. Verify its attached shell prompt before starting a new command.')
+    }
     if (name === 'terminal_task_run_command' && context.managedShell && task.shell && (!task.existing || sameExistingPane)) {
       if (current.state !== 'running' || current.pending && current.commandExit === undefined ||
         task.existing && current.commandOwner && current.commandOwner !== task.id && !context.freshPane) {
@@ -249,6 +327,8 @@ export class TerminalTasks {
       if (binding) Object.assign(task, binding)
     }
     if (task.hostIdentity !== undefined && !taskHostPattern.test(task.hostIdentity)) throw new Error('Invalid saved terminal task host fingerprint')
+    if (task.routeFingerprint !== undefined && (!/^[a-f0-9]{64}$/.test(task.routeFingerprint) ||
+        !task.hostIdentity || !currentTaskHostPattern.test(task.hostIdentity))) throw new Error('Invalid saved terminal task route or account fingerprint')
     if (task.instance !== undefined && !/^[a-f0-9]{32}$/.test(task.instance)) throw new Error('Invalid saved tmux instance')
     if (task.existing !== undefined && !validPane(task.existing)) throw new Error('Invalid saved tmux pane')
     if (task.tmuxExecutable !== undefined && !safePath(task.tmuxExecutable)) throw new Error('Invalid saved tmux executable')
@@ -272,7 +352,7 @@ done
 true`)
     checked(probe)
     const [identity, ...sockets] = probe.stdout.trim().split('\n')
-    if (!taskHostPattern.test(identity) || !sockets.includes(task.socket)) return undefined
+    if (!currentTaskHostPattern.test(identity) || !sockets.includes(task.socket)) return undefined
     const current = await bindHost(exec, identity)(`${tmux(task)} display-message -pt %0 '#{pid}:#{start_time}'`)
     const legacyServer = current.stdout.trim()
     if (current.code !== 0 || !/^\d+:\d+$/.test(legacyServer)) return undefined
@@ -295,7 +375,7 @@ true`)
     } finally { await fs.unlink(temporary).catch(() => undefined) }
   }
 
-  private async list (directory: string, runId?: string) {
+  private async list (directory: string, runId?: string, recovering = false) {
     const entries = await fs.readdir(directory).catch(error => {
       if (error.code === 'ENOENT') return []
       throw error
@@ -304,8 +384,12 @@ true`)
       const match = /^(manual|[a-f0-9]{24})\.([a-z0-9][a-z0-9_-]{0,63})\.json$/.exec(file)
       return match && (!runId || match[1] === runId) ? [`${match[1]}/${match[2]}`] : []
     })
-    const tasks = await Promise.all(ids.map(id => this.load(directory, id)))
-    return { tasks: tasks.sort((a, b) => b.createdAt - a.createdAt).slice(0, 100).map(publicTask), total: tasks.length }
+    const tasks = (await Promise.all(ids.map(id => this.load(directory, id).catch(error => {
+      if (!recovering) throw error
+      return undefined
+    })))).filter((task): task is Task => !!task)
+    tasks.sort((a, b) => b.createdAt - a.createdAt)
+    return { tasks: (recovering ? tasks : tasks.slice(0, 100)).map(publicTask), total: tasks.length }
   }
 
   private async start (directory: string, args: any, context: Context, signal: AbortSignal) {
@@ -340,13 +424,14 @@ printf '%s\\n' "$tabby_task_identity"`)
     if (preflight.code === 127 && /^tabby_tmux_unavailable$/m.test(preflight.stderr)) throw new TmuxUnavailableError('tmux is required on the execution host')
     checked(preflight)
     const hostIdentity = preflight.stdout.trim()
-    if (!taskHostPattern.test(hostIdentity)) throw new Error('The execution host fingerprint could not be verified')
-    if (context.expectedHost && (context.existing ? context.expectedHost.split(':')[0] !== hostIdentity.split(':')[0] : context.expectedHost !== hostIdentity)) {
+    if (!currentTaskHostPattern.test(hostIdentity)) throw new Error('The execution host fingerprint could not be verified')
+    if (context.expectedHost !== undefined && context.expectedHost !== hostIdentity) {
       throw new Error('The selected shell and the task execution host or account do not match')
     }
     const run = bindHost(exec, hostIdentity)
     const task: Task = { id, title: redactMemory(title.trim(), 120), cwd, createdAt: Date.now(), socket: 'tabby-task-' + random(),
       hostIdentity, tmuxExecutable, ...(context.existing ? { existing: context.existing } : { instance: random() }), ...((context.managedShell || context.existing) && { shell: true }),
+      ...(context.routeFingerprint && { routeFingerprint: context.routeFingerprint }),
       ...(objective && { objective: redactMemory(objective.trim(), 2000) }),
       ...(ssh && { ssh: { profileId: ssh.profileId, host: ssh.host, username: ssh.username, port: ssh.port } }) }
     if (task.existing && (await this.read(task, run)).state !== 'running') throw new Error('The active tmux pane changed before binding')
@@ -391,6 +476,8 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
     const receipt = receiptId ? new RegExp(`^${endTaskOutput(receiptId)}:(\\d{1,3})$`, 'm').exec(screen) : undefined
     let commandExit = receipt ? Number(receipt[1]) : undefined
     let taskScreen = receipt ? screen.replace(receipt[0], '') : screen
+    const begin = pending && commandOwner === task.id ? new RegExp(`^${beginTaskOutput(pending)}$`, 'm').exec(screen) : undefined
+    const visible = begin ? screen.slice(begin.index + begin[0].length + 1, receipt?.index) : ''
     if (task.existing) {
       taskScreen = ''
       if (pending && commandOwner === task.id) {
@@ -398,14 +485,18 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
         checked(recordedOutput)
         const separator = recordedOutput.stdout.indexOf('\n')
         const recordedStatus = recordedOutput.stdout.slice(0, separator)
-        if (/^\d{1,3}$/.test(recordedStatus)) commandExit = Number(recordedStatus)
+        // A screen receipt can precede the pipe collector. Never acknowledge
+        // completion until the bounded log has also reached that receipt.
+        commandExit = /^\d{1,3}$/.test(recordedStatus) ? Number(recordedStatus) : undefined
         const recorded = separator < 0 ? '' : recordedOutput.stdout.slice(separator + 1)
-        const begin = new RegExp(`^${beginTaskOutput(pending)}$`, 'm').exec(screen)
-        const visible = begin ? screen.slice(begin.index + begin[0].length, receipt?.index) : ''
         // The log survives scrollback truncation. A live snapshot can also expose
         // the current partial prompt line while the begin marker is still visible.
         taskScreen = commandExit !== undefined ? recorded || (receipt ? visible : '') : visible || recorded
       }
+    } else if (begin) {
+      // A persistent shell echoes the wrapper and contains previous commands.
+      // Present only the latest command's output when its boundary is visible.
+      taskScreen = visible
     }
     const output = redactMemory(taskScreen.trimEnd(), taskScreen.length).slice(-10000)
     return { ...publicTask(task), state: dead === '1' ? 'exited' as const : 'running' as const,

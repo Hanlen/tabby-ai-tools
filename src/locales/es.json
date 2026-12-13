@@ -1278,6 +1278,7 @@
   "添加 tmux 任务：": "Añadir una tarea de tmux:",
   "优先使用 tmux": "Preferir tmux",
   "主机指纹：{0}": "Huella del host {0}",
+  "账号指纹：{0}": "Huella de la cuenta {0}",
   "主机指纹待核验": "Huella del host sin verificar",
   "使用原 Shell": "Shell original",
   "请选择此模型支持的推理强度或服务商默认": "Elige un nivel de razonamiento compatible con este modelo o usa el predeterminado del proveedor."

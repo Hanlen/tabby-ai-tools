@@ -567,6 +567,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   terminalTaskWorkspace = ''
   terminalTasks: TerminalTaskSummary[] = []
   terminalTaskObservation?: TerminalTaskObservation
+  recoveredTerminalTasks = new Set<string>()
+  private terminalRecovery?: AbortController
   terminalTaskPreferenceError = ''
   savingTmuxPreference = false
   private workflowTmux?: { token: string; prefer: boolean }
@@ -872,6 +874,23 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   scheduledTaskRunning (task: ScheduledTask): boolean {
     return !!this.agents?.scheduler?.changes$.value.runs.some(r => r.taskId === task.id && ['running', 'waiting_approval'].includes(r.status))
   }
+  async recoverTerminalTasks (): Promise<void> {
+    this.terminalRecovery?.abort()
+    this.recoveredTerminalTasks.clear()
+    const workspace = this.cwd || this.settings.cwd || os.homedir()
+    const controller = this.terminalRecovery = new AbortController()
+    try {
+      const ids = await this.tabTools.recoverTerminalTasks(workspace, controller.signal)
+      if (controller.signal.aborted || this.panelDestroyed || this.cwd && this.cwd !== workspace) return
+      this.zone.run(() => {
+        this.recoveredTerminalTasks = new Set(ids)
+        this.changeDetector?.detectChanges()
+      })
+    } catch {
+      // Discovery must not block chat recovery. Manual reads show the exact error.
+    }
+  }
+
   async openTerminalTasks (id?: string): Promise<void> {
     if (this.terminalTaskLoading) return
     const workspace = this.cwd
@@ -887,12 +906,16 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         const observation = await this.tabTools.call('terminal_task_read', { id }, context)
         if (this.cwd === workspace) {
           this.terminalTaskObservation = observation
+          if (observation.state !== 'running' || observation.commandExit != null) this.recoveredTerminalTasks.delete(id)
           if (observation.hostFingerprint) this.terminalTasks = this.terminalTasks.map(task =>
-            task.id === id ? { ...task, hostFingerprint: observation.hostFingerprint } : task)
+            task.id === id ? { ...task, hostFingerprint: observation.hostFingerprint, accountFingerprint: observation.accountFingerprint } : task)
         }
       } else {
         const { tasks } = await this.tabTools.call('terminal_task_list', {}, context)
-        if (this.cwd === workspace) this.terminalTasks = tasks
+        if (this.cwd === workspace) {
+          this.terminalTasks = tasks
+          void this.recoverTerminalTasks()
+        }
       }
     } catch (error: any) { this.terminalTaskError = String(error.message) }
     finally { this.zone.run(() => { this.terminalTaskLoading = false; this.changeDetector?.detectChanges() }) }
@@ -913,8 +936,14 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.zone.run(() => { this.savingTmuxPreference = false; this.changeDetector?.detectChanges() })
     }
   }
+  canContinueTerminalTask (id: string): boolean {
+    const current = this.terminalTaskObservation
+    return current?.id === id && (current.state === 'exited' || current.state === 'running' &&
+      (!current.managedShell || current.commandOwner === id))
+  }
   draftTerminalTask (id?: string): void {
     if (this.terminalTaskWorkspace !== this.cwd || this.busy) return
+    if (id && !this.canContinueTerminalTask(id)) return
     const draft = id ? this.t('查看 tmux 任务 {0} 的实际进度，再根据原目标继续。', [id]) : this.t('添加 tmux 任务：') + ' '
     this.onPromptChanged([this.prompt, draft].filter(Boolean).join('\n\n'))
   }
@@ -1740,6 +1769,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.authMenuOpen = false
       this.codexSignedIn = false
       this.cwd = targetCwd
+      void this.recoverTerminalTasks()
       if (transferredId) this.settings.threads[this.cwd] = transferredId
       this.threadId = ''
       this.refreshAttachments()
@@ -1853,6 +1883,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.codex.client.on('recovered', this.onRecovered)
     this.codex.client.on('recoveryFailed', this.onRecoveryFailed)
     this.codex.client.on('disconnected', this.onDisconnect)
+    void this.recoverTerminalTasks()
     if (await this.reconnect()) await this.restoreTaskRouteHandoff()
   }
 
@@ -2525,7 +2556,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
             const executionContext = memory.library.executionContext(this.threadId)
             if (executionContext) memoryContext += '\n' + executionContext
             if (selectedWorkflow?.instructions) memoryContext += '\n用户编辑的流程说明（遵守结构化步骤的身份、依赖与验收约束）：' + selectedWorkflow.instructions
-            if (selectedWorkflow && this.sudoWorkflow) memoryContext += '\n此流程包含 sudo。执行前先核对各步骤实际终端、主机与目录，提示用户在每个实际执行终端运行 sudo -v 或 sudo ls 完成认证，然后等待用户确认。不要索取或输入密码；其他终端的认证可能不共享。终端命令将以 sudo -n -v 预检，认证失败时停止并请用户重新认证。此流程的所有 Shell 命令使用 tabby_tabs.send_input，在实际目标终端执行，不要改用本机 commandExecution。保活由插件管理。'
+            if (selectedWorkflow && this.sudoWorkflow) memoryContext += '\n此流程包含 sudo。执行前先核对各步骤实际终端、主机与目录，提示用户在每个实际执行终端运行 sudo -v 或 sudo ls 完成认证，然后等待用户确认。不要索取或输入密码，其他终端的认证可能不共享。终端命令将以 sudo -n -v 预检，认证失败时停止并请用户在实际任务窗格重新认证。专用 tmux 任务需由用户连接任务、认证后再分离。此流程的所有 Shell 命令使用 tabby_tabs.send_input，在实际目标终端执行，不要改用本机 commandExecution。'
             if (remember) this.memoryNotice = '正在录制流程；完成后可设置别名'
             if (matchedWorkflow) this.memoryNotice = `参考流程：${matchedWorkflow.title} · 此前完成 ${matchedWorkflow.successes} 次`
             else if (!remember && suggestion.preferences.length) this.memoryNotice = `已参考 ${suggestion.preferences.length} 条操作偏好`
@@ -2880,7 +2911,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
               if (signal?.aborted || this.threadId !== owner || this.codex !== backend) throw new Error('流程已停止或切换')
               if (token && this.workflowTmux?.token !== token) this.workflowTmux = { token, prefer: this.preferTmux }
               const result = await this.tabTools.call(name, args, { owner, workspace: settings.cwd, logScope: JSON.stringify([backend.sessionSpace?.key || profileId || 'default', owner]), signal, sudoLease: this.sudoWorkflow, readOnly: settings.sandbox === 'read-only', terminalContext,
-                terminalTaskScope: token ? JSON.stringify([owner, token]) : undefined, preferTmux: token ? this.workflowTmux?.prefer : settings.preferTmux })
+                terminalTaskScope: token ? JSON.stringify([owner, token]) : this.preferTmux ? JSON.stringify(['sidebar', backend.sessionSpace?.key || profileId || 'default', owner]) : undefined,
+                preferTmux: token ? this.workflowTmux?.prefer : this.preferTmux })
               if (memory?.enabled) library?.record(owner, token, name, args, result)
               if (library && write) { library.clearAction(owner, token); await library.persistRun(owner) }
               return result
@@ -3353,6 +3385,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
 
   ngOnDestroy (): void {
     this.panelDestroyed = true
+    this.terminalRecovery?.abort()
     this.clearRoutingDebug()
     this.routingTask?.controller.abort()
     this.removeMenuListeners?.()
