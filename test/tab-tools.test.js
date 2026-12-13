@@ -219,7 +219,9 @@ test('SSH submit with no reported cwd verifies one foreground shell, even after 
     ].join('\n'))
   }
   for (processes of ['', '$$ pts/1 22 33 bash', '$$ pts/1 22 22 bash\n1234 pts/2 44 44 zsh']) {
-    await assert.rejects(submit(), /unique foreground shell directory.*terminal_task_start/)
+    await assert.rejects(submit(), /unique foreground shell directory/)
+    await assert.rejects(tools.call('terminal_task_start', { tabId, cwd: root, key: 'wrong-host', title: 'Explicit cwd',
+      command: 'echo do-not-run' }, context), /unique foreground shell directory/)
   }
   assert.equal((await tools.call('terminal_task_list', {}, context)).total, 0)
   processes = '$$ pts/1 22 22 bash\n1234 ? 44 -1 sh'
@@ -1747,4 +1749,93 @@ test('MCP and the sidebar share atomic input ownership and explicit Ctrl+C never
     assert.deepEqual(terminal.sent, ['sleep 30\r', 'read answer\r', '\x03'])
     tools.releaseOwner('mcp:lease');terminal.sendInput('manual');assert.equal(terminal.sent.at(-1),'manual')
   } finally { tools.ngOnDestroy() }
+})
+
+test('a targeted task shares its split pane, returns to the terminal and can show the next command there', async t => {
+  const source = new FakeTerminal('Jump', [])
+  const split = new FakeSplit([new FakeTerminal('Other', []), source])
+  const app = { activeTab: null, selectTab (tab) { this.activeTab = tab } }
+  const panels = []
+  const views = new TerminalTaskViews(app, () => assert.fail('do not open a tab'), async () => ({
+    state: 'running', output: 'ready', cwd: '/srv',
+  }), () => {}, (tab, screen, dismiss) => {
+    assert.equal(tab, source)
+    const panel = { screen, dismiss }
+    panels.push(panel)
+    return () => { panel.removed = true }
+  })
+  t.after(() => views.destroy())
+  const launch = { workspace: '/test', id: 'manual/job', title: 'Job', source, command: 'pwd' }
+  views.show(launch)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(app.activeTab, split)
+  assert.equal(split.getFocusedTab(), source)
+  assert.equal(panels[0].screen.value.output, 'ready')
+  panels[0].dismiss()
+  assert.equal(panels[0].removed, true)
+  assert.deepEqual([...views.runningTabs()], [source])
+  views.show({ ...launch, command: 'date' })
+  assert.equal(panels[1].screen.value.command, 'date')
+  views.detach(source)
+  assert.equal(panels[1].removed, true)
+  assert.deepEqual([...views.runningTabs()], [])
+  assert.deepEqual(source.sent, [])
+})
+
+test('a nested SSH login bypasses cached outer routes, releases the PTY on exit and never replays a named task', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-nested-'))
+  const tab = new FakeTerminal('Jump', ['target$ '])
+  tab.profile = { type: 'ssh', id: 'jump', options: { host: 'gateway', user: 'operator' } }
+  tab.sshSession = { open: true }
+  tab.session.middleware = { outputToSession$: new Subject() }
+  const buffer = tab.frontend.xterm.buffer.active
+  Object.assign(buffer, { baseY: 0, cursorX: 8, cursorY: 0,
+    getLine: () => ({ translateToString: (_, start = 0, end) => 'target$ '.slice(start, end) }) })
+  const app = { tabs: [tab], activeTab: tab, tabsChanged$: new Subject(), activeTabChange$: new Subject(),
+    openNewTabRaw: () => assert.fail('must not open a new tab') }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app), undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
+  t.after(() => { tools.ngOnDestroy(); fs.rmSync(root, { force: true, recursive: true }) })
+  const context = { workspace: root, owner: 'one', terminalTaskScope: 'sidebar' }
+  const tabId = tools.attachmentTabId(tab)
+  const args = { tabId, key: 'target', title: 'Check target', command: 'echo target', cwd: '/inner' }
+  const read = () => tools.call('read_tab', { tabId }, context)
+  tools.routedTasks.set(tab, { fingerprint: tools.routeFingerprint(tab, context), session: tab.session, id: 'manual/outer' })
+  tools.terminalTasks.directSSHShell = async () => false
+  tools.terminalTasks.executor = () => assert.fail('no task commands on the outer SSH connection')
+  const hop = { pid: 22, tty: 'pts/1', started: '42', executable: '/usr/bin/ssh' }
+  tools.remoteProcess = async () => hop
+  const start = () => tools.call('terminal_task_start', args, context)
+  await assert.rejects(start(), /Read a fresh/)
+  assert.equal((await read()).text, 'target$ ')
+  tab.session.middleware.outputToSession$.next('user input')
+  await assert.rejects(start(), /Read a fresh/)
+  await read()
+  const host = 'a'.repeat(64) + ':20:' + 'b'.repeat(64)
+  let instance
+  tab.sendInput = line => {
+    tab.sent.push(line)
+    if (!line.startsWith('/bin/sh')) return
+    instance = line.match(/tabby-hop-exit;([a-f0-9]{32})/)[1]
+    tab.session.output$.next('\x1b]777;tabby-hop;' + instance + ';' + host + ';L2lubmVyCg==\x07')
+  }
+  const result = await start()
+  assert.equal(result.execution, 'nested_ssh')
+  assert.equal(result.hostFingerprint, 'a'.repeat(64))
+  assert.equal(result.cwd, '/inner')
+  assert.equal((await start()).state, 'already_recorded')
+  assert.equal((await read()).commandState, 'running')
+  const send = (text, mode = 'command') => tools.call('send_input', { tabId, text, submit: true, mode }, context)
+  await assert.rejects(send('date'), /still owns/)
+  await send('answer', 'stdin')
+  assert.equal(tab.sent.length, 2)
+  assert.equal(tab.sent[1], 'answer\r')
+  tab.session.output$.next('\x1b]777;tabby-hop-exit;' + instance + ':')
+  tab.session.output$.next('7\x07')
+  assert.equal(tools.controls$.value.length, 0)
+  assert.equal((await read()).exitCode, 7)
+  assert.equal((await send('pwd')).execution, 'nested_ssh')
+  tab.session.output$.next('\x1b]777;tabby-hop-exit;' + instance + ':0\x07')
+  tab.sendInput('manual')
+  assert.equal(tab.sent.at(-1), 'manual')
+  assert.equal(app.tabs.length, 1)
 })

@@ -360,3 +360,30 @@ test('startup and manual recovery verify both machine and effective account, eve
   assert.deepEqual(await manager.recover(context), [])
   assert.equal((await call('read', { id })).pid, before.pid)
 })
+
+test('foreground hop runs with the inner environment, auto-detaches and retains the result with both fingerprints', {
+  skip: !hasTmux || process.platform !== 'linux' || spawnSync('script', ['--version']).status !== 0,
+}, async t => {
+  const { workspace, call } = await fixture(t)
+  const args = { key: 'hop', title: 'Target', cwd: workspace,
+    command: 'test -n "$TMUX" || exit 20; echo "$INNER" >> ran; echo "inner=[$INNER]"; exit 7;' }
+  const result = await call('start', args, { launchInPane: async (line, instance) => {
+    const text = execFileSync('script', ['-qec', line, '/dev/null'], {
+      timeout: 5000, encoding: 'utf8', env: { ...process.env, SHELL: '/bin/sh', TERM: 'xterm', TMUX: '', TMUX_PANE: '', INNER: 'second' },
+    })
+    assert.ok(text.includes('\x1b]777;tabby-hop-exit;' + instance + ':7\x07'))
+    assert.match(text, /inner=\[second\]/)
+    const [, hostIdentity, encoded] = text.match(/\x1b\]777;tabby-hop;[a-f0-9]+;([a-f0-9:]+);(.*?)\x07/)
+    return { hostIdentity, cwd: Buffer.from(encoded, 'base64').toString().trimEnd() }
+  } })
+  assert.equal(result.execution, 'nested_ssh')
+  assert.match(result.hostFingerprint, /^[a-f0-9]{64}$/)
+  assert.match(result.accountFingerprint, /^[a-f0-9]{64}$/)
+  assert.equal((await call('read', { id: result.id })).state, 'shell')
+  await assert.rejects(call('input', { id: result.id, text: 'echo' }), /direct SSH tab/)
+  const socket = result.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)[1]
+  const info = execFileSync('tmux', ['-L', socket, 'display-message', '-pt', '%0', '#{session_attached}:#{pane_dead}:#{pane_dead_status}'],
+    { env: { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' }, encoding: 'utf8' })
+  assert.equal(info.trim(), '0:1:7')
+  assert.equal(await fs.readFile(path.join(workspace, 'ran'), 'utf8'), 'second\n')
+})

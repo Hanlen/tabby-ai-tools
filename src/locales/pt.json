@@ -1265,6 +1265,7 @@
   "当前任务结束后可切换连接": "Você poderá trocar de conexão quando a tarefa terminar.",
   "当前操作完成后可切换连接": "Você poderá trocar de conexão quando a operação terminar.",
   "tmux 任务": "Tarefas do tmux",
+  "返回终端": "Voltar ao terminal",
   "关闭标签页不会停止 tmux 任务": "A tarefa do tmux continua ao fechar a aba",
   "关闭 tmux 任务面板": "Fechar o painel de tarefas do tmux",
   "正在读取 tmux 任务…": "A ler tarefas do tmux…",

@@ -1,10 +1,12 @@
 header
+  b tmux
   strong(dir='auto') {{frame.host || t("本机")}}
   span.cwd(dir='ltr', [title]='frame.cwd || ""') {{frame.cwd}}
   span.state(role='status', [class.running]='frame.running', [class.failed]='frame.unavailable || frame.exitCode')
     i
     | {{frame.unavailable ? t("tmux 会话不可用") : frame.running ? t("运行中") : frame.exitCode != null ? t("退出码：{0}", [frame.exitCode]) : t("进程已退出")}}
   time(dir='ltr') {{elapsed}}
+  button.btn.btn-outline-secondary.btn-sm(type='button', (click)='dismiss()', [title]='t("关闭标签页不会停止 tmux 任务")') {{t("返回终端")}}
 section(#console, tabindex='0', dir='ltr')
   .previous(*ngFor='let step of frame.history')
     pre.command(*ngIf='step.command') {{step.command}}
@@ -12,7 +14,3 @@ section(#console, tabindex='0', dir='ltr')
   pre.command(*ngIf='frame.command') {{frame.command}}
   pre.output {{frame.output}}
   span.cursor(*ngIf='frame.running')
-footer
-  span tmux
-  span {{t("只读")}}
-  span {{t("关闭标签页不会停止 tmux 任务")}}

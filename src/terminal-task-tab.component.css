@@ -1,9 +1,8 @@
 :host {
-  display:flex; flex-direction:column; height:100%; min-height:0; width:100%; min-width:0;
+  display:flex; flex-direction:column; height:100%; min-height:0; width:100%; min-width:0; container-type:inline-size;
   background:#101317; color:#e6edf3; font:13px/1.5 system-ui,sans-serif;
 }
-header,footer { display:flex; align-items:center; gap:12px; padding:10px 16px; background:#191e25 }
-header { border-bottom:1px solid #303843 }
+header { display:flex; align-items:center; gap:10px; padding:6px 12px; background:#191e25; border-bottom:1px solid #303843; flex:none }
 .cwd { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#b2bcc9 }
 time,.state,header strong { white-space:nowrap; font-variant-numeric:tabular-nums }
 header strong { max-width:40%; overflow:hidden; text-overflow:ellipsis }
@@ -20,5 +19,8 @@ pre {
 .command { color:#a8d4ff; margin-bottom:10px }
 .command::before { content:'$ '; color:#78d7af }
 .cursor { display:inline-block; width:8px; height:16px; background:#8cbffa; margin-top:3px }
-footer { border-top:1px solid #303843; color:#a9b4c2; font-size:12px; flex-wrap:wrap }
-footer span:last-child { margin-inline-start:auto }
+:host(.inline) { flex:0 0 48%; height:48%; border-bottom:1px solid #394450; box-sizing:border-box }
+header b { color:#86baff; font-family:var(--font-monospace,monospace) }
+header button { flex:none; white-space:nowrap; color:#cee3ff; border-color:#536981 }
+:host(.inline) section { padding:10px 14px }
+@container (max-width:440px) { time, header strong { display:none } }

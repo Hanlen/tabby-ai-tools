@@ -21,6 +21,8 @@ interface View {
   tab: BaseTabComponent
   screen?: BehaviorSubject<TaskScreen>
   monitor?: AbortController
+  inline?: boolean
+  unmount?: () => void
   closed: Subscription
 }
 
@@ -29,6 +31,7 @@ interface Launch {
   id: string
   title: string
   command?: string
+  source?: BaseTabComponent
   existingPane?: BaseTabComponent
   initial?: TerminalTaskObservation
 }
@@ -46,16 +49,21 @@ export class TerminalTaskViews {
     private open: (screen: BehaviorSubject<TaskScreen>) => BaseTabComponent,
     private read: (workspace: string, id: string, signal: AbortSignal) => Promise<TerminalTaskObservation>,
     private refreshBadges: () => void,
+    private mount?: (tab: BaseTabComponent, screen: BehaviorSubject<TaskScreen>, dismiss: () => void) => () => void,
   ) {}
 
   * runningTabs (): IterableIterator<BaseTabComponent> {
     for (const view of this.views.values()) if (view.monitor) yield view.tab
   }
 
-  show ({ workspace, id, title, command, existingPane, initial }: Launch): void {
+  show ({ workspace, id, title, command, source, existingPane, initial }: Launch): void {
     if (this.destroyed) return
     const key = JSON.stringify([workspace, id])
     let saved = this.views.get(key)
+    if (source && saved?.inline && saved.tab !== source) {
+      this.remove(key)
+      saved = undefined
+    }
     const previous = saved?.screen?.value
     const history = previous && !initial && !previous.unavailable
       ? [...previous.history, { command: previous.command, output: previous.output.slice(-4000) }].slice(-5) : []
@@ -65,12 +73,17 @@ export class TerminalTaskViews {
     }
     if (!saved) {
       const stream = existingPane ? undefined : new BehaviorSubject(screen)
-      const tab = existingPane || this.open(stream!)
-      saved = { tab, screen: stream, closed: new Subscription() }
+      const tab = existingPane || source || this.open(stream!)
+      saved = { tab, screen: stream, inline: !!source, closed: new Subscription() }
       this.views.set(key, saved)
-      saved.closed.add(tab.destroyed$.subscribe(() => this.remove(key)))
+      saved.closed.add(tab.destroyed$?.subscribe(() => this.remove(key)))
     }
     const view = saved
+    if (view.inline && view.screen && !view.unmount) {
+      // Only one panel per terminal. Other tasks keep running and retain their badges.
+      for (const other of this.views.values()) if (other.tab === view.tab) this.dismiss(other)
+      view.unmount = this.mount?.(view.tab, view.screen, () => this.dismiss(view))
+    }
     const target = view.tab.topmostParent || view.tab
     if (this.app.activeTab !== target) this.app.selectTab(target)
     if (target !== view.tab && 'focus' in target && typeof target.focus === 'function') target.focus(view.tab)
@@ -120,11 +133,25 @@ export class TerminalTaskViews {
     }
   }
 
+  private dismiss (view: View): void {
+    view.unmount?.()
+    view.unmount = undefined
+  }
+
+  hideIn (tab: BaseTabComponent): void {
+    for (const view of this.views.values()) if (view.tab === tab) this.dismiss(view)
+  }
+
+  detach (tab: BaseTabComponent): void {
+    for (const [key, view] of this.views) if (view.tab === tab) this.remove(key)
+  }
+
   private remove (key: string): void {
     const view = this.views.get(key)
     if (!view) return
     this.views.delete(key)
     view.monitor?.abort()
+    this.dismiss(view)
     view.closed.unsubscribe()
     view.screen?.complete()
     this.refreshBadges()

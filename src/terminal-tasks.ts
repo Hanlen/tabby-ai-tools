@@ -1,3 +1,4 @@
+import { hopLaunch } from './terminal-hop'
 import { execFile } from 'child_process'
 import { createHash, randomBytes } from 'crypto'
 import { promises as fs } from 'fs'
@@ -26,6 +27,7 @@ interface Task {
   shell?: boolean
   existing?: ExistingTmuxPane
   shellFallback?: boolean
+  viaPane?: boolean
   legacyServer?: string
   routeFingerprint?: string
   tmuxExecutable?: string
@@ -39,6 +41,8 @@ interface Context {
   expectedHost?: string
   existing?: ExistingTmuxPane
   shellFallback?: boolean
+  beforePaneLaunch?: () => void
+  launchInPane?: (line: string, instance: string) => Promise<{ hostIdentity?: string; cwd?: string } | undefined>
   freshPane?: boolean
   routeFingerprint?: string
   tmuxExecutable?: string
@@ -186,7 +190,8 @@ export class TerminalTasks {
    * independent local process or the selected native SSH exec channel. */
   async probeDetached (ssh: TerminalTaskSSH | undefined, cwd: string | null | undefined, signal?: AbortSignal): Promise<TerminalRouteProbe> {
     if (!safePath(cwd) && (!ssh || cwd)) throw new Error('Verify the working directory before starting a detached task')
-    const directory = cwd ? `cd ${quote(cwd)} || exit 1` : sshPaneDirectoryProbe
+    // A supplied directory is not proof that the current shell is on the first hop.
+    const directory = [ssh ? sshPaneDirectoryProbe : '', cwd ? `cd ${quote(cwd)} || exit 1` : ''].join('\n')
     const controller = new AbortController()
     const cancel = () => controller.abort()
     const timer = setTimeout(cancel, 4500)
@@ -200,8 +205,8 @@ if tabby_tmux=$(command -v tmux); then
 else
   printf 'shell|%s||||\\n' "$(pwd -P)"
 fi`)
-      if (result.code === 75 && !cwd) {
-        throw new Error('SSH did not report a unique foreground shell directory. No command ran. Keep tmux enabled and use terminal_task_start with this tabId and a verified absolute remote cwd. The task will open in a foreground tab.')
+      if (result.code === 75 && ssh) {
+        throw new Error('SSH did not report a unique foreground shell directory. No command ran. Inspect the current terminal. Do not substitute the first SSH host, even with an explicit cwd or terminal_task_start.')
       }
       checked(result)
       const probe = parseTerminalRoute(result.stdout)
@@ -210,6 +215,21 @@ fi`)
     } finally {
       signal?.removeEventListener('abort', cancel)
       clearTimeout(timer)
+    }
+  }
+
+  async directSSHShell (ssh: TerminalTaskSSH, signal?: AbortSignal): Promise<boolean> {
+    const controller = new AbortController()
+    const stop = () => controller.abort()
+    const timer = setTimeout(stop, 4500)
+    signal?.addEventListener('abort', stop, { once: true })
+    try {
+      signal?.throwIfAborted()
+      const result = await this.executor(controller.signal, ssh)(sshPaneDirectoryProbe)
+      return result.code === 0
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
     }
   }
 
@@ -268,13 +288,19 @@ fi`)
     if (name === 'terminal_task_start') return this.start(directory, args, context, signal)
     if (context.runId && (typeof args?.id !== 'string' || !args.id.startsWith(context.runId + '/'))) throw new Error('Terminal task is outside this scheduled run')
     const task = await this.load(directory, args?.id)
+    if (task.viaPane && !args.tabId && !task.shellFallback) {
+      if (name === 'terminal_task_read') return { ...publicTask(task), state: 'shell',
+        detail: 'Use read_tab on the original nested SSH terminal. After reconnecting, pass a direct native SSH tabId for the final machine and account.' }
+      throw new Error('A nested SSH task requires its original terminal or a direct SSH tab on its verified destination')
+    }
     if (task.shellFallback) {
       if (name === 'terminal_task_read') return { ...publicTask(task), state: 'shell' }
       throw new Error('This task used the original shell. Use its terminal tab to inspect or continue it.')
     }
     const tabId = args?.tabId
-    if (tabId !== undefined && (!task.ssh || typeof tabId !== 'string' || !tabId)) throw new Error('An SSH tab ID is only supported for a remote task')
-    const ssh = task.ssh && context.ssh(tabId, task.ssh)
+    if (tabId !== undefined && (!task.ssh && !task.viaPane || typeof tabId !== 'string' || !tabId)) throw new Error('An SSH tab ID is only supported for a remote task')
+    const ssh = (task.viaPane || task.ssh) ? context.ssh(tabId, task.ssh) : undefined
+    if (task.viaPane && (!ssh || !task.hostIdentity)) throw new Error('Reconnect to the verified final SSH host and account first')
     if (task.ssh && (!ssh || ((!tabId || !task.hostIdentity) && !sameSSH(task.ssh, ssh)))) {
       const { profileId, username, host, port } = task.ssh
       throw new Error(`Reconnect the saved SSH profile ${profileId} (${username}@${host}:${port}) first`)
@@ -411,6 +437,30 @@ true`)
     const id = `${context.runId || 'manual'}/${key}`
     const existing = async () => ({ ...publicTask(await this.load(directory, id)), state: 'already_recorded' })
     try { return await existing() } catch (error: any) { if (error.code !== 'ENOENT') throw error }
+    if (context.launchInPane) {
+      context.beforePaneLaunch?.()
+      const instance = random()
+      const task: Task = { id, title: redactMemory(title.trim(), 120), cwd, createdAt: Date.now(), socket: 'tabby-task-' + random(),
+        instance, viaPane: true, ...(objective && { objective: redactMemory(objective.trim(), 2000) }) }
+      const line = hopLaunch(task.socket, instance, command, args.cwd)
+      const file = path.join(directory, taskFilename(id))
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+      if (!await this.publishFile(file, JSON.stringify(task), signal)) return existing()
+      const receipt = await context.launchInPane(line, instance)
+      if (!receipt || receipt.hostIdentity && !currentTaskHostPattern.test(receipt.hostIdentity)) {
+        return { ...publicTask(task), state: 'start_unconfirmed', detail: 'Read the selected terminal. Do not replay this command.' }
+      }
+      if (receipt.hostIdentity) task.hostIdentity = receipt.hostIdentity
+      else task.shellFallback = true
+      if (safePath(receipt.cwd)) task.cwd = receipt.cwd
+      const temp = file + '.' + random() + '.tmp'
+      try {
+        await fs.writeFile(temp, JSON.stringify(task), { mode: 0o600, flag: 'wx' })
+        await fs.rename(temp, file)
+      } finally { await fs.unlink(temp).catch(() => undefined) }
+      return { ...publicTask(task), state: task.shellFallback ? 'shell' : 'started', execution: 'nested_ssh', sent: true,
+        detail: 'Use read_tab and send_input(mode=stdin) on this same tab. The SSH profile identifies the jump host only.' }
+    }
     const ssh = tabId ? context.ssh(tabId) : undefined
     if (tabId && !ssh) throw new Error('Choose a connected native SSH tab, or omit tabId for a local task')
     if (context.shellFallback) {
@@ -453,7 +503,7 @@ tabby_exit=$?
 printf '\\nTABBY_TASK_EXIT_${task.instance}:%s\\n' "$tabby_exit"
 exit "$tabby_exit"`
       const script = `cd ${quote(cwd)} || exit
-${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instance} \\; set-option -gw remain-on-exit on \\; set-option -g history-limit 2000 \\; new-session -d -x 120 -y 35 -s task /bin/sh -c ${quote(shellCommand + '\n# end of task')}`
+${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instance} \\; set-option -gw remain-on-exit on \\; set-hook -gw pane-died 'detach-client -s task' \\; set-option -g history-limit 2000 \\; new-session -d -x 120 -y 35 -s task /bin/sh -c ${quote(shellCommand + '\n# end of task')}`
       checked(await run(script))
       return { ...publicTask(task), state: 'started' }
     } catch {
