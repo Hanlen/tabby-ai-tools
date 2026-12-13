@@ -236,7 +236,10 @@ test('an exited pane can be closed when only its printed receipt reports an exit
 
 test('killing the launching process leaves the original PTY and pending interaction alive', { skip: !hasTmux }, async t => {
   const { workspace, state, call } = await fixture(t)
-  const args = { key: 'crash', title: 'PTY continuity', command: 'tty; echo ready; read line; tty; printf "done %s\\n" "$line"; exit 0' }
+  // Frame the device names ourselves. Some tty implementations omit the
+  // trailing newline and would join the device name to the next message.
+  const args = { key: 'crash', title: 'PTY continuity', command:
+    'printf "PTY=%s\\nready\\n" "$(tty)"; read line; printf "PTY=%s\\ndone %s\\n" "$(tty)" "$line"; exit 0' }
   const source = `
     const ts = require(${JSON.stringify(require.resolve('typescript'))});
     require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(require('fs').readFileSync(filename, 'utf8'), {
@@ -264,7 +267,7 @@ test('killing the launching process leaves the original PTY and pending interact
   assert.equal(initial.pid, before.pid)
   await call('input', { id: started.id, observation: initial.observation, text: 'continued', submit: true })
   const finished = await until(read, value => value.state === 'exited' && value.exitCode === 0)
-  const terminals = finished.output.split('\n').filter(line => /^\/dev\//.test(line))
+  const terminals = Array.from(finished.output.matchAll(/^PTY=(\/dev\/\S+)$/gm), match => match[1])
   assert.equal(terminals.length, 2)
   assert.equal(terminals[0], terminals[1])
   assert.equal(finished.exitCode, 0)
@@ -359,6 +362,25 @@ test('startup and manual recovery verify both machine and effective account, eve
   await fs.writeFile(file, JSON.stringify(saved))
   assert.deepEqual(await manager.recover(context), [])
   assert.equal((await call('read', { id })).pid, before.pid)
+})
+
+test('a nested SSH task inherits its remote directory without recording the local workspace', async t => {
+  const { call, workspace } = await fixture(t)
+  const args = { key: 'inherit', title: 'Current remote directory', command: 'pwd' }
+  let launches = 0
+  const hop = { launchInPane: async line => {
+    launches++
+    assert.ok(!line.includes(workspace))
+    return undefined
+  } }
+  for (const cwd of ['C:\\local\\folder', '../relative', '']) {
+    await assert.rejects(call('start', { ...args, cwd }, hop), /absolute cwd/)
+  }
+  const started = await call('start', args, hop)
+  assert.equal(launches, 1)
+  assert.equal(started.state, 'start_unconfirmed')
+  assert.equal(started.cwd, '')
+  assert.equal((await call('list', {})).tasks[0].cwd, '')
 })
 
 test('foreground hop runs with the inner environment, auto-detaches and retains the result with both fingerprints', {

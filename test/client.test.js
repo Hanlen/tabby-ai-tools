@@ -300,15 +300,27 @@ test('missing executable is classified as an unavailable selector before startin
   })
 })
 
+// Windows probes the launcher with --version before starting the app-server.
+// Delay only the initialize response, and signal when that request arrives.
+const pendingInitialization = String.raw`
+if (process.argv.includes('--version')) { console.log('codex-cli 1.0.0'); process.exit(0) }
+const rl = require('readline').createInterface({ input: process.stdin })
+rl.on('line', line => {
+  if (JSON.parse(line).method === 'initialize') console.log(JSON.stringify({ method: 'fixture/initializing' }))
+})
+`
+
 test('switching executables during initialization rejects old calls and preserves the new connection', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-codex-switch-'))
   const client = new CodexClient()
   try {
-    const slow = mockServer(dir, 'slow', 'setInterval(() => {}, 1000)\n')
+    const slow = mockServer(dir, 'slow', pendingInitialization)
     const fast = mockServer(dir, 'fast', echoServer)
+    const initializing = waitForEvent(client, 'fixture/initializing', 8000)
     const first = client.connect(slow)
     const rejected = assert.rejects(first, /closed/)
-    const oldChild = await waitForProcess(client)
+    await initializing
+    const oldChild = client.process
     const exited = once(oldChild, 'exit')
     await client.connect(fast)
     await rejected
@@ -335,12 +347,7 @@ test('Windows gives an initializing batch launcher EOF before replacing it', { s
     fs.rmSync(dir, { recursive: true, force: true })
   })
   const marker = path.join(dir, 'stdin-closed')
-  const slow = mockServer(dir, 'slow', String.raw`
-const rl = require('readline').createInterface({ input: process.stdin })
-rl.on('line', line => {
-  const msg = JSON.parse(line)
-  if (msg.method === 'initialize') console.log(JSON.stringify({ method: 'fixture/initializing' }))
-})
+  const slow = mockServer(dir, 'slow', pendingInitialization + String.raw`
 rl.on('close', () => require('fs').writeFileSync(${JSON.stringify(marker)}, 'EOF'))
 `)
   const initializing = waitForEvent(client, 'fixture/initializing', 8000)

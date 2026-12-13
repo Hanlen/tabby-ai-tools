@@ -574,12 +574,17 @@ export class TabbyTabToolsService implements OnDestroy {
     finally { if (this.controlled.get(tab) === state) this.release(tab) }
   }
 
-  private async probeTaskShell (tab: BaseTerminalTabComponent<any>, context: TabToolContext, cwd?: string): Promise<TerminalRouteProbe> {
-    const session = tab.session
-    const prompt = this.sshPrompts.get(tab)
-    if (!session?.open || this.controlled.has(tab) || (prompt !== session && this.shellIntegration.has(tab))) {
+  private checkTaskPrompt (tab: BaseTerminalTabComponent<any>, session: BaseTerminalTabComponent<any>['session']): asserts session is NonNullable<typeof session> {
+    if (!session?.open || tab.session !== session || this.controlled.has(tab) ||
+        (this.shellIntegration.has(tab) && this.sshPrompts.get(tab) !== session)) {
       throw new Error('The target shell is busy or its prompt cannot be verified. Inspect the tab or continue its existing process.')
     }
+  }
+
+  private async probeTaskShell (tab: BaseTerminalTabComponent<any>, context: TabToolContext, cwd?: string): Promise<TerminalRouteProbe> {
+    const session = tab.session
+    this.checkTaskPrompt(tab, session)
+    const prompt = this.sshPrompts.get(tab)
     const ssh = tab.profile?.type === 'ssh' ? this.taskSSH(context.owner, this.id(tab)) : undefined
     if (tab.profile?.type === 'ssh' && !ssh) throw new Error('The selected native SSH connection is unavailable')
     if (prompt !== session) {
@@ -701,6 +706,9 @@ export class TabbyTabToolsService implements OnDestroy {
       return this.call('send_input', { tabId, text: args.command, submit: true }, { ...contextForTab, terminalTaskScope: undefined, verifiedShell: probe && this.shellIntegration.has(tab) ? session : undefined })
     }
     const fallback = async (reason: string, probe?: TerminalRouteProbe) => {
+      // Windows and disabled tmux skip the probe. Check before reserving the
+      // key so a partial line or a shell builtin cannot consume the command.
+      this.checkTaskPrompt(tab, session)
       const cwd = args.cwd || probe?.cwd || (await this.serverIdentity(tab)).cwd || context.workspace
       const task = await this.terminalTasks!.call('terminal_task_start', { ...args, cwd, tabId: tab.profile?.type === 'ssh' ? tabId : undefined },
         { ...ports, shellFallback: true, expectedHost: probe?.hostIdentity })
@@ -772,8 +780,10 @@ export class TabbyTabToolsService implements OnDestroy {
       }
       const normal = (probe?: TerminalRouteProbe) => this.call('send_input', args,
         { ...context, terminalTaskScope: undefined, allowTakeover: false, verifiedShell: probe && this.shellIntegration.has(tab) ? session : undefined })
-      const originalShell = async (probe: TerminalRouteProbe | undefined, reason: string) =>
-        ({ ...(await normal(probe)), execution: 'shell', executionReason: reason })
+      const originalShell = async (probe: TerminalRouteProbe | undefined, reason: string) => {
+        this.checkTaskPrompt(tab, session)
+        return { ...(await normal(probe)), execution: 'shell', executionReason: reason }
+      }
       if (route?.fingerprint === routeFingerprint) {
         if (route.session !== session) throw new Error('The terminal changed. Inspect the saved tmux task before continuing.')
         route.observation = undefined
@@ -1467,6 +1477,7 @@ export class TabbyTabToolsService implements OnDestroy {
       checkStopped()
       const routedPrompt = context?.verifiedShell === session
       const verifiedPrompt = () => this.sshPrompts.get(tab) === session
+      const lostTaskPrompt = () => (routedPrompt || context?.allowTakeover === false && this.shellIntegration.has(tab)) && !verifiedPrompt()
       const sameSshShell = context?.allowTakeover === false && tab.profile?.type === 'ssh' && !!(tab as any).sshSession?.open &&
         this.sshPrompts.get(tab) === session && !this.alternateScreen(tab)
       if (!routedPrompt && (running?.length || running === null && !sameSshShell)) {
@@ -1501,7 +1512,7 @@ export class TabbyTabToolsService implements OnDestroy {
       if (sameSshShell && !sshPromptValid()) {
         return { sent: false, blocked: true, reason: 'The target shell prompt is no longer verified idle.' }
       }
-      if (routedPrompt && !verifiedPrompt()) return { sent: false, blocked: true, reason: 'The target shell prompt is no longer verified idle.' }
+      if (lostTaskPrompt()) return { sent: false, blocked: true, reason: 'The target shell prompt is no longer verified idle.' }
       const state = this.lock(tab, owner, args.text.slice(0, 120))
       // A prompt between pasted lines does not prove the entire batch finished.
       // Multiline submissions require explicit release after inspecting their results.
@@ -1521,7 +1532,7 @@ export class TabbyTabToolsService implements OnDestroy {
         state.automaticCompletion = false
       }
       const exit = args.waitForExitMs ? this.observeExit(state, args.waitForExitMs, exitMarker, context?.signal) : undefined
-      if (sameSshShell && !sshPromptValid() || routedPrompt && !verifiedPrompt()) {
+      if (sameSshShell && !sshPromptValid() || lostTaskPrompt()) {
         this.release(tab)
         return { sent: false, blocked: true, reason: 'The target shell prompt is no longer verified idle.' }
       }

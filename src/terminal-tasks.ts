@@ -486,11 +486,14 @@ true`)
   }
 
   private async start (directory: string, args: any, context: Context, signal: AbortSignal) {
-    const { key, title, objective, command, tabId, cwd = context.workspace } = args || {}
+    // A nested SSH shell inherits its own directory. The local workspace
+    // (possibly a Windows drive path) only locates the saved task record.
+    const inheritPaneCwd = !!context.launchInPane && args?.cwd === undefined
+    const { key, title, objective, command, tabId, cwd = inheritPaneCwd ? '' : context.workspace } = args || {}
     if (typeof key !== 'string' || !keyPattern.test(key) || typeof title !== 'string' || !title.trim() || title.length > 120 ||
       objective !== undefined && (typeof objective !== 'string' || !objective.trim() || objective.length > 2000) ||
       typeof command !== 'string' || !command.trim() || command.length > TERMINAL_INPUT_MAX_LENGTH || command.includes('\0') ||
-      !(safePath(cwd) || context.shellFallback && typeof cwd === 'string' && path.isAbsolute(cwd) && !/[\x00-\x1f\x7f]/.test(cwd)) ||
+      !(inheritPaneCwd || safePath(cwd) || context.shellFallback && typeof cwd === 'string' && path.isAbsolute(cwd) && !/[\x00-\x1f\x7f]/.test(cwd)) ||
       tabId !== undefined && (args.cwd === undefined || typeof tabId !== 'string' || !tabId)) {
       throw new Error('Supply a stable key, title, shell command, and an absolute cwd for SSH')
     }

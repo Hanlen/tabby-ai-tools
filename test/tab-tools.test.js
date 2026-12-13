@@ -173,9 +173,21 @@ test('task routing never probes a local shell with an unfinished input line or a
   idleTaskPrompt(tab)
   tab.session.middleware.outputToSession$.next('echo pending')
   await assert.rejects(tools.call('terminal_task_start', args, context), /prompt cannot be verified/)
+  const direct = { ...context, terminalTaskScope: 'sidebar', preferTmux: false }
+  const command = { tabId: tools.attachmentTabId(tab), text: 'echo unsafe', submit: true }
+  await assert.rejects(tools.call('terminal_task_start', args, direct), /prompt cannot be verified/)
+  await assert.rejects(tools.call('send_input', command, direct), /prompt cannot be verified/)
+  assert.equal((await tools.call('terminal_task_list', {}, context)).total, 0)
   idleTaskPrompt(tab)
   tab.session.output$.next('\x1b]133;C\x07')
   await assert.rejects(tools.call('terminal_task_start', args, context), /prompt cannot be verified/)
+  await assert.rejects(tools.call('send_input', command, direct), /prompt cannot be verified/)
+  idleTaskPrompt(tab)
+  tab.session.getChildProcesses = async () => {
+    tab.session.middleware.outputToSession$.next('typed during process check')
+    return []
+  }
+  assert.equal((await tools.call('send_input', command, direct)).blocked, true)
   assert.deepEqual(tab.sent, [])
 })
 
