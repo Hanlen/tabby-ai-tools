@@ -14,6 +14,7 @@ import { CodexToolbarButtonProvider } from './button'
 import { CodexSettingsComponent, CodexSettingsTabProvider } from './settings'
 import { CodexTerminalOutputService } from './terminal-output.service'
 import { CodexSidebarService } from './sidebar.service'
+import { TerminalTaskTabComponent } from './terminal-task-tab.component'
 import { TabbyTabToolsService } from './tab-tools'
 import { AgentBackendFactory } from './agent-backend.service'
 import { AgentSecretsService } from './agent-secrets.service'
@@ -28,8 +29,8 @@ import { WorkBuddyLoginService } from './workbuddy-login.service'
 
 @NgModule({
   imports: [CommonModule, FormsModule, TabbyCoreModule],
-  declarations: [CodexPanelComponent, CodexSettingsComponent, MarkdownComponent, AgentConversationNavigationComponent, McpSettingsComponent],
-  entryComponents: [CodexPanelComponent, CodexSettingsComponent],
+  declarations: [TerminalTaskTabComponent, CodexPanelComponent, CodexSettingsComponent, MarkdownComponent, AgentConversationNavigationComponent, McpSettingsComponent],
+  entryComponents: [TerminalTaskTabComponent, CodexPanelComponent, CodexSettingsComponent],
   providers: [
     WorkBuddyLoginService,
     McpService,

@@ -1,0 +1,24 @@
+:host {
+  display:flex; flex-direction:column; height:100%; min-height:0; width:100%; min-width:0;
+  background:#101317; color:#e6edf3; font:13px/1.5 system-ui,sans-serif;
+}
+header,footer { display:flex; align-items:center; gap:12px; padding:10px 16px; background:#191e25 }
+header { border-bottom:1px solid #303843 }
+.cwd { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#b2bcc9 }
+time,.state,header strong { white-space:nowrap; font-variant-numeric:tabular-nums }
+header strong { max-width:40%; overflow:hidden; text-overflow:ellipsis }
+.state { display:flex; align-items:center; gap:7px; color:#84daae }
+.state i { width:7px; height:7px; border-radius:50%; background:currentColor }
+.running { color:#79b5ff }
+.failed { color:#f59c91 }
+section { flex:1; min-height:0; padding:16px; overflow:auto; user-select:text; cursor:text }
+pre {
+  font:14px/1.55 var(--font-monospace,monospace); overflow-wrap:anywhere; white-space:pre-wrap;
+  margin:0; color:inherit; background:none; padding:0; overflow:visible; user-select:text;
+}
+.previous { color:#b2bcc9; margin-bottom:16px }
+.command { color:#a8d4ff; margin-bottom:10px }
+.command::before { content:'$ '; color:#78d7af }
+.cursor { display:inline-block; width:8px; height:16px; background:#8cbffa; margin-top:3px }
+footer { border-top:1px solid #303843; color:#a9b4c2; font-size:12px; flex-wrap:wrap }
+footer span:last-child { margin-inline-start:auto }

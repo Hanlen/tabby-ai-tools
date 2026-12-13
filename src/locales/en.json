@@ -1265,6 +1265,7 @@
   "当前任务结束后可切换连接": "Switch connections after the task.",
   "当前操作完成后可切换连接": "Connection switching is available after the current operation.",
   "tmux 任务": "tmux tasks",
+  "关闭标签页不会停止 tmux 任务": "Closing this tab leaves the tmux task running",
   "关闭 tmux 任务面板": "Close the tmux tasks panel",
   "正在读取 tmux 任务…": "Reading tmux tasks…",
   "添加任务": "Add task",

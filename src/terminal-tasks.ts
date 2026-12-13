@@ -144,7 +144,7 @@ export class TerminalTasks {
 
   // Recovery is read-only. Never use startup as the first trust decision for a
   // legacy record, start an SSH connection, or submit a command on a retry.
-  async recover (context: Context): Promise<string[]> {
+  async recover (context: Context, onRunning?: (task: TerminalTaskObservation) => void): Promise<string[]> {
     const directory = path.join(this.root, hash(path.resolve(context.workspace)))
     const { tasks } = await this.list(directory, context.runId, true)
     const candidates = tasks.filter(task => !task.shellFallback && task.accountFingerprint)
@@ -155,7 +155,10 @@ export class TerminalTasks {
         try {
           const current: TerminalTaskObservation = await this.call('terminal_task_read', { id }, context)
           if (current.state === 'running' && (!current.managedShell ||
-            current.commandOwner === id && current.pending && current.commandExit === undefined)) running.push(id)
+            current.commandOwner === id && current.pending && current.commandExit === undefined)) {
+            running.push(id)
+            if (!context.signal?.aborted) onRunning?.(current)
+          }
         } catch {
           // A disconnected or mismatched host must not prevent other recoveries.
           // A manual read still reports its exact failure.
@@ -475,7 +478,9 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
     const receiptId = pending || (!task.shell ? task.instance : undefined)
     const receipt = receiptId ? new RegExp(`^${endTaskOutput(receiptId)}:(\\d{1,3})$`, 'm').exec(screen) : undefined
     let commandExit = receipt ? Number(receipt[1]) : undefined
-    let taskScreen = receipt ? screen.replace(receipt[0], '') : screen
+    // Exclude the receipt, blank padding and tmux's "Pane is dead" footer.
+    // Leaving that footer in a following view scrolls the result out of sight.
+    let taskScreen = receipt ? screen.slice(0, receipt.index) : screen
     const begin = pending && commandOwner === task.id ? new RegExp(`^${beginTaskOutput(pending)}$`, 'm').exec(screen) : undefined
     const visible = begin ? screen.slice(begin.index + begin[0].length + 1, receipt?.index) : ''
     if (task.existing) {

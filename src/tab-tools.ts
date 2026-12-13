@@ -23,6 +23,7 @@ import { TERMINAL_INPUT_MAX_LENGTH } from './terminal-limits'
 import { createHash, randomBytes } from 'crypto'
 import { mcpSftpTransfer, mcpSshExec } from './mcp-ssh'
 import { TerminalCommandNotices } from './terminal-command-notices'
+import { TerminalTaskViews } from './terminal-task-views'
 import { TerminalTabLockBadges } from './terminal-tab-lock-badges'
 import { TerminalTasks, TerminalTaskObservation, TerminalTaskSSH } from './terminal-tasks'
 import type { ExistingTmuxPane, TerminalRouteProbe } from './terminal-task-route'
@@ -100,7 +101,13 @@ export class TabbyTabToolsService implements OnDestroy {
   private taskOutputs = new WeakMap<BaseTerminalTabComponent<any>, TaskOutput>()
   private sudoLeases = new Map<string, Map<BaseTerminalTabComponent<any>, { lease: SudoWorkflowLease; session: any }>>()
   private controlled = new Map<BaseTerminalTabComponent<any>, ControlState>()
-  private readonly tabLockBadges = new TerminalTabLockBadges(() => this.app.tabs, () => this.controlled.keys())
+  private readonly taskViews: TerminalTaskViews = new TerminalTaskViews(this.app,
+    taskScreen => this.app.openNewTabRaw({ type: require('./terminal-task-tab.component').TerminalTaskTabComponent, inputs: { taskScreen } }),
+    (workspace, id, signal) => this.terminalTasks!.call('terminal_task_read', { id },
+      this.taskPorts({ workspace, signal, owner: 'terminal-task-view', readOnly: true })),
+    () => this.tabLockBadges.refresh())
+  private readonly tabLockBadges: TerminalTabLockBadges = new TerminalTabLockBadges(() => this.app.tabs, () =>
+    [...this.controlled.keys(), ...this.taskViews.runningTabs()])
   private completionRevisions = new WeakMap<BaseTerminalTabComponent<any>, number>()
   private completedCommands = new WeakMap<BaseTerminalTabComponent<any>, any>()
   private sshPrompts = new WeakMap<BaseTerminalTabComponent<any>, any>()
@@ -137,12 +144,15 @@ export class TabbyTabToolsService implements OnDestroy {
     this.subscriptions.add(this.app.tabsChanged$.subscribe(() => this.refresh()))
     this.subscriptions.add(this.app.activeTabChange$.subscribe(() => this.refresh()))
     this.subscriptions.add(this.config?.changed$?.subscribe(() => {
-      if (this.config?.store?.codexAgent?.showTerminalCommands === false) this.commandNotices.clear()
+      if (this.config?.store?.codexAgent?.showTerminalCommands === false) {
+        this.commandNotices.clear()
+        this.taskViews.hideCommands()
+      }
     }))
   }
 
   private allTabs (): BaseTabComponent[] {
-    return this.app.tabs.flatMap(tab => tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab]).filter(tab => !isWorkBuddyLoginTerminal(tab))
+    return this.app.tabs.flatMap(tab => tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab]).filter(tab => !isWorkBuddyLoginTerminal(tab) && !('taskScreen' in tab))
   }
 
   private id (tab: BaseTabComponent): string {
@@ -494,9 +504,29 @@ export class TabbyTabToolsService implements OnDestroy {
 
   attachmentTabId (tab: BaseTerminalTabComponent<any>): string { return this.id(tab) }
 
-  async recoverTerminalTasks (workspace: string, signal: AbortSignal): Promise<string[]> {
+  private foregroundTask (workspace: string, task: { id: string; title: string }, command?: string,
+    existingPane?: BaseTabComponent, initial?: TerminalTaskObservation): void {
+    if (!this.app.openNewTabRaw) return
+    try {
+      this.taskViews.show({ workspace, id: task.id, title: task.title, existingPane, initial,
+        command: this.config?.store?.codexAgent?.showTerminalCommands === false ? undefined : command })
+    } catch (error) {
+      // A display error after dispatch must never cause a duplicate launch.
+      console.warn('Could not open the tmux task tab', error)
+    }
+  }
+
+  showTerminalTask (workspace: string, current: TerminalTaskObservation): void {
+    if (current.state === 'running' && (!current.managedShell ||
+        current.commandOwner === current.id && current.pending && current.commandExit === undefined)) {
+      this.foregroundTask(workspace, current, undefined, undefined, current)
+    }
+  }
+
+  async recoverTerminalTasks (workspace: string, signal: AbortSignal, foreground = false): Promise<string[]> {
     if (!workspace || !this.terminalTasks) return []
-    return this.terminalTasks.recover(this.taskPorts({ workspace, signal, owner: 'terminal-task-panel', readOnly: true }))
+    return this.terminalTasks.recover(this.taskPorts({ workspace, signal, owner: 'terminal-task-panel', readOnly: true }),
+      foreground ? task => this.showTerminalTask(workspace, task) : undefined)
   }
 
   private taskPorts (context: TabToolContext) {
@@ -560,7 +590,9 @@ export class TabbyTabToolsService implements OnDestroy {
     const prefer = context.preferTmux !== false
     if (!tab) {
       if (!prefer) throw new Error('Select the target terminal to use its default shell')
-      return this.terminalTasks!.call('terminal_task_start', args, ports)
+      const task = await this.terminalTasks!.call('terminal_task_start', args, ports)
+      if (task.state === 'started') this.foregroundTask(ports.workspace, task, args.command)
+      return task
     }
     const session = tab.session
     const tabId = this.id(tab)
@@ -588,9 +620,11 @@ export class TabbyTabToolsService implements OnDestroy {
     if (probe.existing && args.cwd && path.posix.resolve(args.cwd) !== probe.cwd) throw new Error('Select the requested working directory in the tmux pane before sending the command')
     const targetArgs = { ...args, tabId: tab.profile?.type === 'ssh' ? tabId : undefined, cwd: args.cwd ?? probe.cwd }
     const task = await this.terminalTasks!.call('terminal_task_start', targetArgs, { ...ports, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
+    if (task.state === 'started') this.foregroundTask(ports.workspace, task, args.command)
     if (task.state !== 'reused') return { ...task, execution: 'tmux' }
     const sent = await this.holdTaskPane(tab, session, context, () =>
       this.terminalTasks!.call('terminal_task_send_existing', { id: task.id, command: args.command }, { ...ports, existing: probe.existing }))
+    this.foregroundTask(ports.workspace, task, args.command, tab)
     return { ...task, ...sent, execution: 'existing_tmux' }
   }
 
@@ -645,6 +679,7 @@ export class TabbyTabToolsService implements OnDestroy {
         if (route.session !== session) throw new Error('The terminal changed. Inspect the saved tmux task before continuing.')
         route.observation = undefined
         const sent = await submit(route.id, route.existing)
+        this.foregroundTask(ports.workspace, { id: route.id, title: tab.title }, args.text, route.existing ? tab : undefined)
         return { ...sent, tabId, submitted: true, execution: route.existing ? 'existing_tmux' : 'tmux', taskId: route.id }
       }
       if (context.preferTmux === false) return originalShell(undefined, 'tmux preference is off')
@@ -662,6 +697,7 @@ export class TabbyTabToolsService implements OnDestroy {
       if (task.state !== 'started' && task.state !== 'reused') throw new Error(`The tmux task ${task.id} is already reserved. Inspect its progress before continuing.`)
       this.routedTasks.set(tab, { fingerprint: routeFingerprint, id: task.id, session, existing: probe.existing })
       const sent = await submit(task.id, probe.existing, true)
+      this.foregroundTask(ports.workspace, { id: task.id, title: tab.title }, args.text, probe.existing ? tab : undefined)
       return { ...sent, tabId, submitted: true, execution: probe.existing ? 'existing_tmux' : 'tmux', taskId: task.id }
     } finally { this.routingTabs.delete(tab) }
   }
@@ -1419,6 +1455,7 @@ export class TabbyTabToolsService implements OnDestroy {
     this.subscriptions.unsubscribe()
     for (const tab of Array.from(this.controlled.keys())) this.release(tab)
     this.commandNotices.destroy()
+    this.taskViews.destroy()
     this.tabLockBadges.destroy()
     for (const terminal of this.tracked) this.output.unwatch(terminal)
     this.tracked.clear()

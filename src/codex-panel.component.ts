@@ -874,13 +874,13 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   scheduledTaskRunning (task: ScheduledTask): boolean {
     return !!this.agents?.scheduler?.changes$.value.runs.some(r => r.taskId === task.id && ['running', 'waiting_approval'].includes(r.status))
   }
-  async recoverTerminalTasks (): Promise<void> {
+  async recoverTerminalTasks (foreground = false): Promise<void> {
     this.terminalRecovery?.abort()
     this.recoveredTerminalTasks.clear()
     const workspace = this.cwd || this.settings.cwd || os.homedir()
     const controller = this.terminalRecovery = new AbortController()
     try {
-      const ids = await this.tabTools.recoverTerminalTasks(workspace, controller.signal)
+      const ids = await this.tabTools.recoverTerminalTasks(workspace, controller.signal, foreground)
       if (controller.signal.aborted || this.panelDestroyed || this.cwd && this.cwd !== workspace) return
       this.zone.run(() => {
         this.recoveredTerminalTasks = new Set(ids)
@@ -906,6 +906,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         const observation = await this.tabTools.call('terminal_task_read', { id }, context)
         if (this.cwd === workspace) {
           this.terminalTaskObservation = observation
+          this.tabTools.showTerminalTask?.(workspace, observation)
           if (observation.state !== 'running' || observation.commandExit != null) this.recoveredTerminalTasks.delete(id)
           if (observation.hostFingerprint) this.terminalTasks = this.terminalTasks.map(task =>
             task.id === id ? { ...task, hostFingerprint: observation.hostFingerprint, accountFingerprint: observation.accountFingerprint } : task)
@@ -1883,7 +1884,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.codex.client.on('recovered', this.onRecovered)
     this.codex.client.on('recoveryFailed', this.onRecoveryFailed)
     this.codex.client.on('disconnected', this.onDisconnect)
-    void this.recoverTerminalTasks()
+    void this.recoverTerminalTasks(true)
     if (await this.reconnect()) await this.restoreTaskRouteHandoff()
   }
 

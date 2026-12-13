@@ -44,6 +44,7 @@ require.extensions['.ts'] = (module, filename) => {
   const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, experimentalDecorators: true } }).outputText
   module._compile(output, filename)
 }
+const { TerminalTaskViews } = require('../src/terminal-task-views.ts')
 const { TabbyTabToolsService, TAB_TOOLS } = require('../src/tab-tools.ts')
 const { CodexTerminalOutputService } = require('../src/terminal-output.service.ts')
 const { ScheduledTaskStore } = require('../src/scheduled-tasks.ts')
@@ -252,6 +253,118 @@ test('task dispatch falls back to the selected shell once when tmux is absent or
   tools.terminalTasks.probeShell = async () => { throw new Error('cannot verify target') }
   await assert.rejects(submit(), /cannot verify target/)
   assert.deepEqual(tab.sent, ['echo hello\r', 'echo hello\r', 'echo sidebar\r'])
+})
+
+test('foreground tmux view follows the current command without stealing input or resurrecting stale replies', async t => {
+  const app = { activeTab: null, selectTab (tab) { this.activeTab = tab } }
+  const tabs = [], reads = []
+  let refreshes = 0
+  const views = new TerminalTaskViews(app, screen => {
+    const tab = { screen, destroyed$: new Subject() }
+    tabs.push(tab)
+    return tab
+  }, (workspace, id, signal) => new Promise(resolve => reads.push({ resolve, signal })), () => refreshes++)
+  t.after(() => views.destroy())
+  const launch = { workspace: '/project', id: 'manual/test', title: 'Build', command: 'echo token=do-not-display' }
+  const running = { state: 'running', output: 'step 1', ssh: { host: 'example.test' }, cwd: '/srv' }
+  const advance = () => new Promise(resolve => setImmediate(resolve))
+  views.show(launch)
+  const [tab] = tabs
+  assert.equal(app.activeTab, tab)
+  assert.deepEqual([...views.runningTabs()], [tab])
+  assert.doesNotMatch(tab.screen.value.command, /do-not-display/)
+  views.show({ ...launch, command: 'run next' })
+  assert.equal(reads[0].signal.aborted, true)
+  assert.equal(tabs.length, 1)
+  reads[1].resolve(running)
+  reads[0].resolve({ state: 'exited', output: 'stale', exitCode: 1 })
+  await advance()
+  assert.equal(tab.screen.value.host, 'example.test')
+  assert.equal(tab.screen.value.output, 'step 1')
+  assert.equal(tab.screen.value.running, true)
+  views.hideCommands()
+  views.show({ ...launch, command: undefined })
+  assert.equal(tab.screen.value.history.at(-1).output, 'step 1')
+  assert.ok(tab.screen.value.history.every(entry => !entry.command))
+  reads[2].resolve({ ...running, managedShell: true, commandOwner: launch.id, pending: 'marker', commandExit: 0, output: 'done' })
+  await advance()
+  assert.equal(tab.screen.value.output, 'done')
+  assert.equal(tab.screen.value.exitCode, 0)
+  assert.deepEqual([...views.runningTabs()], [])
+  views.show(launch)
+  tab.destroyed$.next()
+  assert.equal(reads[3].signal.aborted, true)
+  assert.deepEqual([...views.runningTabs()], [])
+  assert.ok(refreshes > 0)
+})
+
+test('existing tmux panes get focus and keep their badge until the command finishes', async t => {
+  const app = { activeTab: null, selectTab (tab) { this.activeTab = tab } }
+  const pane = new FakeTerminal('Remote', [])
+  pane.destroyed$ = new Subject()
+  const other = new FakeTerminal('Other', [])
+  const split = new FakeSplit([other, pane])
+  let finish
+  const views = new TerminalTaskViews(app, () => assert.fail('must reuse pane'), () => new Promise(resolve => { finish = resolve }), () => {})
+  t.after(() => views.destroy())
+  const id = 'manual/test'
+  views.show({ workspace: '/project', id, title: 'Build', existingPane: pane })
+  assert.equal(app.activeTab, split)
+  assert.equal(split.getFocusedTab(), pane)
+  assert.deepEqual([...views.runningTabs()], [pane])
+  finish({ state: 'running', managedShell: true, commandOwner: id, pending: 'marker', commandExit: 0, output: 'ok' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual([...views.runningTabs()], [])
+})
+
+test('a real tmux task stays interactive after closing and recovering its foreground view', {
+  skip: process.platform === 'win32' || spawnSync('tmux', ['-V']).status !== 0,
+}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-foreground-'))
+  const task = { workspace: root, owner: 'sidebar-thread' }
+  const app = { tabs: [], tabsChanged$: new Subject(), activeTabChange$: new Subject(),
+    openNewTabRaw ({ inputs }) {
+      const tab = { taskScreen: inputs.taskScreen, destroyed$: new Subject() }
+      this.tabs.push(tab)
+      return tab
+    },
+    selectTab (tab) { this.activeTab = tab },
+  }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app), undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
+  tools.taskViews.open = taskScreen => app.openNewTabRaw({ inputs: { taskScreen } })
+  const call = (tool, args) => tools.call('terminal_task_' + tool, args, task)
+  const waitFor = async condition => {
+    const deadline = Date.now() + 5000
+    while (!condition() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 30))
+    assert.ok(condition())
+  }
+  t.after(async () => {
+    tools.ngOnDestroy()
+    for (const entry of (await call('list', {})).tasks) {
+      const socket = entry.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)?.[1]
+      if (socket) spawnSync('tmux', ['-L', socket, 'kill-server'], { env: { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' } })
+    }
+    fs.rmSync(root, { force: true, recursive: true })
+  })
+  const { id } = await call('start', { key: 'foreground', title: 'Verify', command: 'echo READY; read value; echo "RESULT $value"' })
+  const first = app.activeTab
+  assert.ok(first.taskScreen)
+  assert.deepEqual(await tools.call('list_tabs', {}, task), [])
+  await waitFor(() => first.taskScreen.value.output.includes('READY'))
+  const before = await call('read', { id })
+  assert.equal(before.attachedClients, 0)
+  first.destroyed$.next()
+  app.tabs.length = 0
+  assert.deepEqual(await tools.recoverTerminalTasks(root, new AbortController().signal, true), [id])
+  const restored = app.activeTab
+  assert.notEqual(restored, first)
+  assert.deepEqual([...tools.taskViews.runningTabs()], [restored])
+  await call('input', { id, observation: before.observation, text: 'once', submit: true })
+  await waitFor(() => !restored.taskScreen.value.running)
+  assert.equal(restored.taskScreen.value.exitCode, 0)
+  assert.match(restored.taskScreen.value.output, /RESULT once$/)
+  assert.deepEqual([...tools.taskViews.runningTabs()], [])
+  assert.equal((await call('read', { id })).pid, before.pid)
 })
 
 test('sidebar prefers tmux without OSC 133 and recovers the original pending command across Tabby restarts', {
