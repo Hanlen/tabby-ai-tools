@@ -16,14 +16,15 @@ LC_ALL=C ps -u "$(id -u)" -o pid=,pgid=,tpgid=,tty= | while read -r pid pgid fg 
   printf '%s\\t%s\\t%s\\t%s\\n' "$pid" "$tty" "$started" "$exe"
 done`
 
-export function parseRemoteProcesses (value: string, expected: string): RemoteProcessIdentity[] {
-  if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(expected)) throw new Error('expectedProcess must be an executable name')
+export function parseRemoteProcesses (value: string, expected: string | readonly string[]): RemoteProcessIdentity[] {
+  const names = typeof expected === 'string' ? [expected] : expected
+  if (names.some(name => !/^[a-zA-Z0-9_.-]{1,80}$/.test(name))) throw new Error('expectedProcess must be an executable name')
   const result: RemoteProcessIdentity[] = []
   for (const line of value.trim().split('\n')) {
     const match = /^(\d+)\t(pts\/\d+)\t(\d+)\t(\/[^\t\r\n]+)$/.exec(line)
     if (!match) continue
     const executable = match[4].replace(/ \(deleted\)$/, '')
-    if (executable.substring(executable.lastIndexOf('/') + 1) !== expected) continue
+    if (!names.includes(executable.substring(executable.lastIndexOf('/') + 1))) continue
     result.push({ pid: Number(match[1]), tty: match[2], started: match[3], executable: match[4] })
   }
   return result
@@ -34,8 +35,8 @@ export function parseRemoteProcesses (value: string, expected: string): RemotePr
  * Nothing is sent to stdin, no signal is sent, and no terminal command is pasted.
  * A host-wide matching name alone can never grant input ownership.
  */
-export async function verifyRemoteProcess (target: TransferTarget, expected: string, previous?: RemoteProcessIdentity,
-  run: typeof execStream = execStream): Promise<RemoteProcessIdentity | null> {
+export async function verifyRemoteProcess (target: TransferTarget, expected: string | readonly string[], previous?: RemoteProcessIdentity,
+  run: typeof execStream = execStream, allowedPids?: ReadonlySet<number>): Promise<RemoteProcessIdentity | null> {
   if (typeof target.ssh?.ssh?.openSessionChannel !== 'function' || !target.session?.output$) return null
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 4000)
@@ -58,6 +59,7 @@ export async function verifyRemoteProcess (target: TransferTarget, expected: str
   let subscription: { unsubscribe(): void } | undefined
   try {
     const candidates = parseRemoteProcesses(await exec(REMOTE_PROCESSES), expected)
+      .filter(item => !allowedPids || allowedPids.has(item.pid))
       .filter(item => !previous || item.pid === previous.pid && item.tty === previous.tty && item.started === previous.started && item.executable === previous.executable)
     if (!candidates.length || candidates.length > 16) return null
     const nonce = randomBytes(24).toString('hex')

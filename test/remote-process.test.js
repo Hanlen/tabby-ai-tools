@@ -125,3 +125,15 @@ test('a hung SSH channel opener cannot outlive the inspection deadline', { timeo
   assert.ok(Date.now() - before < 5500)
   assert.equal(f.session.output$.observers.length, 0)
 })
+
+test('shared SSH channels only receive shell markers for candidates on their own transport', async () => {
+  const f = fixture()
+  const run = async (target, script, signal, sink) => {
+    if (script === REMOTE_PROCESSES) return sink(Buffer.from(rows.replaceAll('/opt/codex', '/usr/bin/zsh')))
+    assert.doesNotMatch(script, /\/dev\/pts\/2|\/dev\/pts\/4/)
+    return f.run(target, script, signal, sink)
+  }
+  const shell = await verifyRemoteProcess(f.target, ['bash', 'zsh'], undefined, run, new Set([200, 300]))
+  assert.deepEqual(shell, { pid: 200, tty: 'pts/3', started: '888', executable: '/usr/bin/zsh' })
+  assert.equal(await verifyRemoteProcess(f.target, ['bash', 'zsh'], undefined, run, new Set([300])), null)
+})

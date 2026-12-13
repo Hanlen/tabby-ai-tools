@@ -11,6 +11,6 @@ section(#console, tabindex='0', dir='ltr')
   .previous(*ngFor='let step of frame.history')
     pre.command(*ngIf='step.command') {{step.command}}
     pre.output {{step.output}}
-  pre.command(*ngIf='frame.command') {{frame.command}}
+  pre.command.current(*ngIf='frame.command') {{frame.command}}
   pre.output {{frame.output}}
-  span.cursor(*ngIf='frame.running')
+  span.cursor(*ngIf='frame.running && !frame.fullScreen')

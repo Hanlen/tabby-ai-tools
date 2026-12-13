@@ -1,3 +1,4 @@
+import { verifyRemoteProcess } from './remote-process'
 import { hopLaunch } from './terminal-hop'
 import { execFile } from 'child_process'
 import { createHash, randomBytes } from 'crypto'
@@ -38,6 +39,7 @@ interface Context {
   signal?: AbortSignal
   ssh: (tabId?: string, expected?: SSHIdentity) => TerminalTaskSSH | undefined
   managedShell?: boolean
+  reuseFinished?: boolean
   expectedHost?: string
   existing?: ExistingTmuxPane
   shellFallback?: boolean
@@ -89,7 +91,7 @@ function publicTask ({ socket, hostIdentity, instance, shell, existing, legacySe
 export type TerminalTaskSummary = ReturnType<typeof publicTask>
 export type TerminalTaskObservation = TerminalTaskSummary & (
   { state: 'missing' | 'host_unverified' | 'shell'; reason?: 'instance_changed' | 'session_missing'; exitCode?: never; output?: never } |
-  { state: 'running' | 'exited'; exitCode?: number | null; rawExitStatus: string; attachedClients: number; copyMode: boolean; observation: string; screenHash: string; output: string; pid: string; generation: string; pending?: string; commandExit?: number; paneCwd?: string; commandOwner?: string }
+  { state: 'running' | 'exited'; archived?: boolean; fullScreen?: boolean; exitCode?: number | null; rawExitStatus: string; attachedClients: number; copyMode: boolean; observation: string; screenHash: string; output: string; pid: string; generation: string; pending?: string; commandExit?: number; paneCwd?: string; commandOwner?: string }
 )
 
 function checked (result: Result): void {
@@ -190,15 +192,14 @@ export class TerminalTasks {
    * independent local process or the selected native SSH exec channel. */
   async probeDetached (ssh: TerminalTaskSSH | undefined, cwd: string | null | undefined, signal?: AbortSignal): Promise<TerminalRouteProbe> {
     if (!safePath(cwd) && (!ssh || cwd)) throw new Error('Verify the working directory before starting a detached task')
-    // A supplied directory is not proof that the current shell is on the first hop.
-    const directory = [ssh ? sshPaneDirectoryProbe : '', cwd ? `cd ${quote(cwd)} || exit 1` : ''].join('\n')
+    const directory = cwd ? `cd ${quote(cwd)} || exit 1` : ''
     const controller = new AbortController()
     const cancel = () => controller.abort()
     const timer = setTimeout(cancel, 4500)
     signal?.addEventListener('abort', cancel, { once: true })
     try {
       signal?.throwIfAborted()
-      const result = await this.executor(controller.signal, ssh)(`${directory}
+      const result = await this.probePane(ssh, controller.signal, `${directory}
 if tabby_tmux=$(command -v tmux); then
   ${terminalTaskHostProbe}
   printf 'available|%s|%s||%s|\\n' "$(pwd -P)" "$tabby_task_identity" "$tabby_tmux"
@@ -218,6 +219,23 @@ fi`)
     }
   }
 
+  // Several terminal channels can share a single OpenSSH transport. Only
+  // follow a foreground shell whose output-only marker reached this exact
+  // Tabby session, then recheck its ancestry, tty and start time before cd.
+  private async probePane (ssh: TerminalTaskSSH | undefined, signal: AbortSignal, script: string): Promise<Result> {
+    const run = this.executor(signal, ssh)
+    if (!ssh) return run(script)
+    const first = await run(sshPaneDirectoryProbe() + '\n' + script)
+    if (first.code !== 76) return first
+    const unavailable = { code: 75, stdout: '', stderr: '' }
+    if (!/^multiple(?: [1-9]\d*){1,16}$/.test(first.stdout.trim())) return unavailable
+    const pids = new Set(first.stdout.trim().split(' ').slice(1).map(Number))
+    const shell = await verifyRemoteProcess(ssh.target, ['sh', 'ash', 'bash', 'dash', 'zsh', 'ksh', 'mksh', 'fish'], undefined, execStream, pids)
+    signal.throwIfAborted()
+    if (!shell || !ssh.target.valid()) return unavailable
+    return run(sshPaneDirectoryProbe(shell) + '\n' + script)
+  }
+
   async directSSHShell (ssh: TerminalTaskSSH, signal?: AbortSignal): Promise<boolean> {
     const controller = new AbortController()
     const stop = () => controller.abort()
@@ -225,7 +243,7 @@ fi`)
     signal?.addEventListener('abort', stop, { once: true })
     try {
       signal?.throwIfAborted()
-      const result = await this.executor(controller.signal, ssh)(sshPaneDirectoryProbe)
+      const result = await this.probePane(ssh, controller.signal, '')
       return result.code === 0
     } finally {
       clearTimeout(timer)
@@ -316,6 +334,24 @@ fi`)
     }
     const run = bindHost(exec, task.hostIdentity)
     const current = await this.read(task, run)
+    if (current.state === 'missing' && task.instance && !task.shell) {
+      // Respawning changes the instance token. Old IDs expose their own last
+      // observation only, and can never control the new occupant.
+      const archive = path.join(directory, taskFilename(task.id)) + '.result'
+      const saved = await fs.readFile(archive, 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (saved) {
+        const { instance, result } = JSON.parse(saved)
+        if (instance !== task.instance || result.id !== task.id || result.state !== 'exited') throw new Error('Invalid saved terminal result')
+        if (name === 'terminal_task_read') return { ...result, archived: true, attachCommand: '' }
+        if (name === 'terminal_task_close') {
+          await fs.unlink(archive)
+          return { id: task.id, state: 'closed' }
+        }
+        throw new Error('This terminal task has finished. Its tmux pane now belongs to another task.')
+      }
+    }
     if (name === 'terminal_task_read') return current
     if (name === 'terminal_task_send_existing' && context.existing && task.existing && JSON.stringify(context.existing) === JSON.stringify(task.existing)) {
       if (current.state !== 'running' || current.pending && current.commandExit === undefined || typeof args.command !== 'string' || !args.command.trim() || args.command.includes('\0') || args.command.length > TERMINAL_INPUT_MAX_LENGTH) {
@@ -425,6 +461,30 @@ true`)
     return { tasks: (recovering ? tasks : tasks.slice(0, 100)).map(publicTask), total: tasks.length }
   }
 
+  private async reusablePane (directory: string, task: Task, run: Run, signal: AbortSignal) {
+    const { tasks } = await this.list(directory, 'manual', true)
+    const checkedSockets = new Set<string>()
+    for (const { id, ssh } of tasks) {
+      if (task.ssh ? !ssh || !sameSSH(task.ssh, ssh) : ssh) continue
+      const previous = await this.load(directory, id)
+      if (!previous.instance || previous.viaPane || previous.existing || previous.shellFallback || previous.shell ||
+          previous.hostIdentity !== task.hostIdentity || checkedSockets.has(previous.socket)) continue
+      if (checkedSockets.size >= 8) break
+      checkedSockets.add(previous.socket)
+      const last = await this.read(previous, run)
+      if (last.state !== 'exited' || last.attachedClients || last.copyMode || last.commandExit === undefined) continue
+      const guard = instanceGuard(previous,
+        `#{==:${activity}|#{session_name}|#{session_windows}|#{window_panes}|#{window_linked},%0|${last.pid}|1|${last.rawExitStatus}|0|0|${last.generation}|task|1|1|0}`)
+      const safe = await run(`${tmux(previous)} display-message -pt %0 ${quote(guard)}`)
+      if (safe.code || safe.stdout.trim() !== '1') continue
+      const file = path.join(directory, taskFilename(id)) + '.result'
+      const data = JSON.stringify({ instance: previous.instance, result: last })
+      if (!await this.publishFile(file, data, signal) && await fs.readFile(file, 'utf8') !== data) continue
+      return { socket: previous.socket, guard }
+    }
+    return undefined
+  }
+
   private async start (directory: string, args: any, context: Context, signal: AbortSignal) {
     const { key, title, objective, command, tabId, cwd = context.workspace } = args || {}
     if (typeof key !== 'string' || !keyPattern.test(key) || typeof title !== 'string' || !title.trim() || title.length > 120 ||
@@ -491,6 +551,9 @@ printf '%s\\n' "$tabby_task_identity"`)
       ...(context.routeFingerprint && { routeFingerprint: context.routeFingerprint }),
       ...(objective && { objective: redactMemory(objective.trim(), 2000) }),
       ...(ssh && { ssh: { profileId: ssh.profileId, host: ssh.host, username: ssh.username, port: ssh.port } }) }
+    const reuse = context.reuseFinished && !context.runId && !task.existing
+      ? await this.reusablePane(directory, task, run, signal) : undefined
+    if (reuse) task.socket = reuse.socket
     if (task.existing && (await this.read(task, run)).state !== 'running') throw new Error('The active tmux pane changed before binding')
     await fs.mkdir(directory, { recursive: true, mode: 0o700 })
     if (!await this.publishFile(path.join(directory, taskFilename(id)), JSON.stringify(task), signal)) return existing()
@@ -502,6 +565,19 @@ printf '%s\\n' "$tabby_task_identity"`)
 tabby_exit=$?
 printf '\\nTABBY_TASK_EXIT_${task.instance}:%s\\n' "$tabby_exit"
 exit "$tabby_exit"`
+      if (reuse) {
+        // Recheck in the server queue. No -k, no session shutdown and no
+        // fallback launch on an ambiguous result or a concurrent claim.
+        const body = `cd ${quote(cwd)} || exit 1\n${shellCommand}\n# end of task`
+        // if-shell parses its branch as tmux config, including dollar
+        // expansion and comments. Pass one double-quoted argument to sh.
+        const argument = body.replace(/["$\\]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r')
+        const next = `set-option -g @tabby_task_instance ${task.instance} ; set-hook -gw pane-died 'detach-client -s task' ; respawn-pane -t %0 /bin/sh -c "${argument}" ; clear-history -t %0 ; display-message -p started`
+        const result = await run(`${tmux(task)} if-shell -F -t %0 ${quote(reuse.guard)} ${quote(next)} 'display-message -p changed'`)
+        checked(result)
+        if (result.stdout.trim() !== 'started') throw new Error('The completed pane changed')
+        return { ...publicTask(task), state: 'started', reusedSession: true }
+      }
       const script = `cd ${quote(cwd)} || exit
 ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instance} \\; set-option -gw remain-on-exit on \\; set-hook -gw pane-died 'detach-client -s task' \\; set-option -g history-limit 2000 \\; new-session -d -x 120 -y 35 -s task /bin/sh -c ${quote(shellCommand + '\n# end of task')}`
       checked(await run(script))
@@ -514,7 +590,7 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
   private async read (task: Task, run: Run): Promise<TerminalTaskObservation> {
     const pane = taskPane(task)
     const format = task.shell ? activity + '|#{@tabby_pending}|#{@tabby_command_owner}|#{pane_current_path}' : activity
-    const snapshot = `display-message -pt ${pane} '${format}' ; ${capturePane(pane)}`
+    const snapshot = `display-message -pt ${pane} '#{alternate_on}|#{history_size}|#{pane_height}|${format}' ; ${capturePane(pane)}`
     const result = await run(task.instance || task.existing || task.legacyServer
       ? `${tmux(task)} if-shell -F -t ${pane} ${quote(instanceGuard(task, '1'))} ${quote(snapshot)} 'display-message -p instance_changed'`
       : `${tmux(task)} display-message -pt ${pane} ${quote(activity)} \\; ${capturePane(pane)}`)
@@ -524,7 +600,9 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
     }
     checked(result)
     const delimiter = result.stdout.indexOf('\n')
-    const metadata = result.stdout.slice(0, delimiter)
+    const header = result.stdout.slice(0, delimiter)
+    const dimensions = /^([01])\|(\d+)\|(\d+)\|/.exec(header)
+    const metadata = header.slice(dimensions?.[0].length || 0)
     const flags = metadata.startsWith(pane + '|') && /^%\d+\|(\d+)\|([01])\|(\d*)\|(\d+)\|([01])\|([a-f0-9]*)(?:\|([a-f0-9]{32}|)\|([a-z0-9_/-]*)\|(.*))?$/.exec(metadata)
     if (!flags) throw new Error('The saved tmux task pane could not be verified')
     const [, pid, dead, status, clients, copyMode, generation, pending, commandOwner, paneCwd] = flags
@@ -558,7 +636,8 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
       taskScreen = visible
     }
     const output = redactMemory(taskScreen.trimEnd(), taskScreen.length).slice(-10000)
-    return { ...publicTask(task), state: dead === '1' ? 'exited' as const : 'running' as const,
+    const fullScreen = !!dimensions && (dimensions[1] === '1' || dimensions[2] === '0' && output.split('\n').length >= Number(dimensions[3]) - 1)
+    return { ...publicTask(task), fullScreen, state: dead === '1' ? 'exited' as const : 'running' as const,
       ...(dead === '1' && { exitCode: status === '' ? receipt ? Number(receipt[1]) : null : Number(status) }),
       attachedClients: Number(clients), copyMode: copyMode === '1', observation: hash(metadata + '\n' + screen),
       screenHash: hash(screen), rawExitStatus: status, output, pid, generation, pending, paneCwd, commandOwner, commandExit }

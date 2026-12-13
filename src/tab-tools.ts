@@ -535,10 +535,20 @@ export class TabbyTabToolsService implements OnDestroy {
   }
 
   showTerminalTask (workspace: string, current: TerminalTaskObservation): void {
-    if (current.state === 'running' && (!current.managedShell ||
-        current.commandOwner === current.id && current.pending && current.commandExit === undefined)) {
-      this.foregroundTask(workspace, current, undefined, undefined, current)
-    }
+    if (current.state !== 'running' && current.state !== 'exited') return
+    if (current.managedShell && current.commandOwner !== current.id) return
+    const active = this.app.activeTab
+    const selected = active instanceof SplitTabComponent ? active.getFocusedTab() : active
+    const candidates = [...this.tracked].filter(tab => {
+      if (!tab.session?.open) return false
+      if (!current.ssh) return !current.viaPane && this.routedTasks.get(tab)?.id === current.id
+      const profile = tab.profile as any
+      return profile?.type === 'ssh' && profile.id === current.ssh.profileId && profile.options?.host === current.ssh.host &&
+        (profile.options.port || 22) === current.ssh.port && (profile.options.user || profile.options.username || '') === current.ssh.username
+    })
+    const source = candidates.length === 1 ? candidates[0] : candidates.find(tab => tab === selected)
+    if (!source && (current.state === 'exited' || current.commandExit !== undefined)) return
+    this.foregroundTask(workspace, current, undefined, source, current)
   }
 
   async recoverTerminalTasks (workspace: string, signal: AbortSignal, foreground = false): Promise<string[]> {
@@ -708,7 +718,7 @@ export class TabbyTabToolsService implements OnDestroy {
     if (!probe.available) return fallback('tmux is unavailable on the target host', probe)
     if (probe.existing && args.cwd && path.posix.resolve(args.cwd) !== probe.cwd) throw new Error('Select the requested working directory in the tmux pane before sending the command')
     const targetArgs = { ...args, tabId: tab.profile?.type === 'ssh' ? tabId : undefined, cwd: args.cwd ?? probe.cwd }
-    const task = await this.terminalTasks!.call('terminal_task_start', targetArgs, { ...ports, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
+    const task = await this.terminalTasks!.call('terminal_task_start', targetArgs, { ...ports, reuseFinished: true, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
     if (task.state === 'started') this.foregroundTask(ports.workspace, task, args.command, tab)
     if (task.state !== 'reused') return { ...task, execution: 'tmux' }
     const sent = await this.holdTaskPane(tab, session, context, () =>
@@ -782,7 +792,7 @@ export class TabbyTabToolsService implements OnDestroy {
       const key = inUse ? 'route-' + randomBytes(16).toString('hex') : primary
       const shell = probe.shell ? "'" + probe.shell.replace(/'/g, "'\\''") + "'" : '/bin/sh'
       const task = await this.terminalTasks!.call('terminal_task_start', { key, title: `Task in ${tab.title}`.slice(0, 120), command: `exec ${shell} -i`,
-        cwd: probe.cwd, tabId: tab.profile?.type === 'ssh' ? tabId : undefined }, { ...ports, routeFingerprint, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
+        cwd: probe.cwd, tabId: tab.profile?.type === 'ssh' ? tabId : undefined }, { ...ports, reuseFinished: true, routeFingerprint, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
       if (task.state !== 'started' && task.state !== 'reused') throw new Error(`The tmux task ${task.id} is already reserved. Inspect its progress before continuing.`)
       this.routedTasks.set(tab, { fingerprint: routeFingerprint, id: task.id, session, existing: probe.existing })
       const sent = await submit(task.id, probe.existing, true)

@@ -42,6 +42,7 @@ export class TerminalTaskScreenComponent implements OnInit {
   ngOnInit (): void {
     this.subscription = this.taskScreen.subscribe(frame => this.zone.run(() => {
       const element = this.output?.nativeElement
+      const enterScreen = frame.fullScreen && (!this.frame?.fullScreen || frame.startedAt !== this.frame.startedAt)
       const follow = !element || frame.startedAt !== this.frame?.startedAt ||
         element.scrollHeight - element.scrollTop - element.clientHeight < 32
       this.frame = frame
@@ -49,14 +50,15 @@ export class TerminalTaskScreenComponent implements OnInit {
       this.elapsed = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
       if (element) {
         this.detector.detectChanges()
-        if (follow) element.scrollTop = element.scrollHeight
+        if (enterScreen) element.scrollTop = element.querySelector<HTMLElement>('.current')?.offsetTop || 0
+        else if (!frame.fullScreen && follow) element.scrollTop = element.scrollHeight
       }
     }))
   }
 
   ngAfterViewInit (): void {
     const element = this.output?.nativeElement
-    if (element) element.scrollTop = element.scrollHeight
+    if (element && !this.frame.fullScreen) element.scrollTop = element.scrollHeight
   }
 
   ngOnDestroy (): void {

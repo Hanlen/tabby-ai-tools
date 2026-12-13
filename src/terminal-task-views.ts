@@ -12,6 +12,7 @@ export interface TaskScreen {
   cwd?: string
   output: string
   running: boolean
+  fullScreen?: boolean
   exitCode?: number | null
   unavailable?: boolean
   startedAt: number
@@ -102,7 +103,7 @@ export class TerminalTaskViews {
             current.managedShell && current.commandOwner !== id) throw new Error('Task unavailable')
         const exitCode = current.commandExit ?? current.exitCode
         frame = { ...screen, cwd: current.paneCwd || current.cwd, host: current.ssh?.host,
-          output: clean(current.output), exitCode, running: current.state === 'running' &&
+          output: clean(current.output), fullScreen: current.fullScreen, exitCode, running: current.state === 'running' &&
             (!current.managedShell || !!current.pending && current.commandExit === undefined) }
       } catch {
         if (monitor.signal.aborted) return
