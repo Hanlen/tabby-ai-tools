@@ -647,6 +647,20 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
   }
 
   private async runShellCommand (task: Task, run: Run, current: TerminalTaskObservation, command: string, existingClient: boolean) {
+    // new-session may return before the first prompt is drawn. Only refresh
+    // a blank, untouched private shell, never retry a write or user input.
+    if (task.instance && !task.existing && current.state === 'running' && !current.generation && !current.pending &&
+      !current.attachedClients && !current.copyMode && !current.output) {
+      for (const delay of [25, 50, 100, 200]) {
+        await new Promise(resolve => setTimeout(resolve, delay))
+        const next = await this.read(task, run)
+        if (next.state !== 'running' || next.pid !== current.pid || next.generation || next.pending || next.attachedClients || next.copyMode) {
+          throw new Error('The tmux pane changed during shell startup; read it again')
+        }
+        current = next
+        if (current.output) break
+      }
+    }
     const marker = random()
     return this.input(task, run, current, {
       observation: 'observation' in current ? current.observation : undefined,

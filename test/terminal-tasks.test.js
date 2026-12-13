@@ -121,6 +121,27 @@ test('SIGKILL and replacement on the same socket cannot recover or control the r
   assert.equal((await call('start', args)).state, 'already_recorded')
 })
 
+test('a managed shell can draw its first prompt after the initial blank snapshot', { skip: !hasTmux }, async t => {
+  const { workspace, state, context, call } = await fixture(t)
+  const route = { ...context, managedShell: true }
+  const { id } = await call('start', { key: 'startup', title: 'Delayed prompt',
+    command: 'while [ ! -f ready ]; do sleep .02; done; exec /bin/sh -i' }, route)
+  const manager = new TerminalTasks(state)
+  const read = manager.read.bind(manager)
+  // Let the real prompt appear precisely between the first capture and input.
+  manager.read = async (...args) => {
+    manager.read = read
+    const blank = await read(...args)
+    assert.equal(blank.output, '')
+    await fs.writeFile(path.join(workspace, 'ready'), '')
+    await until(() => read(...args), snapshot => snapshot.output)
+    return blank
+  }
+  await manager.call('terminal_task_run_command', { id, command: 'echo once >> count' }, route)
+  await until(() => call('read', { id }), value => value.commandExit === 0)
+  assert.equal(await fs.readFile(path.join(workspace, 'count'), 'utf8'), 'once\n')
+})
+
 test('commands in one managed shell retain working directory and environment', { skip: !hasTmux }, async t => {
   const { workspace, call } = await fixture(t)
   await fs.mkdir(path.join(workspace, 'child'))
