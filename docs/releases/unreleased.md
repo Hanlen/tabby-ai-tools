@@ -1,11 +1,3 @@
 # Unreleased
 
-- Antigravity accepts qualified Tabby MCP permission requests for the active turn. If the goal update cannot be approved or two consecutive replies show no tool progress, the sidebar stops automatic continuation and preserves the conversation.
-- The AI sidebar groups status and usage in one disclosure, keeps terminal input release visible while a tab is controlled, and places file access and approval next to Send. File access defaults to Workspace write and approval defaults to On request. One sidebar dropdown shows models on the left and Thinking levels on the right. Hover or focus a model to preview its levels. Selecting a model keeps the saved level. Selecting a level applies the previewed model and level together. WorkBuddy asks for a supported level or Provider default if the new model cannot use the saved level. The composer accepts pasted or dropped files, selects supported attachments by default, and switches to a shorter scrollable list above three files. Workflows and scheduled tasks have clearer controls, with an approval indicator on scheduled tasks.
-- Windows Codex CLI discovery retries failed probes and shows candidate paths, outcomes, and the current version in the sidebar. The default connection checks local installations in the background and switches to a newer version after a successful handshake at an idle boundary.
-- Sidebar terminal reads use the pane focused when you send a message or continue a goal. That pane and its terminal session stay fixed for the turn. An explicit binding can override the default. Other panes provide metadata and output from the current task's input ownership.
-- The AI Tools robot in Settings pulses blue and shows a status dot during sidebar and scheduled tasks. The terminal tab robot pulses blue while AI controls input and disappears when the last controlled pane is released. With animations disabled, both show steady blue and the Settings dot stays visible.
-
-- A sidebar checkbox prefers tmux for terminal tasks, workflows and scheduled runs. The runner reuses the selected tmux pane or starts an isolated session. When tmux is unavailable before dispatch, it uses the original shell. Recovery verifies the execution host, account and tmux instance, including when a replacement reuses the old socket.
-
-See [1.3.2](1.3.2.md) for the latest release notes.
+See [1.4.0](1.4.0.md) for the latest release notes.

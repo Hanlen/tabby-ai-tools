@@ -87,6 +87,8 @@ Windows 上的默认 Codex 连接会在后台复查本机已安装版本，确�
 
 Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间的会话。原生对话也可能出现在对应 CLI 的历史记录里。 [会话空间](docs/instructions-sessions.md)
 
+**1.4.0 新功能。** 在原终端查看任务进度，拖动分割线调整面板高度。断线后，可在核验主机和账号后继续操作 tmux 任务。[1.4.0 版本说明](docs/releases/1.4.0.md)
+
 **1.3.2 修复。** Codex 断线后发送消息会先恢复已保存的会话。恢复失败或上一回合仍在运行时，Tabby 会保留草稿。Codex 账号路由查询遇到指定超时会重试一次。 [版本说明](docs/releases/1.3.2.md)
 
 1.3.1 支持 WorkBuddy 本机 CLI 登录、用已有 Codex 或 Claude Code 登录管理独立的 Tabby 会话列表，以及在目标分屏查看 AI 提交的命令。 [1.3.1 版本说明](docs/releases/1.3.1.md)

@@ -1,3 +1,11 @@
+# 1.4.0 validation
+
+Linux Tabby checks covered the inline task view, the 16 × 16 tab badge, resizing during and after execution, restoring the split ratio, and translated help for the disconnect option. The tooltip was checked at sidebar widths of 220 and 420 pixels in all 12 languages.
+
+Regression tests cover shell fallback while input is pending, nested SSH directory selection, recovery of a live tmux PTY after launcher termination, and Codex launcher replacement during initialization. The PTY test compares both device paths even when the system tty command omits its final newline. The Windows CLI fixture now signals receipt of the initialization request separately from its version probe.
+
+Branch and tag CI cover Linux, macOS and Windows. They do not exercise a live Windows or macOS desktop upgrade, a paid model account or all jump-host configurations.
+
 # 1.3.2 validation
 
 The stdio fixtures reproduce both reported failure paths on 1.3.1. The release restores the original conversation before an explicit send, preserves the draft on recovery failure or an active turn, and submits one new turn after an idle recovery. The client retries a matching read-only account query once on the same transport and leaves unrelated requests running.

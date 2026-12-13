@@ -87,6 +87,8 @@ On Windows, the default Codex connection checks locally installed CLI versions i
 
 With the Codex or Claude Code shared-login option, the sidebar lists conversations from the selected Tabby space. Native transcripts can also appear in the original CLI's history. [Session spaces](docs/instructions-sessions.md)
 
+**New in 1.4.0.** Watch task output in the selected terminal, resize the progress pane, and reconnect to verified tmux sessions after a disconnect. [1.4.0 release notes](docs/releases/1.4.0.md)
+
 **Fixed in 1.3.2.** Sending after a Codex disconnect restores the saved conversation first. Tabby keeps the draft if recovery fails or the previous turn is still active. It retries a transient Codex account routing timeout once. [Release notes](docs/releases/1.3.2.md)
 
 In 1.3.1, WorkBuddy gained local CLI sign-in, shared Codex and Claude Code logins gained separate Tabby conversation lists, and AI-submitted commands became visible in their target pane. [1.3.1 release notes](docs/releases/1.3.1.md)
