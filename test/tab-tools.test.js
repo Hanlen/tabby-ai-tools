@@ -542,9 +542,12 @@ test('sidebar tools expose only the bound pane or output captured while the curr
   const app = { tabs: [split], activeTab: split, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
   const output = new CodexTerminalOutputService(app)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-output-scope-'))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const tools = new TabbyTabToolsService(app, output, undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
-  t.after(() => tools.ngOnDestroy())
+  t.after(async () => {
+    tools.ngOnDestroy()
+    await tools.logs.flush()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
   const context = { owner: 'first', logScope: 'space:first', terminalContext: () => bound }
   const other = { owner: 'second', logScope: 'space:second', terminalContext: () => undefined }
   const [a, b] = await tools.call('list_tabs', {}, context)
