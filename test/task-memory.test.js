@@ -505,3 +505,11 @@ test('deleted or replaced recordings cannot silently rename an older workflow', 
   assert.equal((await store.read()).workflows[0].alias, 'pm1')
   assert.ok(next)
 })
+
+test('direct terminal input is never recorded as a replayable command', async t => {
+  const { memory } = await fixture(t)
+  const token = await begin(memory)
+  for (const name of ['send_input', 'send_keys']) {
+    assert.throws(() => memory.beforeTool('thread', token, name, { tabId: 'tab-2', mode: 'terminal_input', text: 'reply', submit: true }), /cannot be recorded/)
+  }
+})

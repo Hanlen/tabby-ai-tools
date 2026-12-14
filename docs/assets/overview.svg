@@ -13,7 +13,7 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <rect x="0" y="0" width="1800" height="2600" rx="24" fill="url(#background)"/>
 <rect x="48" y="38" width="42" height="38" rx="10" fill="#173a33" stroke="#306355"/>
 <text x="56" y="65" font-size="23" font-weight="700" style="fill:#8ae6c2" class="mono">&gt;_</text>
-<text x="106" y="66" font-size="21" font-weight="700" style="fill:#a7b8cb">TABBY AI TOOLS</text>
+<text x="106" y="66" font-size="21" font-weight="700" style="fill:#a7b8cb">TABBY AI TOOLS  1.4.1</text>
 <rect x="1534" y="44" width="218" height="28" rx="6" fill="#22313f"/>
 <text x="1544" y="64" font-size="16" font-weight="600" style="fill:#8ae6c2">Interface example</text>
 <text x="48" y="134" font-size="54" font-weight="700" style="fill:#f1f6ff">Your terminals. Working together.</text>
@@ -67,7 +67,7 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <text x="464" y="363" font-size="14" style="fill:#e8eff9">Release</text>
 <rect x="72" y="379" width="452" height="60" rx="8" fill="#21324b" stroke="#3b4f70"/>
 <text x="86" y="402" font-size="14" font-weight="600" style="fill:#b9d3f7">You</text>
-<text x="86" y="426" font-size="16">Check staging services; verify health.</text>
+<text x="86" y="426" font-size="16">Check both staging services.</text>
 <rect x="366" y="387" width="142" height="22" rx="5" fill="#273954" stroke="#527095"/>
 <text x="374" y="402" font-size="13" style="fill:#b9d3f7">screenshot.png</text>
 <rect x="72" y="447" width="452" height="24" rx="5" fill="#1b2839" stroke="#344458"/>
@@ -177,6 +177,12 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <text x="977" y="753" font-size="14">Medium</text>
 <rect x="970" y="763" width="151" height="22" rx="4" fill="none" stroke="#8ae6c2"/>
 <text x="977" y="779" font-size="14">High</text>
+</g>
+<g aria-label="Direct input example in the selected terminal">
+<rect x="1178" y="705" width="546" height="93" rx="7" fill="#1a2938" stroke="#35534f"/>
+<text x="1195" y="730" font-size="16" font-weight="600" style="fill:#8ae6c2">Direct input · Example request</text>
+<text x="1195" y="758" font-size="15">In staging-app, type “Show the last health check”</text>
+<text x="1195" y="781" font-size="15">into the running CLI, press Enter and read the reply.</text>
 </g>
 <path d="M549 824H1751" stroke="#2b3a4d"/>
 <text x="574" y="848" font-size="16" font-weight="400" style="fill:#a7b8cb">Terminal context: staging-app · Focused when sent · Read on demand</text>

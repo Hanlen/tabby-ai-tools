@@ -407,8 +407,8 @@
       button.codex-task-progress.btn.btn-outline-secondary.btn-sm(type='button', (click)='terminalTaskPanelOpen && terminalTaskWorkspace === cwd ? terminalTaskPanelOpen = false : openTerminalTasks()', [attr.aria-expanded]='terminalTaskPanelOpen && terminalTaskWorkspace === cwd') {{t("tmux 任务")}}
         span(*ngIf='recoveredTerminalTasks.size')  · {{t("运行中")}} {{recoveredTerminalTasks.size}}
       label.codex-task-tmux
-        input(type='checkbox', [checked]='preferTmux', [disabled]='savingTmuxPreference', (change)='setPreferTmux($any($event.target).checked)', [attr.aria-label]='t("断线后继续运行")', [attr.aria-describedby]='tmuxHintId')
-        span {{t("断线后继续运行")}}
+        input(type='checkbox', [checked]='preferTmux', [disabled]='savingTmuxPreference', (change)='setPreferTmux($any($event.target).checked)', [attr.aria-label]='"tmux · " + t("断线后继续运行")', [attr.aria-describedby]='tmuxHintId')
+        span tmux
         span([id]='tmuxHintId', role='tooltip')
           span {{t("新任务会在目标主机的 tmux 中运行。即使关闭 Tabby 或 SSH 断线，任务也能继续。")}}
           span {{t("用同一账号连回原主机，打开「{0}」即可查看进度。", [t("tmux 任务")])}}

@@ -14,6 +14,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
 }).outputText, filename)
 const { TerminalTasks } = require('../src/terminal-tasks.ts')
+const taskRoute = require('../src/terminal-task-route.ts')
 require.extensions['.ts'] = load
 
 const hasTmux = process.platform !== 'win32' && spawnSync('tmux', ['-V']).status === 0
@@ -463,4 +464,95 @@ test('a finished private task reuses the same tmux server and the old ID keeps i
   assert.equal(third.reusedSession, true)
   assert.equal((await until(() => read(third.id), v => v.state === 'exited')).output, 'task-three')
   assert.equal(server(), pid)
+})
+
+test('Homebrew fallback stays local to macOS, with the native prefix first', () => {
+  const arm = '/opt/homebrew/bin/tmux', intel = '/usr/local/bin/tmux'
+  assert.deepEqual(taskRoute.localTmuxPaths('darwin', 'arm64'), [arm, intel])
+  assert.deepEqual(taskRoute.localTmuxPaths('darwin', 'x64'), [intel, arm])
+  for (const platform of ['linux', 'win32', 'freebsd']) assert.deepEqual(taskRoute.localTmuxPaths(platform, 'x64'), [])
+})
+
+test('a GUI PATH without tmux supports Homebrew probing, launch, recovery, input, relocation and close', { skip: !hasTmux }, async t => {
+  const { workspace, state, context } = await fixture(t)
+  const root = path.dirname(workspace)
+  const bin = path.join(root, 'gui-bin')
+  await fs.mkdir(bin)
+  const locate = name => execFileSync('/bin/sh', ['-c', 'command -v ' + name], { encoding: 'utf8' }).trim()
+  for (const name of ['sh', 'uname', 'awk', 'ps', 'cat', 'id', 'tr', 'mkdir', 'rmdir', 'rm', process.platform === 'darwin' ? 'shasum' : 'sha256sum']) {
+    await fs.symlink(locate(name), path.join(bin, name))
+  }
+  const tmux = locate('tmux')
+  const arm = path.join(workspace, 'opt/homebrew/bin/tmux')
+  const intel = path.join(workspace, 'usr/local/bin/tmux')
+  for (const candidate of [arm, intel]) await fs.mkdir(path.dirname(candidate), { recursive: true })
+  t.mock.method(taskRoute, 'localTmuxPaths', () => [arm, intel])
+  const service = () => {
+    const tasks = new TerminalTasks(state)
+    const executor = tasks.executor.bind(tasks)
+    tasks.executor = (signal, ssh) => {
+      const run = executor(signal)
+      return script => {
+        if (ssh) assert.fail('unexpected SSH')
+        return run('PATH="' + bin + '"; export PATH; unset TMUX TMUX_PANE\n' + script)
+      }
+    }
+    return tasks
+  }
+  const manager = service()
+  const probe = () => manager.probeDetached(undefined, workspace)
+  const shellProbe = () => manager.probeShell(undefined, command => {
+    execFileSync('/bin/sh', ['-c', command], { cwd: workspace, env: { ...process.env, PATH: bin, TMUX: '', TMUX_PANE: '' } })
+  })
+  await fs.writeFile(arm, '#!/bin/sh\nexit 1\n', { mode: 0o600 })
+  await fs.mkdir(intel)
+  assert.equal((await probe()).available, false, 'skip directories and non-executable files')
+  assert.equal((await shellProbe()).available, false)
+  await fs.rm(arm)
+  await fs.rmdir(intel)
+  await fs.symlink(tmux, arm)
+  const route = await probe()
+  assert.equal(route.available, true)
+  assert.equal(route.tmux, arm)
+  assert.equal((await shellProbe()).tmux, arm)
+  const viaPath = path.join(bin, 'tmux')
+  await fs.symlink(tmux, viaPath)
+  assert.equal((await probe()).tmux, viaPath, 'PATH has priority for new probes')
+  const start = await manager.call('terminal_task_start', { key: 'brew', title: 'Brew', command: 'echo READY; read answer; echo "done $answer"' },
+    { ...context, expectedHost: route.hostIdentity, tmuxExecutable: route.tmux })
+  assert.equal(start.state, 'started')
+  assert.ok(start.attachCommand.includes('opt/homebrew/bin/tmux'), 'the verified executable wins over a different PATH at launch')
+  await fs.rm(viaPath)
+  const recovered = service()
+  const read = () => recovered.call('terminal_task_read', { id: start.id }, context)
+  const ready = await until(read, value => value.output?.includes('READY'))
+  assert.deepEqual(await recovered.recover(context), [start.id])
+  await fs.rename(arm, intel)
+  assert.equal((await probe()).tmux, intel)
+  assert.ok((await read()).attachCommand.includes('usr/local/bin/tmux'))
+  await recovered.call('terminal_task_input', { id: start.id, text: '继续', submit: true, observation: ready.observation }, context)
+  const ended = await until(read, value => value.state === 'exited')
+  assert.match(ended.output, /done 继续/)
+  assert.equal(ended.pid, ready.pid)
+  assert.equal((await recovered.call('terminal_task_close', { id: start.id }, context)).state, 'closed')
+  const fresh = await recovered.call('terminal_task_start', { key: 'without-probe', title: 'No tab', command: 'echo ok' }, context)
+  assert.equal(fresh.state, 'started')
+  assert.ok(fresh.attachCommand.includes('usr/local/bin/tmux'))
+})
+
+test('SSH probes and preflight never use a Mac client Homebrew path', { skip: process.platform === 'win32' }, async t => {
+  const { workspace, state } = await fixture(t)
+  const manager = new TerminalTasks(state)
+  t.mock.method(taskRoute, 'localTmuxPaths', () => assert.fail('local lookup on remote host'))
+  manager.executor = (_, ssh) => script => {
+    assert.ok(ssh)
+    assert.doesNotMatch(script, /homebrew|usr\/local\/bin\/tmux/)
+    return script.includes('tabby_ssh_directory')
+      ? { code: 0, stdout: 'shell|/remote||||\n', stderr: '' }
+      : { code: 127, stdout: '', stderr: 'tabby_tmux_unavailable\n' }
+  }
+  const remote = { profileId: 'remote' }
+  assert.equal((await manager.probeDetached(remote, '/remote')).available, false)
+  await assert.rejects(manager.call('terminal_task_start', { tabId: 'remote', cwd: '/remote', key: 'remote', title: 'Remote', command: 'pwd' },
+    { workspace, ssh: () => remote }), /tmux is required on the execution host/)
 })

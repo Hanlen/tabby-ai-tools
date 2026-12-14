@@ -355,6 +355,7 @@ export class TaskMemory {
     const run = this.runs.get(owner)
     if (!run || run.token !== token) return
     // Reject before journaling an action, so recovery never reconstructs a cut-off command.
+    if (['send_input', 'send_keys'].includes(name) && args?.mode === 'terminal_input') throw new Error('Direct terminal input cannot be recorded or replayed as a workflow step')
     if (name === 'send_input' && (typeof args?.text !== 'string' || args.text.length > TERMINAL_INPUT_MAX_LENGTH)) throw new Error(`text must be a string of at most ${TERMINAL_INPUT_MAX_LENGTH} characters`)
     if ((run.capture || run.expected) && ['attachment_upload', 'attachment_download'].includes(name)) throw new Error('Attachment transfers are not reusable workflow steps. Transfer the file before recording or invoking the workflow.')
     if (['terminal_task_start', 'terminal_task_input', 'terminal_task_close'].includes(name)) throw new Error('Managed tmux tasks are separate from recorded workflows. Finish the current workflow before changing a tmux task.')

@@ -9,7 +9,7 @@ import type { TransferTarget } from './attachment-transport'
 import { redactMemory } from './task-memory'
 import { TERMINAL_INPUT_MAX_LENGTH } from './terminal-limits'
 import { currentTaskHostPattern, taskHostPattern, terminalTaskHostProbe } from './terminal-task-host'
-import { parseTerminalRoute, sshPaneDirectoryProbe, terminalRouteProbe } from './terminal-task-route'
+import { localTmuxPaths, parseTerminalRoute, sshPaneDirectoryProbe, terminalRouteProbe } from './terminal-task-route'
 import type { ExistingTmuxPane, TerminalRouteProbe } from './terminal-task-route'
 import { beginTaskOutput, captureTaskOutput, endTaskOutput, readTaskOutput, removeTaskOutput, taskCapturePath } from './terminal-task-capture'
 
@@ -62,11 +62,21 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'"
 const safePath = (value: unknown): value is string => typeof value === 'string' && value.startsWith('/') && value.length <= 4096 && !/[\x00-\x1f\x7f]/.test(value)
 const sameSSH = (a: SSHIdentity, b: SSHIdentity) => a.profileId === b.profileId && a.host === b.host && a.username === b.username && a.port === b.port
+
+// Evaluate on the execution host. A GUI-launched Mac may have only the system
+// PATH. Keep Homebrew discovery local and leave the task's own PATH untouched.
+function tmuxLookup (local: boolean, saved?: string): string {
+  const candidates = ['"$(command -v tmux 2>/dev/null)"']
+  if (safePath(saved)) candidates.unshift(quote(saved))
+  if (local) candidates.push(...localTmuxPaths().map(quote))
+  return `$(for exe in ${candidates.join(' ')}; do
+  case "$exe" in /*) if [ -f "$exe" ] && [ -x "$exe" ]; then printf '%s' "$exe"; exit 0; fi ;; esac
+done; exit 1)`
+}
+
 function tmux (task: Task): string {
-  const saved = task.tmuxExecutable && quote(task.tmuxExecutable)
-  const executable = saved ? `"$(if [ -x ${saved} ]; then printf '%s' ${saved}; else command -v tmux; fi)"` : 'tmux'
   const target = task.existing ? '-S ' + quote(task.existing.socket) : '-L ' + task.socket
-  return `TMUX= TMUX_TMPDIR=/tmp ${executable} -u ${target} -f /dev/null`
+  return `TMUX= TMUX_TMPDIR=/tmp "$tabby_tmux" -u ${target} -f /dev/null`
 }
 const taskPane = (task: Task) => task.existing?.pane || '%0'
 const capturePane = (pane: string) => `capture-pane -pt ${pane} -S -120`
@@ -102,7 +112,7 @@ function validPane (pane: ExistingTmuxPane): boolean {
   return !!pane && safePath(pane.socket) && /^\$\d+$/.test(pane.session) && /^%\d+$/.test(pane.pane) && /^\d+:\d+$/.test(pane.server)
 }
 
-function bindHost (run: Run, identity: string): Run {
+function bindHost (run: Run, identity: string, task: Task): Run {
   if (!taskHostPattern.test(identity)) throw new Error('Invalid saved terminal task host fingerprint')
   const actual = currentTaskHostPattern.test(identity) ? '$tabby_task_identity' : '${tabby_task_identity%:*}'
   return async script => {
@@ -111,6 +121,7 @@ if [ "${actual}" != ${quote(identity)} ]; then
   printf '%s\\n' 'Terminal task host fingerprint or execution account changed. Reconnect to the original host and account.' >&2
   exit 73
 fi
+tabby_tmux=${tmuxLookup(!task.ssh && !task.viaPane, task.tmuxExecutable)} || { echo 'tmux is unavailable on the execution host' >&2; exit 127; }
 ${script}`)
     if (result.code === 73 || result.code === 74) checked(result)
     return result
@@ -200,7 +211,7 @@ export class TerminalTasks {
     try {
       signal?.throwIfAborted()
       const result = await this.probePane(ssh, controller.signal, `${directory}
-if tabby_tmux=$(command -v tmux); then
+if tabby_tmux=${tmuxLookup(!ssh)}; then
   ${terminalTaskHostProbe}
   printf 'available|%s|%s||%s|\\n' "$(pwd -P)" "$tabby_task_identity" "$tabby_tmux"
 else
@@ -263,7 +274,7 @@ fi`)
     const run = this.executor(controller.signal, ssh)
     let prepared = false
     try {
-      checked(await run(`umask 077; mkdir ${directory} && : > ${receipt} && printf '%s' ${quote(terminalRouteProbe(receipt))} > ${script}`))
+      checked(await run(`umask 077; mkdir ${directory} && : > ${receipt} && printf '%s' ${quote(terminalRouteProbe(receipt, tmuxLookup(!ssh)))} > ${script}`))
       prepared = true
       controller.signal.throwIfAborted()
       send(`/bin/sh ${script}`)
@@ -332,7 +343,7 @@ fi`)
       if (name === 'terminal_task_read') return { ...publicTask(task), state: 'host_unverified' }
       throw new Error('The saved task has no verified execution host. Read it on its original connection first.')
     }
-    const run = bindHost(exec, task.hostIdentity)
+    const run = bindHost(exec, task.hostIdentity, task)
     const current = await this.read(task, run)
     if (current.state === 'missing' && task.instance && !task.shell) {
       // Respawning changes the instance token. Old IDs expose their own last
@@ -422,7 +433,7 @@ true`)
     checked(probe)
     const [identity, ...sockets] = probe.stdout.trim().split('\n')
     if (!currentTaskHostPattern.test(identity) || !sockets.includes(task.socket)) return undefined
-    const current = await bindHost(exec, identity)(`${tmux(task)} display-message -pt %0 '#{pid}:#{start_time}'`)
+    const current = await bindHost(exec, identity, task)(`${tmux(task)} display-message -pt %0 '#{pid}:#{start_time}'`)
     const legacyServer = current.stdout.trim()
     if (current.code !== 0 || !/^\d+:\d+$/.test(legacyServer)) return undefined
     const file = path.join(directory, taskFilename(task.id)) + '.host'
@@ -535,25 +546,25 @@ true`)
       return { ...publicTask(task), state: 'shell_reserved' }
     }
     if (context.existing && !validPane(context.existing)) throw new Error('The active tmux pane could not be verified')
-    const tmuxExecutable = safePath(context.tmuxExecutable) ? context.tmuxExecutable : undefined
     const exec = this.executor(signal, ssh)
-    const preflight = await exec(`${tmuxExecutable ? `[ -x ${quote(tmuxExecutable)} ] || ` : ''}command -v tmux >/dev/null 2>&1 || { printf '%s\\n' 'tabby_tmux_unavailable' >&2; exit 127; }
+    const preflight = await exec(`tabby_tmux=${tmuxLookup(!ssh, context.tmuxExecutable)} || { printf '%s\\n' 'tabby_tmux_unavailable' >&2; exit 127; }
 cd ${quote(cwd)} || exit
 ${terminalTaskHostProbe}
-printf '%s\\n' "$tabby_task_identity"`)
+printf '%s\\n%s\\n' "$tabby_task_identity" "$tabby_tmux"`)
     if (preflight.code === 127 && /^tabby_tmux_unavailable$/m.test(preflight.stderr)) throw new TmuxUnavailableError('tmux is required on the execution host')
     checked(preflight)
-    const hostIdentity = preflight.stdout.trim()
+    const [hostIdentity, tmuxExecutable, tail] = preflight.stdout.split('\n')
+    if (!safePath(tmuxExecutable) || tail !== '') throw new Error('The tmux executable path could not be verified')
     if (!currentTaskHostPattern.test(hostIdentity)) throw new Error('The execution host fingerprint could not be verified')
     if (context.expectedHost !== undefined && context.expectedHost !== hostIdentity) {
       throw new Error('The selected shell and the task execution host or account do not match')
     }
-    const run = bindHost(exec, hostIdentity)
     const task: Task = { id, title: redactMemory(title.trim(), 120), cwd, createdAt: Date.now(), socket: 'tabby-task-' + random(),
       hostIdentity, tmuxExecutable, ...(context.existing ? { existing: context.existing } : { instance: random() }), ...((context.managedShell || context.existing) && { shell: true }),
       ...(context.routeFingerprint && { routeFingerprint: context.routeFingerprint }),
       ...(objective && { objective: redactMemory(objective.trim(), 2000) }),
       ...(ssh && { ssh: { profileId: ssh.profileId, host: ssh.host, username: ssh.username, port: ssh.port } }) }
+    const run = bindHost(exec, hostIdentity, task)
     const reuse = context.reuseFinished && !context.runId && !task.existing
       ? await this.reusablePane(directory, task, run, signal) : undefined
     if (reuse) task.socket = reuse.socket
@@ -594,22 +605,30 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
     const pane = taskPane(task)
     const format = task.shell ? activity + '|#{@tabby_pending}|#{@tabby_command_owner}|#{pane_current_path}' : activity
     const snapshot = `display-message -pt ${pane} '#{alternate_on}|#{history_size}|#{pane_height}|${format}' ; ${capturePane(pane)}`
-    const result = await run(task.instance || task.existing || task.legacyServer
+    const capture = task.instance || task.existing || task.legacyServer
       ? `${tmux(task)} if-shell -F -t ${pane} ${quote(instanceGuard(task, '1'))} ${quote(snapshot)} 'display-message -p instance_changed'`
-      : `${tmux(task)} display-message -pt ${pane} ${quote(activity)} \\; ${capturePane(pane)}`)
-    if (!result.code && result.stdout.trim() === 'instance_changed') return { ...publicTask(task), state: 'missing', reason: 'instance_changed' }
+      : `${tmux(task)} display-message -pt ${pane} ${quote(activity)} \\; ${capturePane(pane)}`
+    // Report the live path for manual attachment too, including legacy records
+    // and tasks whose original installation moved between operations.
+    const result = await run(`printf '%s\\n' "$tabby_tmux"\n${capture}`)
     if (result.code && /^(?:no server running|error connecting to .*\((?:No such file or directory|Connection refused)\)|can't find session:|can't find pane:)/m.test(result.stderr)) {
       return { ...publicTask(task), state: 'missing', reason: 'session_missing' }
     }
     checked(result)
-    const delimiter = result.stdout.indexOf('\n')
-    const header = result.stdout.slice(0, delimiter)
+    const pathEnd = result.stdout.indexOf('\n')
+    const executable = result.stdout.slice(0, pathEnd)
+    if (pathEnd < 0 || !safePath(executable)) throw new Error('The tmux executable path could not be verified')
+    task.tmuxExecutable = executable
+    const paneOutput = result.stdout.slice(pathEnd + 1)
+    if (paneOutput.trim() === 'instance_changed') return { ...publicTask(task), state: 'missing', reason: 'instance_changed' }
+    const delimiter = paneOutput.indexOf('\n')
+    const header = paneOutput.slice(0, delimiter)
     const dimensions = /^([01])\|(\d+)\|(\d+)\|/.exec(header)
     const metadata = header.slice(dimensions?.[0].length || 0)
     const flags = metadata.startsWith(pane + '|') && /^%\d+\|(\d+)\|([01])\|(\d*)\|(\d+)\|([01])\|([a-f0-9]*)(?:\|([a-f0-9]{32}|)\|([a-z0-9_/-]*)\|(.*))?$/.exec(metadata)
     if (!flags) throw new Error('The saved tmux task pane could not be verified')
     const [, pid, dead, status, clients, copyMode, generation, pending, commandOwner, paneCwd] = flags
-    const screen = result.stdout.slice(delimiter + 1)
+    const screen = paneOutput.slice(delimiter + 1)
     const receiptId = pending || (!task.shell ? task.instance : undefined)
     const receipt = receiptId ? new RegExp(`^${endTaskOutput(receiptId)}:(\\d{1,3})$`, 'm').exec(screen) : undefined
     let commandExit = receipt ? Number(receipt[1]) : undefined

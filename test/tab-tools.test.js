@@ -45,10 +45,12 @@ require.extensions['.ts'] = (module, filename) => {
   module._compile(output, filename)
 }
 const { TerminalTaskViews } = require('../src/terminal-task-views.ts')
+const taskRoute = require('../src/terminal-task-route.ts')
 const { TabbyTabToolsService, TAB_TOOLS } = require('../src/tab-tools.ts')
 const { CodexTerminalOutputService } = require('../src/terminal-output.service.ts')
 const { ScheduledTaskStore } = require('../src/scheduled-tasks.ts')
 const { ScheduledWorkflowRunner } = require('../src/scheduled-workflow-runner.ts')
+const { observationFingerprint } = require('../src/task-memory.ts')
 Module._load = originalLoad
 require.extensions['.ts'] = originalTsLoader
 
@@ -272,6 +274,7 @@ test('tmux off can dispatch through a verified SSH shell with exec disabled', as
 })
 
 test('task dispatch falls back to the selected shell once when tmux is absent or disabled', { skip: process.platform === 'win32' }, async t => {
+  t.mock.method(taskRoute, 'localTmuxPaths', () => [])
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-task-route-'))
   const limited = path.join(root, 'bin')
   fs.mkdirSync(limited)
@@ -1029,6 +1032,7 @@ test('changing terminal sessions stops snapshot waits and discards old observati
   f.terminal.sessionChanged$.next(f.terminal.session)
   const view = await pending
   assert.equal(view.wakeReason, 'session_changed')
+  await assert.rejects(f.tools.call('send_input', { tabId, text: 'stale', mode: 'terminal_input' }, f.context), /fresh read_tab/)
   assert.equal(view.controlledByAI, false)
   assert.equal(view.commandState, 'unknown')
   assert.equal(f.output.updates$.observers.length, 0)
@@ -1853,4 +1857,176 @@ test('a nested SSH login bypasses cached outer routes, releases the PTY on exit 
   tab.sendInput('manual')
   assert.equal(tab.sent.at(-1), 'manual')
   assert.equal(app.tabs.length, 1)
+})
+
+test('manual SSH accepts a Chinese task and terminal keys in the named split without probing, interrupting or routing a command', async t => {
+  const modes = name => TAB_TOOLS[0].tools.find(tool => tool.name === name).inputSchema.properties.mode.enum
+  assert.ok(modes('read_tab').includes('terminal'))
+  for (const name of ['send_input', 'send_keys']) assert.ok(modes(name).includes('terminal_input'))
+  const lines = ['Codex › ready']
+  const target = new FakeTerminal('Linux', lines)
+  target.children = [{ pid: 41, command: 'ssh' }]
+  const local = new FakeTerminal('Local', ['local$ '])
+  const split = new FakeSplit([local, target])
+  const app = { tabs: [split], activeTab: split, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app))
+  t.after(() => tools.ngOnDestroy())
+  const context = { owner: 'sidebar', terminalContext: () => target, workspace: os.tmpdir(), preferTmux: true }
+  const tabId = tools.attachmentTabId(target)
+  const read = (mode = 'snapshot') => tools.call('read_tab', { tabId, mode, waitMs: 0 }, context)
+  const send = (text, submit) => tools.call('send_input', { tabId, text, submit, mode: 'terminal_input' }, context)
+  const key = key => tools.call('send_keys', { tabId, key }, context)
+  assert.deepEqual((await read()).runningProcesses, ['ssh'])
+  await assert.rejects(tools.call('attach_process', { tabId, expectedProcess: 'codex', purpose: 'task' }, context), /not running.*terminal_input/)
+  const command = await tools.call('send_input', { tabId, text: 'do not interrupt', submit: true, foregroundTaskNeeded: false }, { ...context, preferTmux: false })
+  assert.equal(command.blocked, true)
+  assert.deepEqual(target.sent, [])
+  target.session.getChildProcesses = () => assert.fail('must not inspect a process during direct input')
+  tools.nestedSSH = tools.restoreTaskRoute = tools.remoteProcess = () => assert.fail('must not probe or route this input')
+  tools.routedTasks.set(target, { fingerprint: tools.routeFingerprint(target, { ...context, terminalTaskScope: JSON.stringify(['sidebar', context.owner]) }),
+    session: target.session, id: 'manual/outer' })
+  target.frontend.xterm.modes = { bracketedPasteMode: true, applicationCursorKeysMode: true }
+  const result = await send('请修复 macOS 下 tmux 路径探测问题\r\n然后运行测试', true)
+  assert.equal(result.userInputLocked, true)
+  assert.equal(result.submitted, true)
+  assert.equal(result.mode, 'terminal_input')
+  assert.deepEqual(target.sent, ['\x1b[200~请修复 macOS 下 tmux 路径探测问题\n然后运行测试\x1b[201~\r'])
+  target.sendInput('manual typing while locked')
+  await assert.rejects(send('duplicate', true), /fresh read_tab/)
+  await assert.rejects(key('Enter'), /fresh read_tab/)
+  await assert.rejects(tools.call('send_input', { tabId, text: 'bypass', mode: 'stdin' }, context), /fresh read_tab/)
+  await assert.rejects(tools.call('send_input', { tabId, text: 'other command', submit: true }, context), /owns this tab/)
+  lines[0] = 'Choose an option'
+  assert.equal((await read()).text, lines[0])
+  for (const [name, sequence] of [['Up', '\x1bOA'], ['Tab', '\t'], ['Escape', '\x1b'], ['Enter', '\r']]) {
+    assert.equal((await key(name)).sent, true)
+    assert.equal(target.sent.at(-1), sequence)
+    await read('terminal')
+  }
+  assert.equal(target.sent.length, 5)
+  assert.equal(target.sent.join('').includes('\x03'), false)
+  assert.equal(target.session.open, true)
+  assert.deepEqual(local.sent, [])
+  assert.equal(split.getFocusedTab(), local)
+  assert.equal((await tools.call('release_tab', { tabId }, context)).released, true)
+  target.sendInput('back to user')
+  assert.equal(target.sent.at(-1), 'back to user')
+  assert.equal(tools.routedTasks.get(target).id, 'manual/outer')
+})
+
+test('direct input can start with a key on any writable terminal, with no process inspection or extra approval', async t => {
+  const { terminal, tools, context, emit } = snapshotLatencyFixture(t)
+  const tabId = tools.attachmentTabId(terminal)
+  tools.processes = tools.remoteProcess = tools.nestedSSH = () => assert.fail('unexpected process authentication')
+  const read = () => tools.call('read_tab', { tabId, mode: 'terminal', waitMs: 0 }, context)
+  for (const type of ['local', 'ssh', 'serial', 'telnet']) {
+    terminal.profile = { type }
+    if (type === 'ssh') terminal.sshSession = { open: true }
+    else delete terminal.sshSession
+    await read()
+    await tools.call('send_keys', { tabId, mode: 'terminal_input', key: 'Left' }, context)
+    assert.equal(terminal.sent.at(-1), '\x1b[D')
+    emit('ready for text')
+    assert.match((await read()).text, /ready for text/)
+    const result = await tools.call('send_input', { tabId, text: '中文 + ASCII', mode: 'terminal_input' }, context)
+    assert.equal(result.submitted, false)
+    assert.equal(terminal.sent.at(-1), '中文 + ASCII')
+    await read()
+    await tools.call('send_input', { tabId, text: '', submit: true, mode: 'terminal_input' }, context)
+    assert.equal(terminal.sent.at(-1), '\r')
+    tools.releaseOwner(context.owner)
+  }
+})
+
+test('direct input respects ownership, read-only, cancellation and one fresh observation per write', async t => {
+  const { terminal, tools, context, controller } = snapshotLatencyFixture(t)
+  const tabId = tools.attachmentTabId(terminal)
+  const read = () => tools.call('read_tab', { tabId, waitMs: 0 }, context)
+  const send = (args = {}, caller = context) => tools.call('send_input', { tabId, mode: 'terminal_input', text: 'hello', ...args }, caller)
+  await assert.rejects(send(), /fresh read_tab/)
+  await read()
+  await assert.rejects(send({}, { ...context, readOnly: true }), /只读/)
+  await assert.rejects(send({}, { owner: 'other' }), /fresh read_tab/)
+  await assert.rejects(send({}, { ...context, logScope: 'different' }), /fresh read_tab/)
+  await assert.rejects(send({}, { ...context, beforeInput: () => { throw new Error('permission revoked') } }), /permission revoked/)
+  await assert.rejects(tools.callTerminal('send_input', { mode: 'terminal_input', text: 'bad' }, terminal, context), /external/)
+  for (const text of ['abc\x03', '\x1b[201~', '\x00', 'x'.repeat(10001)]) await assert.rejects(send({ text }), /plain text/)
+  await assert.rejects(send({ submit: 'true' }), /boolean/)
+  await assert.rejects(tools.call('send_keys', { mode: 'terminal_input', tabId, key: 'c', ctrl: true }, context), /Ctrl\+C/)
+  assert.equal(tools.controls$.value.length, 0)
+  const writes = await Promise.allSettled([send(), send()])
+  assert.equal(writes.filter(result => result.status === 'fulfilled').length, 1)
+  await read()
+  await assert.rejects(send({}, { owner: 'other' }), /controlled/)
+  await assert.rejects(tools.call('send_keys', { tabId, key: 'Enter' }, { ...context, readOnly: true }), /只读/)
+  controller.abort()
+  await assert.rejects(send(), /stopped/)
+  tools.releaseOwner(context.owner)
+  assert.deepEqual(terminal.sent, ['hello'])
+  assert.equal(tools.controls$.value.length, 0)
+})
+
+test('a terminal snapshot cannot authorize a different session, profile, SSH connection, or intervening user input', async t => {
+  const { terminal, tools, context } = snapshotLatencyFixture(t)
+  const tabId = tools.attachmentTabId(terminal)
+  const read = () => tools.call('read_tab', { tabId, mode: 'terminal', waitMs: 0 }, context)
+  const send = () => tools.call('send_input', { tabId, text: 'once', mode: 'terminal_input', submit: true }, context)
+  terminal.profile = { type: 'ssh', id: 'remote', options: { host: 'original' } }
+  terminal.sshSession = { open: true }
+  await read()
+  terminal.profile.options.host = 'changed'
+  await assert.rejects(send(), /fresh read_tab/)
+  await read()
+  await send()
+  await read()
+  terminal.sshSession = { open: true }
+  await assert.rejects(send(), /fresh read_tab/)
+  assert.equal(tools.getControl(context.owner), undefined)
+  await read()
+  terminal.session = { open: true, output$: new Subject(), middleware: { outputToSession$: new Subject() } }
+  terminal.sessionChanged$.next(terminal.session)
+  await assert.rejects(send(), /fresh read_tab/)
+  await read()
+  terminal.session.middleware.outputToSession$.next('user')
+  await assert.rejects(send(), /fresh read_tab/)
+  await read()
+  await send()
+  await read()
+  terminal.session = { open: true, output$: new Subject() }
+  terminal.sessionChanged$.next(terminal.session)
+  await assert.rejects(send(), /fresh read_tab/)
+  assert.equal(tools.getControl(context.owner), undefined)
+  assert.deepEqual(terminal.sent, ['once\r', 'once\r'])
+})
+
+test('a guarded key checks the current screen without renewing a consumed direct input snapshot', async t => {
+  const { terminal, tools, context, emit } = snapshotLatencyFixture(t)
+  const tabId = tools.attachmentTabId(terminal)
+  const read = () => tools.call('read_tab', { tabId, mode: 'terminal', waitMs: 0 }, context)
+  const press = expectedObservation => tools.call('send_keys', { tabId, key: 'Down', mode: 'terminal_input', expectedObservation }, context)
+  const previous = observationFingerprint(await read())
+  emit('new options')
+  await assert.rejects(press(previous), /交互现场/)
+  assert.deepEqual(terminal.sent, [])
+  await press(observationFingerprint(await read()))
+  const current = observationFingerprint(await read())
+  const pair = await Promise.allSettled([press(current), press(current)])
+  assert.equal(pair.filter(x => x.status === 'fulfilled').length, 1)
+  await assert.rejects(press(current), /fresh read_tab/)
+  assert.deepEqual(terminal.sent, ['\x1b[B', '\x1b[B'])
+})
+
+test('direct input to an unbound tab preserves the output boundary before and after the action', async t => {
+  const { terminal, tools, context, emit } = snapshotLatencyFixture(t)
+  const caller = { ...context, terminalContext: () => undefined }
+  const tabId = tools.attachmentTabId(terminal)
+  const read = () => tools.call('read_tab', { tabId, mode: 'terminal', waitMs: 0 }, caller)
+  emit('private history')
+  assert.equal((await read()).text, '')
+  await tools.call('send_input', { tabId, text: 'hello', submit: true, mode: 'terminal_input' }, caller)
+  emit('task response')
+  assert.equal((await read()).text, 'task response')
+  await tools.call('release_tab', { tabId }, caller)
+  emit('private user output')
+  assert.equal((await read()).text, 'task response')
 })

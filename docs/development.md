@@ -303,6 +303,12 @@ Windows 默认 Codex 选版由 `codex-discovery.ts` 收集候选，`codex-versio
 
 本机登录复验包括 Codex 默认入口、Claude Code 的系统登录和 Tabby 空间隔离，以及 Antigravity ACP 的权限参数、指定会话续接、并发写锁和取消。无账号的 CLI 握手、模拟模型回环、真实账号和宿主桌面分别记录。官方 CLI 未验证的参数不得默认为受支持。
 
+### 终端直接输入
+
+`TabbyTabToolsService` 在 tmux 路由之前处理 `terminal_input`。实际窗格的快照绑定所有者、会话、输出流和连接。每次写入消耗一次快照，并通过原有的 `sendControlled` 发送。直接模式不使用进程枚举、SSH exec 或 Shell 集成，不向外部 MCP 增加权限。要检查原终端，使用 `read_tab(mode=terminal)`。普通快照在没有转到 tmux 任务时同样可用。读屏范围仍遵循侧栏绑定和任务输出边界。相关回归见 `test/tab-tools.test.js`。
+
 ### tmux 任务验证
+
+`localTmuxPaths` 只向本机 macOS 提供 Homebrew 候选。`tmuxLookup` 在执行主机的 Shell 内检查已保存路径、PATH 和本机候选。探测和启动记录可执行文件的绝对路径。后续每次操作在主机与账号核验后重新解析一次，读回的路径也用于界面的手动连接命令。测试用受限 PATH、临时目录和真实 tmux 验证路径优先级、移动、恢复和回退。
 
 `node --test test/terminal-tasks.test.js test/tab-tools.test.js test/task-memory-panel.test.js` 在安装 tmux 的 POSIX 主机上使用独立套接字验证进程保留及无重放。任务元数据保存在 Tabby 配置目录同级的 `tabby-terminal-tasks/`。记录在启动前以排他方式写入，同一工作目录、运行范围和任务 key 只调度一次。终端窗格、滚动历史和退出码由执行主机上的 tmux 保存。侧栏按工作目录、会话和目标终端资料定位任务，临时 tab 编号不参与恢复。每次操作核对主机摘要以及由主机摘要、有效 UID 和用户名生成的账号摘要，再校验专用实例标记或既有服务与窗格。恢复后需读取新快照才能交互。原生 SSH 使用当前已连接资料的独立 exec 通道。路由探针通过权限受限的临时目录把选中 Shell 的现场回传给同主机运行器，工作流原有的步骤验收继续根据任务输出推进。无 Shell 集成时使用独立的执行通道探测，不向当前终端输入探针。前台标签通过同一套只读核验读取任务输出，不占用 tmux 客户端，不加入 Agent 可操作的终端列表。标签关闭或任务结束后停止刷新。测试还覆盖前台标签复用与恢复、机器人标记的生命周期、主机摘要变化、UID 复用、SIGKILL 后同套接字重建、原窗格复用及派发前 Shell 回退。

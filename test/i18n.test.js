@@ -193,3 +193,12 @@ test('localized Pug templates parse as Angular templates without translating use
   assert.match(panel, /entry.kind === "system" \? t\(entry.text\) : entry.text/)
   assert.doesNotMatch(panel, /{{t\((?:question.question|option.description|task.title|profile.name)\)}}/)
 })
+
+test('the tmux checkbox keeps a short visible label and localized, linked help', () => {
+  const html = require('pug').renderFile(path.join(__dirname, '../src/codex-panel.component.pug'))
+  const label = html.match(/<label class="codex-task-tmux">.*?<\/label>/)?.[0]
+  assert.match(label, /<span>tmux<\/span>/)
+  assert.match(label, /\[attr.aria-describedby\]="tmuxHintId"/)
+  assert.match(label, /<span \[id\]="tmuxHintId" role="tooltip">/)
+  assert.equal(label.match(/<span>{{t\(/g)?.length, 3)
+})

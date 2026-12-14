@@ -16,6 +16,12 @@ export interface TerminalRouteProbe {
   existing?: ExistingTmuxPane
 }
 
+export function localTmuxPaths (platform = process.platform, arch = process.arch): string[] {
+  if (platform !== 'darwin') return []
+  const brew = ['/opt/homebrew/bin/tmux', '/usr/local/bin/tmux']
+  return arch === 'x64' ? brew.reverse() : brew
+}
+
 // A fresh SSH exec channel starts in the login directory, which may differ
 // from the selected shell after cd. Only inspect direct children of this
 // connection's OpenSSH process. Never guess among multiplexed terminals.
@@ -55,13 +61,13 @@ tabby_ssh_directory || exit 75`
 }
 
 /** This probe runs at a verified prompt in the selected tab. It does not create a tmux client. */
-export function terminalRouteProbe (receipt: string): string {
+export function terminalRouteProbe (receipt: string, lookup: string): string {
   return `${terminalTaskHostFunction}
-tabby_tmux=$(command -v tmux)
+tabby_tmux=${lookup}
 tabby_parent=$(ps -p "$PPID" -o comm= 2>/dev/null | awk '{sub(/^.*\\//, "", $1); sub(/^-/, "", $1); print $1}')
 case "$tabby_parent" in bash|dash|sh|zsh|ksh|mksh) tabby_shell=$(command -v "$tabby_parent") ;; esac
 if [ -n "\${TMUX:-}" ] || [ -n "\${TMUX_PANE:-}" ]; then
-  tabby_route=$(tmux display-message -p -t "\${TMUX_PANE:?}" '#{socket_path}|#{session_id}|#{pane_id}|#{pid}:#{start_time}|#{session_attached}|#{pane_in_mode}|#{alternate_on}') || exit 1
+  tabby_route=$("$tabby_tmux" display-message -p -t "\${TMUX_PANE:?}" '#{socket_path}|#{session_id}|#{pane_id}|#{pid}:#{start_time}|#{session_attached}|#{pane_in_mode}|#{alternate_on}') || exit 1
   tabby_mode=tmux
 elif [ -n "$tabby_tmux" ]; then
   tabby_mode=available

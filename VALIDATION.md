@@ -1,3 +1,11 @@
+# 1.4.1 validation
+
+The sidebar task controls were rendered in Chromium using the Angular template and component styles. Checks at 220 and 420 pixels covered all 12 languages, the compact **tmux** label, its localized accessible name, unchanged tooltip text, mouse hover, keyboard focus and toggling.
+
+Terminal regressions cover direct input over manual SSH, one read per write, input ownership, session replacement, cancellation and read-only mode. A restricted PATH and temporary Homebrew directories exercise real tmux discovery, relocation and recovery on Linux. A local OpenSSH session delivered a multiline prompt to Codex with an isolated model endpoint.
+
+The default Linux Codex CLI completed a dynamic tool round trip against a loopback endpoint. Claude Code coverage uses CLI and MCP fixtures for launcher updates, flag checks, session retention and stopping without replay. Live provider accounts, user SSH connections and native macOS and Windows desktop behavior remain unverified.
+
 # 1.4.0 validation
 
 Linux Tabby checks covered the inline task view, the 16 × 16 tab badge, resizing during and after execution, restoring the split ratio, and translated help for the disconnect option. The tooltip was checked at sidebar widths of 220 and 420 pixels in all 12 languages.

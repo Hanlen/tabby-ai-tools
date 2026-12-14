@@ -1,3 +1,3 @@
 # Unreleased
 
-See [1.4.0](1.4.0.md) for the latest release notes.
+See [1.4.1](1.4.1.md) for the latest release notes.
