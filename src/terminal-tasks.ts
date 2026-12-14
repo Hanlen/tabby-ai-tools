@@ -69,8 +69,12 @@ function tmuxLookup (local: boolean, saved?: string): string {
   const candidates = ['"$(command -v tmux 2>/dev/null)"']
   if (safePath(saved)) candidates.unshift(quote(saved))
   if (local) candidates.push(...localTmuxPaths().map(quote))
+  // macOS /bin/sh can parse a case pattern's ')' as the end of $(...).
   return `$(for exe in ${candidates.join(' ')}; do
-  case "$exe" in /*) if [ -f "$exe" ] && [ -x "$exe" ]; then printf '%s' "$exe"; exit 0; fi ;; esac
+  if [ "\${exe#/}" != "$exe" ] && [ -f "$exe" ] && [ -x "$exe" ]; then
+    printf '%s' "$exe"
+    exit 0
+  fi
 done; exit 1)`
 }
 

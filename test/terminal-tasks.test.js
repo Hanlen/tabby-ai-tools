@@ -473,15 +473,35 @@ test('Homebrew fallback stays local to macOS, with the native prefix first', () 
   for (const platform of ['linux', 'win32', 'freebsd']) assert.deepEqual(taskRoute.localTmuxPaths(platform, 'x64'), [])
 })
 
-test('a GUI PATH without tmux supports Homebrew probing, launch, recovery, input, relocation and close', { skip: !hasTmux }, async t => {
-  const { workspace, state, context } = await fixture(t)
-  const root = path.dirname(workspace)
-  const bin = path.join(root, 'gui-bin')
+const locate = name => execFileSync('/bin/sh', ['-c', 'command -v ' + name], { encoding: 'utf8' }).trim()
+
+async function guiPathWithoutTmux (workspace) {
+  const bin = path.join(path.dirname(workspace), 'gui-bin')
   await fs.mkdir(bin)
-  const locate = name => execFileSync('/bin/sh', ['-c', 'command -v ' + name], { encoding: 'utf8' }).trim()
   for (const name of ['sh', 'uname', 'awk', 'ps', 'cat', 'id', 'tr', 'mkdir', 'rmdir', 'rm', process.platform === 'darwin' ? 'shasum' : 'sha256sum']) {
     await fs.symlink(locate(name), path.join(bin, name))
   }
+  return bin
+}
+
+test('the system shell finds an absolute Homebrew candidate even without tmux installed', { skip: process.platform === 'win32' }, async t => {
+  const { workspace, state } = await fixture(t)
+  const bin = await guiPathWithoutTmux(workspace)
+  const candidate = path.join(workspace, 'brew', 'tmux')
+  await fs.mkdir(path.dirname(candidate))
+  await fs.symlink('/bin/sh', path.join(workspace, 'tmux'))
+  await fs.symlink('/bin/sh', candidate)
+  t.mock.method(taskRoute, 'localTmuxPaths', () => ['./tmux', candidate])
+  const manager = new TerminalTasks(state)
+  const route = await manager.probeShell(undefined, command => {
+    execFileSync('/bin/sh', ['-c', command], { cwd: workspace, env: { ...process.env, PATH: bin, TMUX: '', TMUX_PANE: '' } })
+  })
+  assert.equal(route.tmux, candidate, 'ignore the relative candidate even if it is executable')
+})
+
+test('a GUI PATH without tmux supports Homebrew probing, launch, recovery, input, relocation and close', { skip: !hasTmux }, async t => {
+  const { workspace, state, context } = await fixture(t)
+  const bin = await guiPathWithoutTmux(workspace)
   const tmux = locate('tmux')
   const arm = path.join(workspace, 'opt/homebrew/bin/tmux')
   const intel = path.join(workspace, 'usr/local/bin/tmux')

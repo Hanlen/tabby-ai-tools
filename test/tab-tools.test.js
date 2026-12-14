@@ -278,7 +278,7 @@ test('task dispatch falls back to the selected shell once when tmux is absent or
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-task-route-'))
   const limited = path.join(root, 'bin')
   fs.mkdirSync(limited)
-  for (const command of ['uname', 'cat', 'id', 'tr', process.platform === 'darwin' ? 'shasum' : 'sha256sum']) {
+  for (const command of ['uname', 'cat', 'id', 'tr', 'ps', 'awk', process.platform === 'darwin' ? 'shasum' : 'sha256sum']) {
     const executable = execFileSync('/bin/sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).trim()
     fs.symlinkSync(executable, path.join(limited, command))
   }

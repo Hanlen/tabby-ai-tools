@@ -4,6 +4,8 @@ The sidebar task controls were rendered in Chromium using the Angular template a
 
 Terminal regressions cover direct input over manual SSH, one read per write, input ownership, session replacement, cancellation and read-only mode. A restricted PATH and temporary Homebrew directories exercise real tmux discovery, relocation and recovery on Linux. A local OpenSSH session delivered a multiline prompt to Codex with an isolated model endpoint.
 
+The first macOS branch check caught a shell syntax error in the tmux lookup. The probe now checks absolute paths with POSIX prefix removal. A regression exercises the system shell with a restricted PATH, a relative candidate and a simulated Homebrew executable even on runners without tmux.
+
 The default Linux Codex CLI completed a dynamic tool round trip against a loopback endpoint. Claude Code coverage uses CLI and MCP fixtures for launcher updates, flag checks, session retention and stopping without replay. Live provider accounts, user SSH connections and native macOS and Windows desktop behavior remain unverified.
 
 # 1.4.0 validation
