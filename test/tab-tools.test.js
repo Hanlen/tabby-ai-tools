@@ -1918,18 +1918,19 @@ test('automatic read binding expires during a pending observation and cannot gra
 test('a local PTY with an SSH foreground and no reported children bypasses local tmux including a saved route', {
   skip: process.platform !== 'linux' || spawnSync('script', ['--version']).status !== 0,
 }, async t => {
-  const { tab, cached, root, read, start, send, done } = sshRouteFixture(t)
+  const { tab, cached, read, start, send, done } = sshRouteFixture(t)
   // A PTY restored while already in ssh can report only children of ssh.
-  // Give the real foreground process its name without requiring a network.
-  fs.symlinkSync('/bin/sleep', path.join(root, 'ssh'))
-  const child = require('node:child_process').spawn('script', ['-qec', 'echo $$; exec ./ssh 20', '/dev/null'], { cwd: root })
-  t.after(() => child.kill())
+  // A multicall sleep may reject an alias. Use shell builtins and report
+  // the foreground PID only after its Linux process name is ready.
+  const command = 'printf ssh > /proc/self/comm && echo $$ && read -r line'
+  const child = require('node:child_process').spawn('script', ['-qec', command, '/dev/null'], {
+    env: { ...process.env, SHELL: '/bin/sh' }, timeout: 20000,
+  })
+  t.after(() => child.stdin.end('\n'))
   const [line] = await require('node:events').once(child.stdout, 'data')
   const pid = Number(line.toString().trim())
   assert.ok(pid > 0)
-  for (let i = 0; i < 100 && fs.readFileSync('/proc/' + pid + '/comm', 'utf8').trim() !== 'ssh'; i++) {
-    await new Promise(resolve => setTimeout(resolve, 10))
-  }
+  assert.equal(fs.readFileSync('/proc/' + pid + '/comm', 'utf8').trim(), 'ssh')
   tab.session.pty = { getPID: async () => pid }
   await read()
   const first = await send()
