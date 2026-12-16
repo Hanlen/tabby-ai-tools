@@ -155,3 +155,27 @@ test('settings categories preserve connection, instruction and native-space draf
   assert.deepEqual(f.config.store.codexAgent.apiProfiles[0], profile)
   assert.equal(f.saves(), 0)
 })
+
+test('Pi /fast uses native provider endpoints and compatible catalog pairs without network or key lookup', () => {
+  const fast = (providerId, model, extra = {}) => piModels({ ...profile, runtime: 'pi', model, baseUrl: '',
+    piConnection: { version: 1, mode: 'native', providerId }, ...extra }).find(entry => entry.model === model)?.apiFast
+  assert.deepEqual(fast('google', 'gemini-3.8-flash'), { kind: 'google' })
+  assert.equal(fast('google', 'gemini-2.5-flash'), undefined)
+  assert.equal(fast('google', 'gemini-3.8-flash', { baseUrl: 'https://google-proxy.test' }), undefined)
+  assert.deepEqual(fast('anthropic', 'claude-opus-5'), { kind: 'speed' })
+  assert.equal(fast('openrouter', 'openai/gpt-4o-mini')?.model, 'openai/gpt-4o-mini:nitro')
+  assert.equal(fast('zai', 'glm-5.3')?.model, 'glm-5.3-highspeed')
+  assert.equal(fast('zai', 'glm-5.3-flash'), undefined)
+  assert.equal(fast('zai', 'glm-5.3-highspeed'), undefined)
+  assert.equal(fast('zai', 'glm-5.3', { baseUrl: 'https://proxy.test' }), undefined)
+  assert.equal(fast('minimax', 'MiniMax-M2.7')?.model, 'MiniMax-M2.7-highspeed')
+  assert.equal(fast('kimi-coding', 'kimi-for-coding')?.model, 'kimi-for-coding-highspeed')
+  assert.equal(fast('kimi-coding', 'kimi-for-coding', { reasoningEffort: 'max' }), undefined)
+  assert.equal(fast('moonshotai-cn', 'kimi-k2.7-code')?.model, 'kimi-k2.7-code-highspeed')
+  assert.equal(fast('vercel-ai-gateway', 'anthropic/claude-opus-5.5')?.model, 'anthropic/claude-opus-5.5-fast')
+  assert.equal(fast('fireworks', 'accounts/fireworks/models/kimi-k3')?.model, 'accounts/fireworks/routers/kimi-k3-fast')
+  assert.equal(fast('fireworks', 'accounts/fireworks/routers/glm-latest')?.model, 'accounts/fireworks/routers/glm-fast-latest')
+  const manual = { piConnection: { mode: 'custom', version: 1, api: 'openai-completions' }, baseUrl: 'https://api.groq.com/openai/v1' }
+  assert.equal(fast('', 'my-model', manual)?.value, 'performance')
+  assert.equal(fast('', 'my-model', { ...manual, baseUrl: 'https://proxy.test' }), undefined)
+})

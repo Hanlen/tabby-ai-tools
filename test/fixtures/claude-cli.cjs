@@ -3,7 +3,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const scenario = JSON.parse(fs.readFileSync(path.join(__dirname, 'scenario.json'), 'utf8'))
 const args = process.argv.slice(2)
-const flags = ['--tools', '--strict-mcp-config', '--setting-sources', '--disable-slash-commands', '--append-system-prompt-file', '--include-partial-messages', '--system-prompt-snapshot', '--no-session-persistence', '--system-prompt', '--max-turns', '--safe-mode', '--disallowedTools', '--effort', '--input-format']
+if (args[0] === '--version') { console.log(scenario.version || '2.1.100 (Claude Code)'); process.exit(0) }
+const flags = ['--settings', '--tools', '--strict-mcp-config', '--setting-sources', '--disable-slash-commands', '--append-system-prompt-file', '--include-partial-messages', '--system-prompt-snapshot', '--no-session-persistence', '--system-prompt', '--max-turns', '--safe-mode', '--disallowedTools', '--effort', '--input-format']
 if (args[0] === '--help') {
   if (scenario.countHelp) { const counter = path.join(__dirname, 'help-count.json'); fs.writeFileSync(counter, JSON.stringify((fs.existsSync(counter) ? JSON.parse(fs.readFileSync(counter, 'utf8')) : 0) + 1)) }
   console.log(flags.filter(flag => flag !== scenario.missingFlag && flag !== scenario.hiddenFlag).join('\n')); process.exit(0) }

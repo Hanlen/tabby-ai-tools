@@ -1,4 +1,5 @@
 import { ApiProfile, PiProtocol } from './agent-types'
+import { apiFastMode } from './model-speed'
 import { apiUrl } from './api-transport'
 import type { CodexModel } from './codex.service'
 import * as bundled from './pi-catalog.json'
@@ -18,8 +19,30 @@ export function piProvider (profile: ApiProfile): PiCatalogProvider | undefined 
 }
 export function piModel (profile: ApiProfile): PiCatalogModel | undefined { return piProvider(profile)?.models.find(m => m.id === profile.model) }
 export function piModels (profile: ApiProfile): CodexModel[] {
-  return (piProvider(profile)?.models || []).map(model => ({ id: model.id, model: model.id, displayName: model.name,
-    supportedReasoningEfforts: model.thinkingLevels.map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })) }))
+  const provider = piProvider(profile)
+  const catalog = new Map(provider?.models.map(model => [model.id, model]))
+  const models: (CodexModel & { id?: string })[] = []
+  for (const model of catalog.values()) {
+    const endpoint = profile.baseUrl || model.baseUrl
+    // The bundled catalog describes the SDK endpoint, not an arbitrary override.
+    const hasVariant = (id: string) => {
+      const variant = catalog.get(id)
+      return !!variant && variant.api === model.api && variant.baseUrl === model.baseUrl &&
+        variant.maxTokens >= profile.maxOutputTokens && model.input.every(input => variant.input.includes(input)) &&
+        (profile.thinking !== 'disabled' || variant.thinkingLevels.includes('off')) &&
+        (!profile.reasoningEffort || variant.thinkingLevels.includes(profile.reasoningEffort))
+    }
+    const fast = endpoint.replace(/\/+$/, '') === model.baseUrl.replace(/\/+$/, '') && piProtocols.includes(model.api as PiProtocol)
+      ? apiFastMode({ ...profile, baseUrl: endpoint }, model, hasVariant, model.api as PiProtocol) : undefined
+    models.push({ id: model.id, model: model.id, displayName: model.name, ...(fast ? { apiFast: fast } : {}),
+      supportedReasoningEfforts: model.thinkingLevels.map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })) })
+  }
+  const api = profile.piConnection?.api
+  if (api && profile.model && !catalog.has(profile.model)) {
+    const fast = apiFastMode({ ...profile, baseUrl: profile.baseUrl || provider?.baseUrl || '' }, { id: profile.model }, () => false, api)
+    if (fast) models.push({ model: profile.model, displayName: profile.model, apiFast: fast })
+  }
+  return models
 }
 export function validatePiProfile (profile: ApiProfile): void {
   const config = profile.piConnection

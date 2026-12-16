@@ -19,6 +19,19 @@ require.extensions['.ts'] = load
 
 const hasTmux = process.platform !== 'win32' && spawnSync('tmux', ['-V']).status === 0
 
+function session (task, ...args) {
+  const socket = task.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)[1]
+  return spawnSync('tmux', ['-L', socket, ...args], {
+    env: { ...process.env, TMUX: '', TMUX_TMPDIR: '/tmp' }, encoding: 'utf8',
+  })
+}
+
+function assertStopped (task) {
+  const check = session(task, 'list-sessions')
+  assert.notEqual(check.status, 0)
+  assert.match(check.stderr, /no server running|No such file or directory|Connection refused/)
+}
+
 async function fixture (t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tabby-task-test-'))
   const workspace = await fs.mkdtemp(path.join(root, "workspace '; "))
@@ -67,6 +80,10 @@ test('tmux task recovers the original process, passes literal input once and ret
   const ended = await until(read, value => value.state === 'exited')
   assert.match(ended.output, /received \[你好 ; 'literal' #\]/)
   assert.equal(ended.exitCode, 23)
+  assert.equal(ended.archived, true)
+  assert.equal(ended.attachCommand, '')
+  assertStopped(initial)
+  assert.deepEqual(await read(), JSON.parse(JSON.stringify(ended)))
   assert.equal(ended.pid, initial.pid)
   assert.equal(await fs.readFile(path.join(workspace, 'starts'), 'utf8'), 'start\n')
   assert.equal((await call('close', { id })).state, 'closed')
@@ -347,7 +364,14 @@ test('SSH recovery uses a fresh channel on the recorded profile and account', { 
   await assert.rejects(call('close', { id }, reconnect), /fingerprint.*changed/)
   differentHost = false
   await call('input', { id, observation: current.observation, text: 'SSH', submit: true }, reconnect)
-  assert.match((await until(read, value => value.state === 'exited')).output, /resumed SSH/)
+  const ended = await until(read, value => value.state === 'exited')
+  assert.match(ended.output, /resumed SSH/)
+  assert.equal(ended.archived, true)
+  assertStopped(started)
+  differentHost = true
+  await assert.rejects(read(), /fingerprint.*changed/)
+  differentHost = false
+  assert.deepEqual(await read(), JSON.parse(JSON.stringify(ended)))
 })
 
 test('startup and manual recovery verify both machine and effective account, even when the UID is reused', { skip: !hasTmux }, async t => {
@@ -405,7 +429,7 @@ test('a nested SSH task inherits its remote directory without recording the loca
   assert.equal((await call('list', {})).tasks[0].cwd, '')
 })
 
-test('foreground hop runs with the inner environment, auto-detaches and retains the result with both fingerprints', {
+test('foreground hop prints the result in the inner shell and closes its private tmux session', {
   skip: !hasTmux || process.platform !== 'linux' || spawnSync('script', ['--version']).status !== 0,
 }, async t => {
   const { workspace, call } = await fixture(t)
@@ -425,28 +449,19 @@ test('foreground hop runs with the inner environment, auto-detaches and retains 
   assert.match(result.accountFingerprint, /^[a-f0-9]{64}$/)
   assert.equal((await call('read', { id: result.id })).state, 'shell')
   await assert.rejects(call('input', { id: result.id, text: 'echo' }), /direct SSH tab/)
-  const socket = result.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)[1]
-  const info = execFileSync('tmux', ['-L', socket, 'display-message', '-pt', '%0', '#{session_attached}:#{pane_dead}:#{pane_dead_status}'],
-    { env: { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' }, encoding: 'utf8' })
-  assert.equal(info.trim(), '0:1:7')
+  assertStopped(result)
   assert.equal(await fs.readFile(path.join(workspace, 'ran'), 'utf8'), 'second\n')
 })
 
-test('a finished private task reuses the same tmux server and the old ID keeps its own result', { skip: !hasTmux }, async t => {
+test('a finished private task exits after readback and cannot affect a subsequent task', { skip: !hasTmux }, async t => {
   const { workspace, call } = await fixture(t)
-  const start = (key, command) => call('start', { key, title: key, command }, { reuseFinished: true })
+  const start = (key, command) => call('start', { key, title: key, command })
   const first = await start('earlier', 'echo previous; exit 9')
   const read = id => call('read', { id })
   await until(() => read(first.id), v => v.state === 'exited')
-  const socket = first.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)[1]
-  const server = () => execFileSync('tmux', ['-L', socket, 'display-message', '-pt', '%0', '#{pid}'], {
-    env: { ...process.env, TMUX: '', TMUX_TMPDIR: '/tmp' }, encoding: 'utf8',
-  }).trim()
-  const pid = server()
+  assertStopped(first)
   const next = await start('next', 'pwd; echo "next step"; echo ok >> steps; read line; echo "$line"')
-  assert.equal(next.reusedSession, true, JSON.stringify(next))
-  assert.equal(next.attachCommand, first.attachCommand)
-  assert.equal(server(), pid)
+  assert.notEqual(next.attachCommand, first.attachCommand)
   const live = await until(() => read(next.id), v => v.output?.includes('next step'))
   assert.ok(live.output.includes(workspace.trimEnd()))
   const old = await read(first.id)
@@ -460,10 +475,164 @@ test('a finished private task reuses the same tmux server and the old ID keeps i
   const finished = await until(() => read(next.id), v => v.state === 'exited')
   assert.match(finished.output, /done/)
   assert.equal(await fs.readFile(path.join(workspace, 'steps'), 'utf8'), 'ok\n')
-  const third = await start('third', 'echo task-three')
-  assert.equal(third.reusedSession, true)
-  assert.equal((await until(() => read(third.id), v => v.state === 'exited')).output, 'task-three')
-  assert.equal(server(), pid)
+  assertStopped(next)
+})
+
+test('recovery saves a completed result before shutdown, survives interrupted cleanup and never replays', { skip: !hasTmux }, async t => {
+  const { workspace, state, context, call } = await fixture(t)
+  const args = { key: 'finished', title: 'After restart', command: 'echo run >> starts; echo recovered; exit 19' }
+  const task = await call('start', args)
+  const { id } = task
+  await until(() => session(task, 'display-message', '-pt', '%0', '#{pane_dead}').stdout.trim(), value => value === '1')
+  const [folder] = await fs.readdir(state)
+  const archive = path.join(state, folder, 'manual.finished.json.result')
+  // An unwritable result must never authorize destroying the last copy.
+  await fs.mkdir(archive)
+  const restart = new TerminalTasks(state)
+  assert.deepEqual(await restart.recover(context), [])
+  assert.equal(session(task, 'has-session').status, 0)
+  await fs.rmdir(archive)
+  const interrupted = new TerminalTasks(state)
+  let attempts = 0
+  interrupted.killSession = async () => { attempts++; throw new Error('connection lost') }
+  assert.deepEqual(await interrupted.recover(context), [])
+  assert.equal(attempts, 1)
+  assert.equal(JSON.parse(await fs.readFile(archive, 'utf8')).result.output, 'recovered')
+  assert.equal((await fs.stat(archive)).mode & 0o777, 0o600)
+  assert.equal(session(task, 'has-session').status, 0)
+  const back = new TerminalTasks(state)
+  assert.deepEqual(await back.recover(context), [])
+  assertStopped(task)
+  const archived = await call('read', { id })
+  assert.equal(archived.archived, true)
+  assert.equal(archived.exitCode, 19)
+  assert.equal(archived.output, 'recovered')
+  assert.equal((await call('list', {})).tasks[0].attachCommand, '')
+  assert.equal((await call('start', args)).state, 'already_recorded')
+  assert.equal(await fs.readFile(path.join(workspace, 'starts'), 'utf8'), 'run\n')
+})
+
+test('recovery leaves copy mode, other windows and a replaced instance alone', { skip: !hasTmux }, async t => {
+  const { state, context, call } = await fixture(t)
+  const task = await call('start', { key: 'protected', title: 'Private', command: 'echo data' })
+  const read = () => call('read', { id: task.id })
+  const cmd = (...args) => {
+    const result = session(task, ...args)
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  await until(() => cmd('display-message', '-pt', '%0', '#{pane_dead}'), value => value === '1')
+  cmd('copy-mode', '-t', '%0')
+  assert.equal((await read()).copyMode, true)
+  cmd('send-keys', '-t', '%0', '-X', 'cancel')
+  cmd('new-window', '-d', '-t', 'task', 'sleep 30')
+  assert.equal((await read()).output, 'data')
+  assert.equal(cmd('display-message', '-pt', '%0', '#{session_windows}'), '2')
+  cmd('kill-window', '-t', 'task:1')
+  const manager = new TerminalTasks(state)
+  const close = manager.killSession.bind(manager)
+  manager.killSession = (...args) => {
+    cmd('set-option', '-g', '@tabby_task_instance', 'a'.repeat(32))
+    return close(...args)
+  }
+  await manager.recover(context)
+  assert.equal(cmd('display-message', '-pt', '%0', '#{@tabby_task_instance}'), 'a'.repeat(32))
+  assert.equal((await read()).archived, true)
+  assert.equal(cmd('has-session'), '')
+  cmd('kill-server')
+})
+
+test('a completed managed command survives restart as a result without keeping an idle shell', { skip: !hasTmux }, async t => {
+  const { context, state, call } = await fixture(t)
+  const route = { managedShell: true, owner: 'turn' }
+  const task = await call('start', { key: 'workflow', title: 'Workflow', command: 'exec /bin/sh -i' }, route)
+  const { id } = task
+  await call('run_command', { id, command: 'echo last-step; false' }, route)
+  const active = await until(() => call('read', { id }), value => value.commandExit === 1)
+  assert.equal(active.state, 'running')
+  const restart = new TerminalTasks(state)
+  assert.deepEqual(await restart.recover(context), [])
+  assertStopped(task)
+  const saved = await call('read', { id })
+  assert.equal(saved.archived, true)
+  assert.equal(saved.output, 'last-step')
+  assert.equal(saved.exitCode, 1)
+})
+
+test('a second renderer leaves a live workflow alone and can collect its result after the first exits', { skip: !hasTmux }, async t => {
+  const { state, context, call } = await fixture(t)
+  const task = await call('start', { key: 'other-window', title: 'Workflow', command: 'exec /bin/sh -i' }, { managedShell: true })
+  const { id } = task
+  await call('run_command', { id, command: 'echo private-step' }, { managedShell: true })
+  await until(() => call('read', { id }), value => value.commandExit === 0)
+  const renderer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'])
+  t.after(() => { if (!renderer.killed) renderer.kill() })
+  const [folder] = await fs.readdir(state)
+  const file = path.join(state, folder, 'manual.other-window.json')
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'))
+  await fs.writeFile(file, JSON.stringify({ ...saved, rendererPid: renderer.pid }))
+  const other = new TerminalTasks(state)
+  await other.recover(context)
+  assert.equal(session(task, 'has-session').status, 0)
+  const exit = once(renderer, 'exit')
+  renderer.kill()
+  await exit
+  await other.recover(context)
+  assertStopped(task)
+  assert.equal((await call('read', { id })).output, 'private-step')
+})
+
+test('interrupted shutdown cannot turn an archived shell into the target of new input', { skip: !hasTmux }, async t => {
+  const { state, workspace, context, call } = await fixture(t)
+  const task = await call('start', { key: 'interrupted', title: 'Workflow', command: 'exec /bin/sh -i' }, { managedShell: true })
+  const { id } = task
+  await call('run_command', { id, command: 'echo original' }, { managedShell: true })
+  await until(() => call('read', { id }), value => value.commandExit === 0)
+  const interrupted = new TerminalTasks(state)
+  interrupted.killSession = async () => { throw new Error('shutdown interrupted') }
+  await interrupted.recover(context)
+  const back = new TerminalTasks(state)
+  await assert.rejects(back.call('terminal_task_run_command', { id, command: 'echo replay > unexpected' },
+    { ...context, managedShell: true }), /already has a saved result/)
+  const archived = await back.call('terminal_task_read', { id }, context)
+  assert.equal(archived.archived, true)
+  assert.equal(archived.output, 'original')
+  assertStopped(task)
+  await assert.rejects(fs.stat(path.join(workspace, 'unexpected')), { code: 'ENOENT' })
+})
+
+test('a background read collects a private task even after the foreground view is gone', { skip: !hasTmux }, async t => {
+  const { context, state, call } = await fixture(t)
+  const service = new TerminalTasks(state)
+  t.after(() => service.destroy())
+  const task = await service.call('terminal_task_start', {
+    key: 'dismissed', title: 'Dismiss', command: 'sleep .1; echo done',
+  }, { ...context, owner: 'turn' })
+  // No foreground reads and no recovery scan. Only observe saved metadata.
+  const limit = Date.now() + 10000
+  while (!(await call('list', {})).tasks[0].closed && Date.now() < limit) await delay(100)
+  assertStopped(task)
+  assert.equal((await call('read', { id: task.id })).output, 'done')
+})
+
+test('releasing a workflow preserves an unanswered command and never closes a shell with another job', {
+  skip: !hasTmux || process.platform !== 'linux',
+}, async t => {
+  const { state, context, call } = await fixture(t)
+  const manager = new TerminalTasks(state)
+  t.after(() => manager.destroy())
+  const route = { ...context, managedShell: true, owner: 'workflow' }
+  const task = await manager.call('terminal_task_start', { key: 'waiting', title: 'Waiting', command: 'exec /bin/sh -i' }, route)
+  const { id } = task
+  await manager.call('terminal_task_run_command', { id, command: 'echo READY; read answer; sleep 30 & echo "$answer"' }, route)
+  await manager.releaseOwner(route.owner)
+  const read = () => call('read', { id })
+  const live = await until(read, row => row.output?.includes('READY'))
+  assert.equal(live.state, 'running')
+  await call('input', { id, observation: live.observation, text: 'ok', submit: true })
+  const done = await until(read, row => row.commandExit === 0)
+  assert.equal(done.state, 'running')
+  assert.equal(session(task, 'has-session').status, 0)
 })
 
 test('Homebrew fallback stays local to macOS, with the native prefix first', () => {

@@ -1,4 +1,12 @@
 {
+  "请先在设置中更改与 /fast 冲突的流程别名": "먼저 설정에서 워크플로 별칭 /fast를 변경하세요.",
+  "切换 Fast 提速，可能增加用量或费用": "Fast 전환. 사용량이나 비용이 늘어날 수 있습니다.",
+  "用法：/fast [on|off|status]": "사용법 /fast [on|off|status]",
+  "当前连接或模型未提供 Fast 提速": "현재 연결 또는 모델에서는 Fast를 사용할 수 없습니다",
+  "请在空闲时使用 /fast": "작업이 끝난 뒤 /fast를 사용하세요",
+  "Fast 已关闭": "Fast 꺼짐",
+  "Fast 已开启，可能消耗更多额度或产生额外费用": "Fast 켜짐. 사용량이나 비용이 늘어날 수 있습니다.",
+  "Fast 已开启，OpenRouter 可能更换推理服务商并增加费用": "Fast가 켜졌습니다. OpenRouter가 추론 제공업체를 변경하고 더 높은 요금을 부과할 수 있습니다.",
   "Antigravity ACP 未提供 agent_goal_update 的单次授权，已停止续跑。": "Antigravity ACP가 agent_goal_update에 대한 일회성 권한을 제공하지 않아 자동 진행을 중단했습니다.",
   "Antigravity 连续两次回复未完成工具调用或更新目标，已停止续跑。": "Antigravity가 두 번 연속으로 도구 호출을 완료하거나 목표를 업데이트하지 않아 자동 진행을 중단했습니다.",
   "Codex CLI 探测": "Codex CLI 검색",

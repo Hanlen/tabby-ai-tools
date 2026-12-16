@@ -103,7 +103,7 @@ test('sending and continuing use only the explicitly bound live stream', async t
   assert.equal(f.started[3][4], '')
 })
 
-test('a sidebar turn reads the focused pane without binding and keeps its scope through focus changes and steering', async t => {
+test('sidebar reads bind the named pane on demand without changing the default, focus or subsequent turn', async t => {
   const f = fixture(t)
   const other = new Terminal()
   const split = new SplitTab(f.terminal, other)
@@ -139,24 +139,35 @@ test('a sidebar turn reads the focused pane without binding and keeps its scope 
   f.panel.prompt = 'read the shell prompt'
   await f.panel.send()
   const [first, second] = await call('list_tabs')
-  assert.deepEqual([first.outputScope, second.outputScope], ['bound', 'metadata'])
+  assert.deepEqual([first.outputScope, second.outputScope], ['bound', 'on_demand'])
+  split.focused = f.terminal
   assert.equal((await call('read_tab', { tabId: first.id })).text, 'project$ ')
-  assert.equal((await call('read_tab', { tabId: second.id })).text, '')
+  assert.equal((await call('read_tab', { tabId: second.id })).text, 'private$ ')
+  assert.equal(split.focused, f.terminal)
+  assert.equal(f.panel.sourceTerminal, undefined)
+  assert.deepEqual((await call('list_tabs')).map(tab => tab.outputScope), ['bound', 'on_demand'])
   assert.equal(f.started[0][4], '', 'the automatic selection does not attach terminal text to the prompt')
   f.panel.prompt = 'continue in this turn'
   await f.panel.send()
   assert.equal(f.steered.length, 1)
-  assert.equal((await call('read_tab', { tabId: second.id })).text, '')
-
+  assert.equal((await call('read_tab', { tabId: second.id, mode: 'terminal' })).text, 'private$ ')
+  other.session.output$.next('inner host')
+  assert.equal((await call('read_tab', { tabId: second.id, mode: 'delta' })).text, 'inner host')
+  split.focused = other
   f.terminal.session = { ...f.terminal.session, output$: new Subject() }
   f.terminal.sessionChanged$.next(f.terminal.session)
-  assert.equal((await call('read_tab', { tabId: first.id })).text, '')
+  assert.equal((await call('list_tabs'))[0].outputScope, 'on_demand')
   f.event('turn/completed', { turn: { id: f.panel.turnId, status: 'completed' } })
   assert.deepEqual((await call('list_tabs')).map(tab => tab.outputScope), ['metadata', 'metadata'])
+  assert.equal((await call('read_tab', { tabId: second.id })).text, '')
 
   await f.panel.continueTask()
+  assert.equal(f.started.at(-1)[4], '')
+  assert.deepEqual((await call('list_tabs')).map(tab => tab.outputScope), ['on_demand', 'bound'])
   assert.equal((await call('read_tab', { tabId: second.id })).text, 'private$ ')
-  assert.equal((await call('read_tab', { tabId: first.id })).text, '')
+  f.panel.bindSource(other)
+  assert.equal((await call('read_tab', { tabId: first.id })).text, 'project$ ')
+  assert.equal(f.panel.sourceTerminal, other)
 })
 
 test('high-frequency echo stays in the bounded terminal buffer without steering or new model turns', async t => {

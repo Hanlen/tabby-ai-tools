@@ -679,14 +679,24 @@ for (const baseUrl of ['https://api.kimi.com/coding/v1', 'https://api.kimi.ai/co
   assert.deepEqual(wire.body.thinking, { type: 'enabled' })
 })
 
-for (const variant of ['google-native', 'openrouter-native', 'openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']) {
-  integration(`Pi P0/P1 ${variant}: packaged stream, explicit key, host-only tool round trip`, { timeout: 20000 }, async t => {
+for (const [variant, speed] of [
+  ['google-native'], ['openrouter-native'], ['openai-completions'], ['openai-responses'], ['anthropic-messages'], ['google-generative-ai'],
+  ['google-native', { serviceTier: 'priority' }], ['openrouter-native', { model: 'openai/gpt-4o-mini:nitro' }],
+  ['openai-completions', { service_tier: 'performance' }], ['openai-responses', { service_tier: 'priority' }],
+  ['anthropic-messages', { speed: 'fast' }],
+]) {
+  integration(`Pi P0/P1 ${variant}${speed ? ' /fast' : ''}: packaged stream, explicit key, host-only tool round trip`, { timeout: 20000 }, async t => {
     const protocol = variant === 'google-native' ? 'google-generative-ai' : variant === 'openrouter-native' ? 'openai-completions' : variant
     const native = variant.endsWith('-native')
     const config = native ? { version: 1, mode: 'native', providerId: variant === 'google-native' ? 'google' : 'openrouter' }
       : { version: 1, mode: 'custom', api: protocol, maxTokens: 1024 }
     const f = await fixture(t, (req, res, body, n) => {
       assert.ok(n <= 2, 'one tool round only')
+      assert.equal(body.service_tier, speed?.service_tier)
+      assert.equal(body.speed, speed?.speed)
+      assert.equal(body.serviceTier, speed?.serviceTier)
+      if (speed?.model) assert.equal(body.model, speed.model)
+      if (speed?.speed) assert.match(req.headers['anthropic-beta'], /fast-mode-2026-02-01/)
       if (protocol === 'openai-completions') {
         assert.equal(req.url, '/v1/chat/completions')
         assert.deepEqual(body.tools.map(tool => tool.function.name), ['fixture_probe'])
@@ -727,9 +737,9 @@ for (const variant of ['google-native', 'openrouter-native', 'openai-completions
         emit({ type: 'response.completed', response: { id: `resp_${n}`, status: 'completed', output: [item], usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 } } })
       }
       res.end()
-    }, { piConnection: config, keySource: 'direct', model: native ? variant === 'google-native' ? 'gemini-2.5-flash' : 'openai/gpt-4o-mini' : 'fixture' })
+    }, { piConnection: config, keySource: 'direct', model: native ? variant === 'google-native' ? 'gemini-2.5-flash' : 'openai/gpt-4o-mini' : speed?.speed ? 'claude-opus-5' : 'fixture' })
     let calls = 0
-    const result = await runPiProcess(process.execPath, { profile: f.profile, key: 'fixture-key', directory: path.join(f.root, 'direct'),
+    const result = await runPiProcess(process.execPath, { speed, profile: f.profile, key: 'fixture-key', directory: path.join(f.root, 'direct'),
       system: 'Use only fixture_probe.', tools: [{ name: 'fixture_probe', description: 'Harmless fixture', inputSchema: { type: 'object', properties: {} } }],
       sourceMessages: [[{ role: 'user', content: 'Call fixture_probe then reply VERIFIED.' }]], sourceOffset: 0 }, new AbortController().signal, async (message, send) => {
       if (message.type === 'lifecycle' && message.event.type === 'auto_retry_start') throw new Error(JSON.stringify(message.event))
@@ -741,6 +751,7 @@ for (const variant of ['google-native', 'openrouter-native', 'openai-completions
     const transcript = fs.readFileSync(result.file, 'utf8')
     assert.ok(!transcript.includes('fixture-key'))
     assert.ok(transcript.includes(native ? config.providerId : 'tabby'))
+    if (speed?.model) assert.ok(!transcript.includes(speed.model))
   })
 }
 
@@ -764,4 +775,20 @@ integration('Pi native resolver retains SDK metadata, endpoint override and per-
   assert.match(catalog.providers.find(p => p.id === 'amazon-bedrock').unavailableReason, /identity.*dependency/)
   assert.match(catalog.providers.find(p => p.id === 'openai-codex').unavailableReason, /CLI/)
   await assert.rejects(resolveConnection({ ...base, piConnection: { ...base.piConnection, providerId: 'amazon-bedrock' } }, 'key'), /identity/)
+})
+
+integration('Pi /fast is scoped to the requested turn and never changes a resumed model', { timeout: 20000 }, async t => {
+  const f = await fixture(t, (_req, res) => reply(res, 'Done'))
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const turnSpeed = { threadId: id, model: f.profile.model, tier: 'fast', apiFast: { kind: 'model', model: 'fixture-highspeed' } }
+  for (const tier of ['fast', 'default']) {
+    const job = finished(f.agent)
+    await f.agent.startTurn(id, 'Respond once', process.cwd(), { ...settings, turnSpeed: { ...turnSpeed, tier } })
+    assert.equal((await job).status, 'completed')
+  }
+  assert.deepEqual(f.requests.map(req => req.body.model), ['fixture-highspeed', 'fixture'])
+  assert.equal(f.profile.model, 'fixture')
+  const stored = await f.store.load(id)
+  assert.equal(stored.model, 'fixture')
+  assert.ok(!fs.readFileSync(stored.piSession.file, 'utf8').includes('fixture-highspeed'))
 })

@@ -23,8 +23,9 @@ export function localTmuxPaths (platform = process.platform, arch = process.arch
 }
 
 // A fresh SSH exec channel starts in the login directory, which may differ
-// from the selected shell after cd. Only inspect direct children of this
-// connection's OpenSSH process. Never guess among multiplexed terminals.
+// from the selected shell after cd. Only select a direct child of this
+// connection's OpenSSH process. With job control off, ssh can share the
+// login shell's foreground group, so exclude its entire tty first.
 export function sshPaneDirectoryProbe (selected?: { pid: number; tty: string; started: string }): string {
   const expected = selected ? `${selected.pid}:${selected.tty}` : ''
   return String.raw`tabby_ssh_directory() {
@@ -34,15 +35,20 @@ export function sshPaneDirectoryProbe (selected?: { pid: number; tty: string; st
     case "$tabby_parent" in ''|0|1|*[!0-9]*) return 1 ;; esac
     case "$(cat "/proc/$tabby_parent/comm" 2>/dev/null)" in
       sshd|sshd-session)
-        tabby_shell_pid=$(LC_ALL=C ps --ppid "$tabby_parent" -o pid=,tty=,pgid=,tpgid=,comm= 2>/dev/null | awk -v expected='${expected}' '
+        tabby_shell_pid=$(LC_ALL=C ps -u "$(id -u)" -o pid=,tty=,pgid=,tpgid=,comm=,ppid= 2>/dev/null | awk -v parent="$tabby_parent" -v expected='${expected}' '
           $2 ~ /^pts\/[0-9]+$/ {
+            if ($3 == $4 && $5 == "ssh") nested[$2] = 1
+            if ($NF != parent) next
             terminals++
-            if ($3 == $4 && $5 ~ /^-?(sh|ash|bash|dash|zsh|ksh|mksh|fish)$/) {
-              shells = shells " " $1
-              if (!expected || ($1 ":" $2) == expected) pid = $1
-            }
+            if ($3 == $4 && $5 ~ /^-?(sh|ash|bash|dash|zsh|ksh|mksh|fish)$/) candidates[$1] = $2
           }
           END {
+            for (candidate in candidates) {
+              tty = candidates[candidate]
+              if (nested[tty]) continue
+              shells = shells " " candidate
+              if (!expected || (candidate ":" tty) == expected) pid = candidate
+            }
             if (expected && pid || terminals == 1 && pid) print pid
             else if (!expected && terminals > 1 && shells) print "multiple" shells
           }')

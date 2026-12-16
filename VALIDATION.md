@@ -1,3 +1,13 @@
+# 1.4.2 validation
+
+On Linux with Node 22.23.5, 1,339 tests passed and seven Windows-only cases were skipped. Skill checks, type checks and the production build passed.
+
+With a blank executable setting, the plugin launched Codex CLI 0.178.0 against a local Responses endpoint. The test observed priority requests with Fast enabled and a standard request after disabling it. One `terminal_task_read` returned the saved output and exit code 13 after tmux closed. Interrupting and continuing in the same thread did not repeat the tool call.
+
+Claude Code fixtures cover native and npm launcher replacement, required flags, model and version checks, MCP calls, interruption and session retention. A separate npm launcher test changed its target twice and confirmed that a missing `--settings` flag stopped the invocation before any prompt was sent.
+
+Two Linux OpenSSH loopback tests used real PTYs and tmux with simulated Tabby components. Both the local shell and jump host paths read an unfocused pane, ran one command in the destination directory and returned exit code 17. Live provider accounts, billing, user SSH networks and native desktop upgrades remain unverified.
+
 # 1.4.1 validation
 
 The sidebar task controls were rendered in Chromium using the Angular template and component styles. Checks at 220 and 420 pixels covered all 12 languages, the compact **tmux** label, its localized accessible name, unchanged tooltip text, mouse hover, keyboard focus and toggling.

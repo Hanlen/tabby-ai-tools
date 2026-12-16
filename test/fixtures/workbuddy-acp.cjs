@@ -43,11 +43,13 @@ if (scenario.exitBeforeInit) {
 const send = msg => process.stdout.write(JSON.stringify(msg) + '\n')
 
 let sessionCounter = 0
+let speed = 'default'
 let currentModel = scenario.defaultModel || 'custom-local:tabby-smoke'
 let currentThought = scenario.defaultThought || 'enabled'
 let tabbyMcp = null
 
 const configOptions = () => [
+  ...(scenario.speed ? [{ id: 'service_tier', type: 'select', currentValue: speed, options: [{ value: 'default' }, { value: 'priority' }] }] : []),
   {
     id: 'model',
     category: 'model',
@@ -188,6 +190,7 @@ rl.on('line', async line => {
     }
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: scenario.wrongResumeId || msg.params.sessionId, ...sessionPayload() } })
   } else if (msg.method === 'session/set_config_option') {
+    if (msg.params.configId === 'service_tier' && !scenario.rejectSpeed) speed = msg.params.value
     if (msg.params.configId === 'model' && !scenario.keepModel) currentModel = msg.params.value
     if (msg.params.configId === 'thought_level') currentThought = msg.params.value
     send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: configOptions() } })

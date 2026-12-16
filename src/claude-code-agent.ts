@@ -12,6 +12,7 @@ import { createClaudeMcp } from './claude-code-mcp'
 import { inspectClaudeCode, runClaudeProcess, resolveClaudeExecutable, forgetClaudeCapabilities } from './claude-code-client'
 import type { CodexModel } from './codex.service'
 import { redactMemory } from './task-memory'
+import { turnSpeed } from './model-speed'
 import { modelReasoningEfforts } from './model-reasoning'
 import { NativeSessionSpace, isScopedSessionSpace, prepareSessionSpace, sessionEnvironment, nativeLoginCommand } from './session-space'
 import { normalizeExecutable } from './codex-executable'
@@ -20,6 +21,22 @@ import { anthropicAttachment, attachmentText, messageAttachments } from './model
 
 export { CLAUDE_CODE_ID, claudeCodeProfile } from './claude-code-profile'
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
+
+// Claude Code print mode accepts fastMode via --settings. Only known
+// Opus versions work without an extra interactive opt-in or model change.
+function claudeFastModel (model: string): boolean {
+  return /^(?:opus|claude-opus-5(?:-5)?)(?:\[1m\])?$/.test(model)
+}
+
+async function supportsClaudeFast (executable: string, cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal, model: string): Promise<boolean> {
+  if (!claudeFastModel(model)) return false
+  const output = await runClaudeProcess({ executable, cwd, env, signal, args: ['--version'], timeoutMs: 5000 })
+  const version = /^(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(output.trim())
+  if (!version) return false
+  const [, major, minor, patch] = version.map(Number)
+  const minimum = model.startsWith('claude-opus-5-5') ? 280 : 219
+  return major > 2 || major === 2 && (minor > 1 || minor === 1 && patch >= minimum)
+}
 
 function isClaudeResult (event: any): boolean {
   return event?.type === 'result' && (typeof event.subtype === 'string' || event.is_error === true)
@@ -33,7 +50,7 @@ function claudeErrorDetail (result: any): string {
 /** The official CLI owns inference, subscription authentication and its native agent loop. */
 export class ClaudeCodeAdapter extends ApiProviderAdapter {
   constructor (profile: ApiProfile, private executable: string, private sessionState: Pick<ApiSession, 'cwd' | 'claudeSession'>, private call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>, private ephemeral = false, private space?: NativeSessionSpace,
-    private resolveForInvocation?: (signal: AbortSignal, requiredFlags?: string[]) => Promise<string>) { super(profile, '') }
+    private resolveForInvocation?: (signal: AbortSignal, requiredFlags?: string[]) => Promise<string>, private fastMode?: boolean) { super(profile, '') }
 
   async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void, onContext?: (usage: ModelContextUsage) => void): Promise<ModelResult> {
     if (signal.aborted) throw new Error('请求已停止')
@@ -96,7 +113,7 @@ export class ClaudeCodeAdapter extends ApiProviderAdapter {
       const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
         ...(images.length ? ['--input-format', 'stream-json'] : []),
         '--tools', '', '--strict-mcp-config', '--mcp-config', path.join(directory, 'mcp.json'), '--allowedTools', 'mcp__tabby',
-        '--permission-mode', 'default', '--setting-sources', 'user', '--settings', JSON.stringify({ disableAllHooks: true }), '--disable-slash-commands',
+        '--permission-mode', 'default', '--setting-sources', 'user', '--settings', JSON.stringify({ disableAllHooks: true, fastMode: this.fastMode }), '--disable-slash-commands',
         '--append-system-prompt-file', path.join(directory, 'instructions.txt'), '--system-prompt-snapshot', 'off',
         ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]), ...(this.ephemeral ? ['--no-session-persistence'] : []), '--model', this.profile.model,
         ...(this.profile.reasoningEffort ? ['--effort', this.profile.reasoningEffort] : [])]
@@ -245,10 +262,18 @@ export class ClaudeCodeAgent extends ApiAgent {
   async listModels (): Promise<CodexModel[]> {
     return this.discoverModels(async signal => {
       if (this.sessionSpace) await prepareSessionSpace(this.sessionSpace)
-      await inspectClaudeCode(this.selectedExecutable || this.configuredExecutable, this.selectedCwd || os.homedir(), signal, sessionEnvironment(this.sessionSpace, process.env))
+      const env = sessionEnvironment(this.sessionSpace, process.env)
+      const cwd = this.selectedCwd || os.homedir()
+      const executable = await inspectClaudeCode(this.selectedExecutable || this.configuredExecutable, cwd, signal, env)
+      const modelId = this.profile.model
+      const fast = await supportsClaudeFast(executable, cwd, env, signal, modelId).catch(error => {
+        if (signal.aborted) throw error
+        return false
+      })
       // Official aliases are candidate IDs. Account entitlements are checked on use.
       return [...new Set([this.profile.model, 'sonnet', 'opus', 'haiku'])].map(model => ({ model, displayName: model,
         description: 'Claude Code model alias; availability follows your account. Custom model IDs can be entered manually.',
+        ...(fast && model === modelId ? { serviceTiers: [{ id: 'fast' }] } : {}),
         isDefault: model === this.profile.model, defaultReasoningEffort: '',
         supportedReasoningEfforts: modelReasoningEfforts(this.profile, model).map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })) }))
     })
@@ -259,9 +284,18 @@ export class ClaudeCodeAgent extends ApiAgent {
     const space = this.sessionSpace
     const target = _settings.routedModel
     const profile = target ? { ...this.profile, model: target.model, reasoningEffort: target.reasoningEffort } : this.profile
+    const speed = turnSpeed(_settings, session.id, profile.model)
+    const fastMode = speed && claudeFastModel(profile.model) ? speed === 'fast' : undefined
     return new ClaudeCodeAdapter(profile, this.executable, session, call, !!_settings.decisionOnly, space,
-      (signal, requiredFlags = []) => inspectClaudeCode(selector, session.cwd, signal, sessionEnvironment(space, process.env),
-        [...requiredFlags, ...(profile.reasoningEffort ? ['--effort'] : [])]))
+      async (signal, requiredFlags = []) => {
+        const env = sessionEnvironment(space, process.env)
+        const executable = await inspectClaudeCode(selector, session.cwd, signal, env,
+          [...requiredFlags, ...(profile.reasoningEffort ? ['--effort'] : []), ...(fastMode ? ['--settings'] : [])])
+        if (fastMode && !await supportsClaudeFast(executable, session.cwd, env, signal, profile.model)) {
+          throw new Error('当前连接或模型未提供 Fast 提速')
+        }
+        return executable
+      }, fastMode)
   }
   close (): void {
     this.hostWindow?.removeEventListener('unload', this.onWindowUnload)

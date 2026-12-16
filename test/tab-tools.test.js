@@ -228,7 +228,7 @@ test('SSH submit with no reported cwd verifies one foreground shell, even after 
     return script => run([
       'cd "' + root + '" || exit 1',
       'cat() { case "$1" in /proc/*/comm) echo sshd-session ;; *) command cat "$@" ;; esac; }',
-      'ps() { test "$1" = --ppid || exit 1; printf "%s\\n" "' + processes.replaceAll('$$', String(shell.pid)) + '"; }',
+      'ps() { test "$1" = -u || exit 1; printf "%s\\n" "' + processes.replaceAll('$$', String(shell.pid)).replace(/.+/g, '$& $tabby_parent') + '"; }',
       script,
     ].join('\n'))
   }
@@ -493,8 +493,21 @@ test('sidebar prefers tmux without OSC 133 and recovers the original pending com
   assert.equal(fs.readFileSync(path.join(root, 'starts'), 'utf8'), 'started\n')
   assert.deepEqual(await app.recover(), [])
   assert.deepEqual(app.tab.sent, [])
-  assert.equal((await app.send('echo next')).taskId, id)
+  const prior = await app.tools.call('terminal_task_read', { id }, context)
+  assert.equal(prior.archived, true)
+  assert.equal(prior.exitCode, 0)
+  const next = await app.send('echo next >> starts; echo next')
+  assert.notEqual(next.taskId, id)
   assert.equal((await app.read(2000)).exitCode, 0)
+  app.tools.ngOnDestroy()
+  app = await boot(true)
+  assert.deepEqual(await app.recover(), [])
+  await assert.rejects(app.send('echo replay >> starts'), /Read a fresh read_tab/)
+  const recovered = await app.read()
+  assert.equal(recovered.text, 'next')
+  assert.equal(recovered.taskId, next.taskId)
+  assert.equal((await app.tools.call('terminal_task_read', { id }, context)).output, prior.output)
+  assert.equal(fs.readFileSync(path.join(root, 'starts'), 'utf8'), 'started\nnext\n')
 })
 
 test('workflow and scheduled command scope uses the saved tmux route for reads and subsequent steps', {
@@ -534,6 +547,19 @@ test('workflow and scheduled command scope uses the saved tmux route for reads a
   const next = await tools.call('send_input', { tabId, text: 'pwd; echo second', submit: true, verificationFor: 0 }, { ...context, preferTmux: false })
   assert.equal(next.taskId, first.taskId)
   assert.match((await read()).text, /second/)
+  const live = await tools.call('terminal_task_read', { id: first.taskId }, context)
+  assert.equal(live.state, 'running')
+  tools.releaseOwner('unrelated')
+  assert.equal((await tools.call('terminal_task_read', { id: first.taskId }, context)).state, 'running')
+  tools.releaseOwner(context.owner)
+  const third = await tools.call('send_input', { tabId, text: 'echo third', submit: true }, context)
+  assert.notEqual(third.taskId, first.taskId)
+  assert.equal((await read()).text, 'third')
+  const old = await tools.call('terminal_task_read', { id: first.taskId }, context)
+  assert.equal(old.archived, true)
+  assert.match(old.output, /second/)
+  const socket = live.attachCommand.match(/-L (tabby-task-[a-f0-9]+)/)[1]
+  assert.notEqual(spawnSync('tmux', ['-L', socket, 'list-sessions'], { env: { ...process.env, TMUX_TMPDIR: '/tmp', TMUX: '' } }).status, 0)
   tab.session = { ...tab.session }
   await assert.rejects(tools.call('send_input', { tabId, text: 'echo unexpected', submit: true }, context), /terminal changed/i)
 })
@@ -1801,59 +1827,229 @@ test('a targeted task shares its split pane, returns to the terminal and can sho
   assert.deepEqual(source.sent, [])
 })
 
-test('a nested SSH login bypasses cached outer routes, releases the PTY on exit and never replays a named task', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-nested-'))
-  const tab = new FakeTerminal('Jump', ['target$ '])
-  tab.profile = { type: 'ssh', id: 'jump', options: { host: 'gateway', user: 'operator' } }
-  tab.sshSession = { open: true }
+function sshRouteFixture (t, native = false) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-ssh-route-'))
+  const tab = new FakeTerminal('Outer', ['target$ '])
+  if (native) {
+    tab.profile = { type: 'ssh', id: 'jump', options: { host: 'gateway', user: 'operator' } }
+    tab.sshSession = { open: true }
+  }
   tab.session.middleware = { outputToSession$: new Subject() }
-  const buffer = tab.frontend.xterm.buffer.active
-  Object.assign(buffer, { baseY: 0, cursorX: 8, cursorY: 0,
+  tab.session.getWorkingDirectory = async () => root
+  Object.assign(tab.frontend.xterm.buffer.active, { baseY: 0, cursorX: 8, cursorY: 0,
     getLine: () => ({ translateToString: (_, start = 0, end) => 'target$ '.slice(start, end) }) })
-  const app = { tabs: [tab], activeTab: tab, tabsChanged$: new Subject(), activeTabChange$: new Subject(),
-    openNewTabRaw: () => assert.fail('must not open a new tab') }
+  const app = { tabs: [tab], activeTab: tab, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
   const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app), undefined, undefined, { getConfigPath: () => path.join(root, 'config.yaml') })
   t.after(() => { tools.ngOnDestroy(); fs.rmSync(root, { force: true, recursive: true }) })
-  const context = { workspace: root, owner: 'one', terminalTaskScope: 'sidebar' }
+  const context = { workspace: root, owner: 'turn', terminalContext: () => tab, terminalTaskScope: 'sidebar' }
   const tabId = tools.attachmentTabId(tab)
-  const args = { tabId, key: 'target', title: 'Check target', command: 'echo target', cwd: '/inner' }
-  const read = () => tools.call('read_tab', { tabId }, context)
-  tools.routedTasks.set(tab, { fingerprint: tools.routeFingerprint(tab, context), session: tab.session, id: 'manual/outer' })
-  tools.terminalTasks.directSSHShell = async () => false
-  tools.terminalTasks.executor = () => assert.fail('no task commands on the outer SSH connection')
-  const hop = { pid: 22, tty: 'pts/1', started: '42', executable: '/usr/bin/ssh' }
-  tools.remoteProcess = async () => hop
-  const start = () => tools.call('terminal_task_start', args, context)
-  await assert.rejects(start(), /Read a fresh/)
-  assert.equal((await read()).text, 'target$ ')
-  tab.session.middleware.outputToSession$.next('user input')
-  await assert.rejects(start(), /Read a fresh/)
-  await read()
+  const read = () => tools.call('read_tab', { tabId, waitMs: 0 }, context)
+  const send = (text = 'pwd', mode = 'command') => tools.call('send_input', { tabId, text, submit: true, mode }, context)
+  const start = (target = tabId, cwd) => tools.call('terminal_task_start', {
+    key: 'target', title: 'Check destination', command: 'pwd', cwd, ...(target && { tabId: target }),
+  }, context)
   const host = 'a'.repeat(64) + ':20:' + 'b'.repeat(64)
   let instance
   tab.sendInput = line => {
     tab.sent.push(line)
     if (!line.startsWith('/bin/sh')) return
+    assert.ok(!line.includes(root))
     instance = line.match(/tabby-hop-exit;([a-f0-9]{32})/)[1]
     tab.session.output$.next('\x1b]777;tabby-hop;' + instance + ';' + host + ';L2lubmVyCg==\x07')
   }
+  const done = (code = 0) => {
+    tab.session.output$.next('\x1b]777;tabby-hop-exit;' + instance + ':')
+    tab.session.output$.next(code + '\x07')
+  }
+  tools.terminalTasks.executor = () => assert.fail('must not use a local or jump-host task executor')
+  const cached = () => tools.routedTasks.set(tab, { fingerprint: tools.routeFingerprint(tab, context), session: tab.session, id: 'manual/outer' })
+  return { tab, tools, read, send, start, done, cached, root, context, tabId, app }
+}
+
+test('the sidebar can read and operate tab-7 behind manual SSH without asking for a toolbar binding', async t => {
+  const { tab, tools, app, context, done } = sshRouteFixture(t)
+  const first = new FakeTerminal('First', ['unrelated'])
+  app.tabs.unshift(first)
+  app.activeTab = first
+  app.selectTab = selected => { app.activeTab = selected }
+  tools.ids.set(tab, 'tab-7')
+  tab.children = [{ pid: 711, command: 'ssh inner' }]
+  context.canBindTerminal = () => true
+  context.terminalContext = () => first
+  context.logScope = 'sidebar:turn'
+  const [a, b] = await tools.call('list_tabs', {}, context)
+  assert.deepEqual([a.outputScope, b.outputScope], ['bound', 'on_demand'])
+  const snapshot = await tools.call('read_tab', { tabId: 'tab-7' }, context)
+  assert.equal(snapshot.text, 'target$ ')
+  assert.equal(snapshot.serverScope, 'outer')
+  assert.equal(app.activeTab, first)
+  assert.equal(tools.captures.size, 0, 'a one-off read does not start a background log')
+  const task = await tools.call('send_input', { tabId: 'tab-7', text: 'uname', submit: true }, context)
+  assert.equal(task.execution, 'nested_ssh')
+  assert.equal(tab.sent.length, 1)
+  done()
+  assert.deepEqual(first.sent, [])
+})
+
+test('automatic read binding expires during a pending observation and cannot grant input in read-only mode', async t => {
+  const { tab, context, tools, tabId } = sshRouteFixture(t)
+  context.terminalContext = () => undefined
+  let active = true
+  context.canBindTerminal = () => active
+  context.readOnly = true
+  const read = () => tools.call('read_tab', { tabId, mode: 'terminal' }, context)
+  assert.equal((await read()).text, 'target$ ')
+  await assert.rejects(tools.call('send_input', { tabId, text: 'uname', submit: true }, context), /只读/)
+  let finish
+  tab.session.getWorkingDirectory = () => new Promise(resolve => { finish = resolve })
+  const pending = read()
+  active = false
+  finish('/local')
+  await assert.rejects(pending, /access changed/)
+  active = true
+  const reconnect = read()
+  tab.session = { ...tab.session, output$: new Subject() }
+  tab.sessionChanged$.next(tab.session)
+  finish('/local')
+  await assert.rejects(reconnect, /session changed/)
+  assert.deepEqual(tab.sent, [])
+})
+
+test('a local PTY with an SSH foreground and no reported children bypasses local tmux including a saved route', {
+  skip: process.platform !== 'linux' || spawnSync('script', ['--version']).status !== 0,
+}, async t => {
+  const { tab, cached, root, read, start, send, done } = sshRouteFixture(t)
+  // A PTY restored while already in ssh can report only children of ssh.
+  // Give the real foreground process its name without requiring a network.
+  fs.symlinkSync('/bin/sleep', path.join(root, 'ssh'))
+  const child = require('node:child_process').spawn('script', ['-qec', 'echo $$; exec ./ssh 20', '/dev/null'], { cwd: root })
+  t.after(() => child.kill())
+  const [line] = await require('node:events').once(child.stdout, 'data')
+  const pid = Number(line.toString().trim())
+  assert.ok(pid > 0)
+  for (let i = 0; i < 100 && fs.readFileSync('/proc/' + pid + '/comm', 'utf8').trim() !== 'ssh'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  tab.session.pty = { getPID: async () => pid }
+  await read()
+  const first = await send()
+  assert.equal(first.execution, 'nested_ssh')
+  assert.equal(first.cwd, '/inner')
+  await send('answer', 'stdin')
+  done()
+  cached()
+  tab.children = [{ pid: 1, command: 'background' }, { pid, command: './ssh' }]
+  assert.equal((await read()).text, 'target$ ')
+  assert.equal((await start()).execution, 'nested_ssh')
+  assert.equal((await start()).state, 'already_recorded')
+  done()
+  assert.equal(tab.sent.length, 3)
+  assert.equal(tab.sent[1], 'answer\r')
+})
+
+test('a manual SSH destination cannot turn into a cached local task or another SSH client between read and input', async t => {
+  const { tab, cached, read, send, start } = sshRouteFixture(t)
+  cached()
+  tab.children = [{ pid: 81, command: '"C:\\Program Files\\OpenSSH\\ssh.exe" host' }]
+  assert.equal((await read()).text, 'target$ ')
+  await assert.rejects(start(null), /explicit tabId/)
+  tab.children = []
+  await assert.rejects(send(), /destination changed/)
+  await assert.rejects(start(), /destination changed/)
+  tab.children = [{ pid: 82, command: 'ssh host' }]
+  await assert.rejects(send(), /destination changed/)
+  await read()
+  assert.equal((await send()).execution, 'nested_ssh')
+  tab.children = [{ pid: 83, command: 'ssh other' }]
+  await assert.rejects(send('answer', 'stdin'), /changed/)
+  assert.equal(tab.sent.length, 1)
+})
+
+test('a replaced local SSH process during task reservation receives no input and the key cannot replay', async t => {
+  const { tab, read, start } = sshRouteFixture(t)
+  tab.children = [{ pid: 81, command: 'ssh original' }]
+  await read()
+  let checks = 0
+  tab.session.getChildProcesses = async () => [{ pid: ++checks === 1 ? 81 : 82, command: 'ssh other' }]
+  await assert.rejects(start(), /changed before dispatch/)
+  await read()
+  assert.equal((await start()).state, 'already_recorded')
+  assert.deepEqual(tab.sent, [])
+})
+
+test('uncertain SSH inspection preserves the live screen and prevents dispatch through a restored route', async t => {
+  const { tab, tools, read, send, cached } = sshRouteFixture(t, true)
+  tools.terminalTasks.directSSHShell = async () => false
+  tools.remoteProcess = async () => null
+  tools.restoreTaskRoute = async () => cached()
+  await assert.rejects(send(), /destination is unknown/)
+  assert.equal((await read()).text, 'target$ ')
+  assert.deepEqual(tab.sent, [])
+})
+
+test('a selected native SSH terminal cannot silently start a local task when tabId is omitted', async t => {
+  const { start, tab } = sshRouteFixture(t, true)
+  await assert.rejects(start(null), /explicit tabId/)
+  assert.deepEqual(tab.sent, [])
+})
+
+test('SSH sharing the foreground group with the jump shell takes priority over a cached jump-host task', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { tools, tab, read, send, done, cached } = sshRouteFixture(t, true)
+  const target = { pid: 312, tty: 'pts/1', started: '501', executable: '/usr/bin/ssh' }
+  let connected = true
+  tools.remoteProcess = async () => connected ? target : null
+  tools.terminalTasks.executor = (_, ssh) => {
+    assert.equal(ssh.host, 'gateway')
+    return script => {
+      assert.ok(script.includes('tabby_ssh_directory') && !script.includes('tmux'), 'only inspect the jump host')
+      const stdout = spawnSync('/bin/sh', ['-c', [
+        'cat() { case "$1" in /proc/*/comm) echo sshd-session ;; *) command cat "$@" ;; esac; }',
+        'ps() { echo "' + process.pid + ' pts/1 42 42 bash $tabby_parent"; ' +
+          (connected ? 'if [ "$1" != --ppid ]; then echo "312 pts/1 42 42 ssh ' + process.pid + '"; fi; ' : '') + '}',
+        script,
+      ].join('\n')], { encoding: 'utf8' })
+      return { code: stdout.status, stdout: stdout.stdout, stderr: stdout.stderr }
+    }
+  }
+  cached()
+  assert.equal((await read()).execution, 'nested_ssh')
+  assert.equal((await send()).execution, 'nested_ssh')
+  done()
+  connected = false
+  await assert.rejects(send(), /destination changed/)
+  assert.equal(tab.sent.length, 1)
+})
+
+test('a nested SSH login bypasses cached outer routes, releases the PTY on exit and never replays a named task', async t => {
+  const { tab, tools, read, send, done, cached, app, tabId, start: named } = sshRouteFixture(t, true)
+  app.openNewTabRaw = () => assert.fail('must not open a new tab')
+  cached()
+  tools.terminalTasks.directSSHShell = async () => false
+  const hop = { pid: 22, tty: 'pts/1', started: '42', executable: '/usr/bin/ssh' }
+  tools.remoteProcess = async () => hop
+  const start = () => named(tabId, '/inner')
+  await assert.rejects(start(), /Read a fresh/)
+  assert.equal((await read()).text, 'target$ ')
+  tab.session.middleware.outputToSession$.next('user input')
+  await assert.rejects(start(), /Read a fresh/)
+  await read()
   const result = await start()
   assert.equal(result.execution, 'nested_ssh')
   assert.equal(result.hostFingerprint, 'a'.repeat(64))
   assert.equal(result.cwd, '/inner')
   assert.equal((await start()).state, 'already_recorded')
   assert.equal((await read()).commandState, 'running')
-  const send = (text, mode = 'command') => tools.call('send_input', { tabId, text, submit: true, mode }, context)
   await assert.rejects(send('date'), /still owns/)
   await send('answer', 'stdin')
   assert.equal(tab.sent.length, 2)
   assert.equal(tab.sent[1], 'answer\r')
-  tab.session.output$.next('\x1b]777;tabby-hop-exit;' + instance + ':')
-  tab.session.output$.next('7\x07')
+  done(7)
   assert.equal(tools.controls$.value.length, 0)
   assert.equal((await read()).exitCode, 7)
   assert.equal((await send('pwd')).execution, 'nested_ssh')
-  tab.session.output$.next('\x1b]777;tabby-hop-exit;' + instance + ':0\x07')
+  done()
   tab.sendInput('manual')
   assert.equal(tab.sent.at(-1), 'manual')
   assert.equal(app.tabs.length, 1)

@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import { ApiProfile, ModelContextUsage, apiKeySource, apiPath, usesResponsesApi, isKimiProvider, kimiAlwaysThinks } from './agent-types'
 import { apiUrl, streamApi } from './api-transport'
+import type { ApiSpeedRequest } from './model-speed'
 import { modelReasoningEfforts } from './model-reasoning'
 import { anthropicAttachment, attachmentCaption, attachmentDataUrl, attachmentText, messageAttachments, ModelAttachment } from './model-attachments'
 
@@ -30,7 +31,7 @@ export interface ModelResult {
 }
 
 export class ApiProviderAdapter {
-  constructor (readonly profile: ApiProfile, private key: string, private cacheKey: string = randomUUID()) {}
+  constructor (readonly profile: ApiProfile, private key: string, private cacheKey: string = randomUUID(), private speedRequest?: ApiSpeedRequest) {}
 
   user (text: string, attachments: readonly ModelAttachment[] = []): any {
     return { role: 'user', content: text, ...(attachments.length ? { tabbyAttachments: attachments } : {}) }
@@ -67,6 +68,10 @@ export class ApiProviderAdapter {
     const path = apiPath(p)
     const headers = apiHeaders(p, this.key)
     const body: any = { model: p.model, stream: true }
+    if (this.speedRequest && !p.runtime) {
+      Object.assign(body, this.speedRequest)
+      if (claude && body.speed === 'fast' && p.model === 'claude-opus-5') headers['anthropic-beta'] = 'fast-mode-2026-02-01'
+    }
     if (openai) {
       Object.assign(body, { instructions: system, input: messages, store: false, include: ['reasoning.encrypted_content'], max_output_tokens: p.maxOutputTokens,
         ...(tools.length ? { tools: tools.map(tool => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.inputSchema, strict: false })) } : {}) })

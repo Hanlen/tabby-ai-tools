@@ -37,3 +37,23 @@ export function providerPayload (profile: any, payload: unknown): unknown {
   }
   return body
 }
+
+/** Keep Fast on the wire. Pi saves and resumes the original model ID. */
+export function applySpeed (payload: unknown, selected: { api: string; id: string },
+  speed: { serviceTier?: string; service_tier?: string; model?: string; speed?: string }): unknown {
+  if (!payload || typeof payload !== 'object') return payload
+  const body = payload as Record<string, any>
+  if (selected.api === 'google-generative-ai') {
+    if (speed.serviceTier === 'priority') body.config = { ...body.config, serviceTier: 'priority' }
+    return body
+  }
+  if (speed.model) body.model = speed.model
+  if (speed.service_tier) body.service_tier = speed.service_tier
+  if (speed.speed === 'fast') {
+    body.speed = 'fast'
+    if (selected.api === 'anthropic-messages' && selected.id === 'claude-opus-5') {
+      body.betas = [...new Set([...(body.betas || []), 'fast-mode-2026-02-01'])]
+    }
+  }
+  return body
+}

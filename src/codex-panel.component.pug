@@ -66,10 +66,11 @@
         option(*ngFor='let profile of apiProfiles', [value]='profile.id') {{profile.name}} · {{profile.provider}}
       span.codex-profile-chevron(aria-hidden='true')
     .codex-model-controls(#modelPickerControl, (keydown.escape)='modelPicker && $event.stopPropagation(); modelPicker && closeModelPicker(true)')
-      button.codex-model-summary(type='button', (click)='toggleModelPicker()', (keydown.arrowdown)='$event.preventDefault(); modelPicker ? focusModelPickerColumn("model") : openModelPicker(true)', [disabled]='modelControlsDisabled', [attr.aria-expanded]='modelPicker', [attr.aria-controls]='modelPicker ? modelPickerId : null', [attr.title]='modelLabel + " · " + reasoningLabel', [attr.aria-label]='t("当前模型与 reasoning 等级，点击切换") + " · " + modelLabel + " · " + reasoningLabel')
+      button.codex-model-summary(type='button', (click)='toggleModelPicker()', (keydown.arrowdown)='$event.preventDefault(); modelPicker ? focusModelPickerColumn("model") : openModelPicker(true)', [disabled]='modelControlsDisabled', [attr.aria-expanded]='modelPicker', [attr.aria-controls]='modelPicker ? modelPickerId : null', [attr.title]='modelLabel + " · " + reasoningLabel + (fastEnabled ? " · Fast" : "")', [attr.aria-label]='t("当前模型与 reasoning 等级，点击切换") + " · " + modelLabel + " · " + reasoningLabel + (fastEnabled ? " · Fast" : "")')
         span.codex-current-model {{modelLabel}}
         span.codex-model-summary-separator(aria-hidden='true') ·
         span.codex-current-effort {{reasoningLabel}}
+        strong.codex-fast(*ngIf='fastEnabled') Fast
         span.codex-profile-chevron(aria-hidden='true')
       .codex-model-picker(*ngIf='modelPicker', [id]='modelPickerId', role='group', [attr.aria-label]='t("选择模型与推理强度")', (keydown)='onModelPickerKeydown($event)')
         .codex-model-heading
@@ -84,6 +85,7 @@
                 button.codex-model-option(type='button', [class.codex-model-selected]='selectedModelId === model.model', [attr.aria-pressed]='selectedModelId === model.model', [disabled]='modelControlsDisabled', [attr.title]='model.description || model.model', (focus)='previewModel(model.model)', (click)='selectModel(model.model)')
                   span {{model.displayName || model.model}}
                   small(*ngIf='model.isDefault') {{t("默认")}}
+                  small(*ngIf='fastTier(model)') Fast
                   small(*ngIf='!model.isDefault && model.displayName && model.displayName !== model.model') {{model.model}}
                 button.codex-model-preview(type='button', tabindex='-1', [disabled]='modelControlsDisabled', [attr.aria-label]='t("Thinking 等级") + " · " + (model.displayName || model.model)', [attr.title]='t("Thinking 等级")', (click)='previewModel(model.model)')
                   | ›

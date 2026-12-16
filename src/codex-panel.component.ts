@@ -21,6 +21,7 @@ import { ChatScroll } from './chat-scroll'
 import { ChatEntry, ChatImage, activityEntry, thinkingText } from './chat-activity'
 import { AgentBackendFactory } from './agent-backend.service'
 import { AgentBackend, ApiProfile, SessionRecoveryNotice, tokenCount } from './agent-types'
+import { fastTier, isFastTier } from './model-speed'
 import { withModelReasoning } from './model-reasoning'
 import { readThreadHistory } from './agent-history'
 import { TaskWorkflow, redactMemory, workflowInstructions, workflowNeedsSudo } from './task-memory'
@@ -1068,9 +1069,10 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
   get canBrowseHistory (): boolean { return !this.loading && !this.historyLoading && this.codex.client.isConnected }
   get slashCommands (): { command: string; description: string }[] {
-    if (!this.prompt.startsWith('/') || this.prompt.includes(' ') || this.prompt.includes('\n')) return []
+    if (!this.prompt.startsWith('/') || /\s/.test(this.prompt)) return []
     return [
       { command: '/model', description: '选择模型与推理强度' },
+      { command: '/fast', description: '切换 Fast 提速，可能增加用量或费用' },
       { command: '/new', description: '新会话' },
       { command: '/resume', description: '历史会话' },
       { command: '/status', description: '当前状态' },
@@ -1079,7 +1081,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       { command: '/schedules', description: '定时 AI 任务与执行记录' },
       { command: '/remember', description: '开始录制任务流程' },
       { command: '/help', description: '查看命令' },
-      ...this.workflows.filter(w => w.enabled && w.alias && w.cwd === this.cwd).map(w => ({ command: '/' + w.alias, description: w.title })),
+      ...this.workflows.filter(w => w.enabled && w.alias && w.alias !== 'fast' && w.cwd === this.cwd).map(w => ({ command: '/' + w.alias, description: w.title })),
     ].filter(item => item.command.startsWith(this.prompt.toLowerCase()))
   }
   get defaultModel (): CodexModel | undefined { return this.models.find(model => model.isDefault) }
@@ -1154,6 +1156,10 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     finally { this.zone.run(() => { this.workflowLoading = false; this.changeDetector?.detectChanges() }) }
   }
   useWorkflow (workflow: TaskWorkflow): void {
+    if (workflow.alias === 'fast') {
+      this.memoryNotice = '请先在设置中更改与 /fast 冲突的流程别名'
+      return
+    }
     this.onPromptChanged(workflow.alias ? '/' + workflow.alias : '/remember ' + workflow.objective)
     this.workflowPanelOpen = false
     this.memoryNotice = `已填入流程任务：${workflow.title}；修改参数后发送`
@@ -1312,6 +1318,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private resetModelPicker (): void {
+    this.speed = undefined
     this.closeModelPicker()
     this.modelLoginRequired = false
     this.models = []
@@ -1369,7 +1376,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     try {
       this.models = []
       const models = await backend.listModels()
-      if (current()) this.models = models
+      if (current()) this.updateModelList(models)
     } catch (error: any) {
       if (current()) this.zone.run(() => {
         this.modelLoginRequired = this.warnAuthentication(error, backend)
@@ -1555,6 +1562,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       }
       this.zone.run(() => {
         this.closeModelPicker()
+        if (this.speed?.model !== model) this.speed = undefined
         this.status = `模型已设为 ${model} · 推理强度 ${reasoningEffort || '默认'}，下一回合生效`
       })
     } catch (error: any) {
@@ -1579,7 +1587,103 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  async runSlashCommand (command: string): Promise<void> {
+  readonly fastTier = fastTier
+  private speed?: AgentSettings['turnSpeed']
+
+  private updateModelList (models: CodexModel[]): void {
+    this.models = models
+    const speed = this.speed
+    if (!speed) return
+    const listed = models.find(model => model.model === speed.model)
+    const tier = fastTier(listed)
+    if (!tier) this.speed = undefined
+    else this.speed = { ...speed, tier: speed.tier === 'default' ? 'default' : tier, apiFast: listed?.apiFast }
+  }
+
+  private get speedModel (): string {
+    const route = this.taskRoute
+    if (this.goalStatus === 'active' && route && route.threadId === this.threadId && route.target.profileId === this.profileId &&
+        route.state !== 'cancelled_before_dispatch') return route.target.model
+    return this.selectedModelId
+  }
+
+  private inheritedFast (model: string, listed?: CodexModel): boolean {
+    const thread = this.codex.getThreadConfiguration?.(this.threadId)
+    return isFastTier(thread?.model === model && thread.serviceTier !== undefined ? thread.serviceTier : listed?.defaultServiceTier)
+  }
+
+  get fastEnabled (): boolean {
+    if (!this.threadId || this.connectionSelectionPending) return false
+    const model = this.speedModel
+    if (this.speed?.threadId === this.threadId && this.speed.model === model) return isFastTier(this.speed.tier)
+    const listed = this.models.find(entry => entry.model === model)
+    if (this.apiMode) return !!fastTier(listed) && isFastTier(listed?.defaultServiceTier)
+    return (!listed || !!fastTier(listed)) && this.inheritedFast(model, listed)
+  }
+
+  private withSpeed (settings: AgentSettings): AgentSettings {
+    const speed = this.speed
+    if (!speed || speed.threadId !== this.threadId || speed.model !== (settings.model || this.selectedModelId)) return settings
+    // Older thread snapshots may omit the model resolved by the server.
+    const model = settings.model || this.codex.getThreadConfiguration?.(this.threadId)?.model
+    return { ...settings, ...(!model ? { model: speed.model } : {}), turnSpeed: speed }
+  }
+
+  private async setFastMode (args: string[]): Promise<void> {
+    const action = args[0]?.toLowerCase() || 'toggle'
+    if (args.length > 1 || (args.length === 1 && !['on', 'off', 'status'].includes(action))) {
+      this.status = '用法：/fast [on|off|status]'
+      return
+    }
+    const backend = this.codex
+    const threadId = this.threadId
+    if (!threadId) { this.status = '未连接'; return }
+    if (this.busy || this.modelControlsDisabled || this.modelLoading) { this.status = '请在空闲时使用 /fast'; return }
+    const selected = this.speedModel
+    const sequence = this.modelListSequence
+    const current = () => !this.panelDestroyed && backend === this.codex && threadId === this.threadId &&
+      sequence === this.modelListSequence && this.speedModel === selected && !this.connectionSelectionPending
+    this.modelSaving = true
+    this.status = '正在读取模型…'
+    try {
+      // Let users stop requesting Fast even if discovery is temporarily offline.
+      const previous = this.speed?.threadId === threadId && this.speed.model === selected ? this.speed : undefined
+      if (previous && (action === 'off' || action === 'toggle' && isFastTier(previous.tier))) {
+        this.speed = { ...previous, tier: 'default' }
+        this.status = 'Fast 已关闭'
+        return
+      }
+      const models = await backend.listModels()
+      if (!current()) return
+      const listed = models.find(entry => selected ? entry.model === selected : entry.isDefault)
+      this.updateModelList(models)
+      const tier = fastTier(listed)
+      if (!tier || !listed) {
+        this.status = '当前连接或模型未提供 Fast 提速'
+        return
+      }
+      const enabled = previous ? isFastTier(previous.tier) : this.inheritedFast(listed.model, listed)
+      const next = action === 'status' ? enabled : action === 'toggle' ? !enabled : action === 'on'
+      if (action !== 'status') this.speed = { threadId, model: listed.model, tier: next ? tier : 'default', apiFast: listed.apiFast }
+      this.status = next ? 'Fast 已开启，可能消耗更多额度或产生额外费用' : 'Fast 已关闭'
+      if (next && listed.apiFast?.kind === 'model') {
+        const id = listed.apiFast.model
+        this.status = this.t(id.endsWith(':nitro') ? 'Fast 已开启，OpenRouter 可能更换推理服务商并增加费用' : this.status) + ' · ' + id
+      }
+    } catch (error: any) {
+      if (current()) {
+        this.warnAuthentication(error, backend)
+        this.status = this.t('读取模型失败：{0}', [this.t(error.message)])
+      }
+    } finally {
+      this.zone.run(() => {
+        this.modelSaving = false
+        if (!this.panelDestroyed) this.changeDetector?.detectChanges()
+      })
+    }
+  }
+
+  async runSlashCommand (command: string, args: string[] = []): Promise<void> {
     if (this.routingTask || this.connectionSelectionPending) return
     if (command === '/new' && this.busy && !this.turnId) {
       this.status = '正在启动回合，请稍后创建新会话'
@@ -1590,6 +1694,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.slashMenuOpen = false
     switch (command) {
       case '/model': await this.openModelPicker(true); break
+      case '/fast': await this.setFastMode(args); break
       case '/new': await this.newConversation(); break
       case '/resume':
         if (!this.historyOpen && !this.canBrowseHistory) this.status = '会话尚未连接，无法读取历史会话'
@@ -1611,7 +1716,10 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       case '/schedules': await this.openSchedules(); break
       case '/remember': this.onPromptChanged('/remember '); this.status = '用法：/remember 任务描述；任务完成后可设置 /task1 等流程别名'; break
       default: this.onPromptChanged(command); await this.send(); break
-      case '/help': this.status = '可用命令：/model、/new、/resume、/status、/workflows、/schedules、/remember 任务、/help'; break
+      case '/help':
+        this.status = this.t('可用命令：/model、/new、/resume、/status、/workflows、/schedules、/remember 任务、/help') +
+          ' · /fast [on|off|status]'
+        break
     }
   }
 
@@ -2207,6 +2315,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         else this.settings.tabToolThreads[this.cwd] = previousToolId
         throw error
       }
+      this.speed = undefined
       this.threadId = restoredId
       this.sessionRecoveryNotice = ''
       this.clearRoutingDebug()
@@ -2375,6 +2484,10 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     }
     if (text.startsWith('/')) {
       const [command, ...args] = text.split(/\s+/)
+      if (command.toLowerCase() === '/fast') {
+        await this.runSlashCommand('/fast', args)
+        return
+      }
       if (command.toLowerCase() === '/remember' && args.length) {
         if (this.busy || this.goalStatus === 'active') { this.status = '请先完成当前任务，再用 /remember 开始新流程'; return }
         if (!this.agents?.memory?.enabled) { this.status = '请先在设置中启用任务流程'; return }
@@ -2580,7 +2693,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         }
         attached?.check()
         const activeRoute = record || (priorGoalActive && this.taskRoute?.state !== 'cancelled_before_dispatch' ? this.taskRoute : undefined)
-        let execution = activeRoute ? this.executionSettings(activeRoute, routing, prepared?.admit) : await this.fixedExecutionSettings()
+        let execution = this.withSpeed(activeRoute ? this.executionSettings(activeRoute, routing, prepared?.admit) : await this.fixedExecutionSettings())
         if (attached) execution = { ...execution, checkRoutedDispatch: attached.check }
         attached?.check()
         if (!priorGoalActive) await this.codex.setGoal(this.threadId, text, budget > 0 && record ? budget - (record.classifierTokens ?? 0) : budget)
@@ -2672,7 +2785,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.outputCursor = output.cursor
       try {
         const route = this.taskRoute && ['submitted', 'execution_unknown', 'dispatch_pending'].includes(this.taskRoute.state) ? this.taskRoute : undefined
-        const execution = this.executionSettings(route)
+        const execution = this.withSpeed(this.executionSettings(route))
         if (debug) this.updateRoutingDebug(debug, { status: '正在提交回合…', target: this.routingDebugModel(execution) })
         this.turnTerminalSource = this.boundSource() ? undefined : terminalSource
         const startedTurnId = await this.codex.startTurn(this.threadId, text, this.cwd, execution, [output.message, this.agents?.memory?.enabled ? this.agents.memory.activeLibrary?.executionContext(this.threadId) : ''].filter(Boolean).join('\n\n'))
@@ -2742,6 +2855,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.historyNotice = ''
       this.sessionRecoveryNotice = ''
       this.latestTurnStatus = ''
+      this.speed = undefined
       this.threadId = newId
       this.taskRoute = undefined
       this.routingNotice = ''
@@ -2895,9 +3009,11 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
           const profileId = this.profileId
           const settings = { ...this.settings, model: this.settings.model, reasoningEffort: this.settings.reasoningEffort, cwd: this.cwd }
           const terminalSource = this.turnTerminalSource
+          const sourceTurn = p.turnId || this.turnId
+          const canBindTerminal = () => this.busy && !this.cancelledTurnId && this.threadId === owner &&
+            this.codex === backend && (!sourceTurn || !this.turnId || sourceTurn === this.turnId)
           const terminalContext = () => this.boundSource() ?? (
-            this.busy && !this.cancelledTurnId && this.turnTerminalSource === terminalSource &&
-            (!p.turnId || !this.turnId || p.turnId === this.turnId) ? terminalSource?.() : undefined
+            canBindTerminal() && this.turnTerminalSource === terminalSource ? terminalSource?.() : undefined
           )
           const call = async (name: string, args: any, fromRunner = false, signal = toolController.signal): Promise<any> => {
             if (this.threadId !== owner || backend !== this.codex || signal?.aborted) throw new Error('流程已停止或会话已切换')
@@ -2912,7 +3028,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
             try {
               if (signal?.aborted || this.threadId !== owner || this.codex !== backend) throw new Error('流程已停止或切换')
               if (token && this.workflowTmux?.token !== token) this.workflowTmux = { token, prefer: this.preferTmux }
-              const result = await this.tabTools.call(name, args, { owner, workspace: settings.cwd, logScope: JSON.stringify([backend.sessionSpace?.key || profileId || 'default', owner]), signal, sudoLease: this.sudoWorkflow, readOnly: settings.sandbox === 'read-only', terminalContext,
+              const result = await this.tabTools.call(name, args, { owner, workspace: settings.cwd, logScope: JSON.stringify([backend.sessionSpace?.key || profileId || 'default', owner]), signal, sudoLease: this.sudoWorkflow, readOnly: settings.sandbox === 'read-only', terminalContext, canBindTerminal,
                 terminalTaskScope: token ? JSON.stringify([owner, token]) : this.preferTmux ? JSON.stringify(['sidebar', backend.sessionSpace?.key || profileId || 'default', owner]) : undefined,
                 preferTmux: token ? this.workflowTmux?.prefer : this.preferTmux })
               if (memory?.enabled) library?.record(owner, token, name, args, result)

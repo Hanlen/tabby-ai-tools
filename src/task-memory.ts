@@ -85,7 +85,7 @@ export function redactMemory (value: string, limit = 4000): string {
     .slice(0, limit)
 }
 
-export const WORKFLOW_COMMANDS = ['model', 'new', 'resume', 'status', 'compact', 'workflows', 'schedules', 'remember', 'help']
+export const WORKFLOW_COMMANDS = ['model', 'fast', 'new', 'resume', 'status', 'compact', 'workflows', 'schedules', 'remember', 'help']
 export function normalizeAlias (value: string): string {
   const alias = value.trim().replace(/^\//, '').toLowerCase()
   if (!/^[a-z][a-z0-9_-]{0,47}$/.test(alias) || WORKFLOW_COMMANDS.includes(alias)) throw new Error('别名须以英文字母开头，只能包含字母、数字、下划线和短横线，且不能与内置命令重复')
@@ -93,7 +93,8 @@ export function normalizeAlias (value: string): string {
 }
 export function matchWorkflow (workflows: TaskWorkflow[], query: string, cwd: string): TaskWorkflow | undefined {
   const command = /^\/([a-z][a-z0-9_-]*)$/i.exec(query.trim())
-  return command ? workflows.find(w => w.enabled && w.cwd === cwd && w.alias === command[1].toLowerCase()) : undefined
+  const alias = command?.[1].toLowerCase()
+  return alias && !WORKFLOW_COMMANDS.includes(alias) ? workflows.find(w => w.enabled && w.cwd === cwd && w.alias === alias) : undefined
 }
 export function workflowNeedsSudo (workflow: TaskWorkflow): boolean {
   return /\bsudo\b/.test(workflowInstructions(workflow) + '\n' + workflow.steps.map(s => s.command).join('\n'))

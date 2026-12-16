@@ -29,6 +29,7 @@ const { normalizeApiProfile, PROVIDER_URLS, PROVIDER_ENV, PROVIDER_REGIONS } = r
 const { ApiToolLoopGuard } = require('../src/api-loop-guard.ts')
 const { apiUrl } = require('../src/api-transport.ts')
 const { discoverApiModels } = require('../src/api-models.ts')
+const { apiFastMode, apiSpeedForTurn, fastTier } = require('../src/model-speed.ts')
 const { AgentSecretsService } = require('../src/agent-secrets.service.ts')
 const { AgentBackendFactory } = require('../src/agent-backend.service.ts')
 const { CodexService } = require('../src/codex.service.ts')
@@ -2608,4 +2609,109 @@ test('composer pastes files inline, previews images and preserves plain text pas
   assert.deepEqual([...panel.selectedAttachmentIds], ['0'])
   assert.ok(panel.attachmentError)
   assert.equal(panel.attachmentBusy, false)
+})
+
+test('Fast fallbacks only recognize official endpoints and respect explicit exclusions', () => {
+  const apiFastTier = (profile, item) => fastTier({ apiFast: apiFastMode(profile, item, () => false) })
+  const openai = { provider: 'openai', baseUrl: PROVIDER_URLS.openai }
+  const claude = { provider: 'claude', baseUrl: PROVIDER_URLS.claude }
+  assert.equal(apiFastTier(openai, { id: 'gpt-6.3-astra' }), 'fast')
+  assert.equal(apiFastTier(openai, { id: 'gpt-6.3-astra', service_tiers: ['flex'] }), undefined)
+  assert.equal(apiFastTier({ ...openai, baseUrl: 'https://proxy.test/v1' }, { id: 'gpt-6.3-astra' }), undefined)
+  assert.equal(apiFastTier(claude, { id: 'claude-opus-5-5' }), 'fast')
+  assert.equal(apiFastTier(claude, { id: 'claude-opus-4-6' }), undefined)
+  assert.equal(apiFastTier({ ...openai, runtime: 'pi' }, { id: 'gpt-6.3-astra', service_tiers: ['fast'] }), 'fast')
+  const mode = (baseUrl, id, extra = {}) => apiFastMode({ provider: 'custom', baseUrl }, { id, ...extra }, () => false)
+  assert.deepEqual(mode('https://api.groq.com/openai/v1', 'test'), { kind: 'tier', value: 'performance', standard: 'on_demand' })
+  assert.equal(mode('https://api.groq.com/openai/v1', 'test', { service_tiers: [] }), undefined)
+  assert.equal(mode('https://api.groq.com.evil/openai/v1', 'test'), undefined)
+  assert.equal(mode('https://openrouter.ai/api/v1', 'provider/m:free'), undefined)
+  assert.equal(mode('https://openrouter.ai/api/v1', 'provider/m')?.model, 'provider/m:nitro')
+  assert.equal(mode(PROVIDER_URLS.deepseek, 'deepseek-v4-flash'), undefined)
+  assert.equal(mode(PROVIDER_URLS.glm, 'glm-5.3'), undefined)
+  assert.equal(mode(PROVIDER_URLS.kimi, 'kimi-k3-highspeed'), undefined)
+  assert.equal(mode('https://gateway.test', 'model', { serviceTiers: [{ id: 'ultrafast' }] }), undefined)
+  const speed = { turnSpeed: { tier: 'fast', threadId: 'one', model: 'm', apiFast: mode('https://api.groq.com/openai/v1', 'm') } }
+  assert.deepEqual(apiSpeedForTurn(speed, 'one', 'm'), { service_tier: 'performance' })
+  assert.equal(apiSpeedForTurn(speed, 'two', 'm'), undefined)
+  assert.equal(apiSpeedForTurn({ ...speed, decisionOnly: true }, 'one', 'm'), undefined)
+  speed.turnSpeed.tier = 'default'
+  assert.deepEqual(apiSpeedForTurn(speed, 'one', 'm'), { service_tier: 'on_demand' })
+})
+
+for (const [provider, metadata, tier, standardTier] of [
+  ['openai', { service_tiers: [{ id: 'priority' }] }, 'priority', 'default'],
+  ['custom', { supported_service_tiers: ['default', 'fast'] }, 'fast', 'default'],
+  ['deepseek', { serviceTiers: ['priority'] }, 'priority'],
+  ['glm', { service_tiers: ['fast', 'standard'] }, 'fast', 'standard'],
+  ['kimi', { supported_speeds: ['fast'] }, 'fast'],
+  ['kimi-coding', { service_tiers: ['performance', 'on_demand'] }, 'performance', 'on_demand'],
+  ['bailian-coding', { supported_service_tiers: ['priority'] }, 'priority'],
+  ['claude', { supported_speeds: ['standard', 'fast'] }, 'fast'],
+]) {
+  test(provider + ' /fast only sends the advertised wire parameter to the selected model', async t => {
+    const f = await fixture(t, provider, (req, res, round) => {
+      if (req.method === 'GET') {
+        assert.equal(req.path, '/v1/models')
+        res.end(JSON.stringify({ data: [{ id: 'test-model', ...metadata }] }))
+      } else reply(provider, res, round)
+    })
+    const config = { store: { codexAgent: { ...settings, apiProfiles: [f.profile] } } }
+    const panel = new CodexPanelComponent(config, f.agent, zone, {}, panelTools)
+    Object.assign(panel, { profileId: f.profile.id, loading: false, connected: true, threadId: f.id, cwd: '/workspace' })
+    panel.onPromptChanged('/fast on')
+    await panel.send()
+    assert.equal(panel.fastEnabled, true, panel.status)
+    assert.equal(f.requests.length, 1)
+    const send = async execution => {
+      const done = turnFinished(f.agent)
+      await f.agent.startTurn(f.id, 'Task', '/workspace', execution)
+      assert.equal((await done).status, 'completed')
+      return f.requests.at(-1).body
+    }
+    const execution = panel.withSpeed(panel.settings)
+    const body = await send(execution)
+    assert.equal(body.speed, metadata.supported_speeds ? 'fast' : undefined)
+    assert.equal(body.service_tier, metadata.supported_speeds ? undefined : tier)
+    const other = await send({ ...execution, routedModel: { model: 'plain', reasoningEffort: '' } })
+    assert.equal(other.speed, undefined)
+    assert.equal(other.service_tier, undefined)
+    panel.onPromptChanged('/fast off')
+    await panel.send()
+    const standard = await send(panel.withSpeed(panel.settings))
+    assert.equal(standard.service_tier, standardTier)
+    assert.equal(standard.speed, undefined)
+    assert.equal(f.profile.turnSpeed, undefined)
+    assert.equal(f.requests.length, 4)
+  })
+}
+
+test('/fast matches the exact highspeed sibling across pages and leaves the saved model and thinking unchanged', async t => {
+  const model = 'kimi-k3.1-pro'
+  const f = await fixture(t, 'kimi', (req, res, round) => {
+    if (req.method !== 'GET') return reply('kimi', res, round)
+    res.end(JSON.stringify(req.path.includes('after_id=') ? { data: [{ id: model + '-highspeed' }, { id: 'glm-5.3-flash' }] }
+      : { data: [{ id: 'glm-5.3' }, { id: model }], has_more: true }))
+  }, { model, thinking: 'enabled' })
+  const panel = new CodexPanelComponent({ store: { codexAgent: { ...settings, apiProfiles: [f.profile] } } }, f.agent, zone, {}, panelTools)
+  Object.assign(panel, { profileId: f.profile.id, loading: false, connected: true, threadId: f.id, cwd: '/workspace' })
+  for (const command of ['/fast on', '/fast status', '/fast off']) {
+    panel.onPromptChanged(command)
+    await panel.send()
+    const enabled = command !== '/fast off'
+    assert.equal(panel.fastEnabled, enabled, panel.status)
+    assert.equal(panel.models.filter(fastTier).length, 1)
+    if (enabled) assert.match(panel.status, /kimi-k3\.1-pro-highspeed/)
+    if (command === '/fast status') continue
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'Task', '/workspace', panel.withSpeed(panel.settings))
+    assert.equal((await done).status, 'completed')
+    const body = f.requests.at(-1).body
+    assert.equal(body.model, enabled ? model + '-highspeed' : model)
+    assert.equal(body.thinking, undefined)
+    assert.equal(body.service_tier, undefined)
+    assert.equal(body.speed, undefined)
+    assert.equal(f.profile.model, model)
+  }
+  assert.equal(f.requests.filter(req => req.method === 'POST').length, 2)
 })

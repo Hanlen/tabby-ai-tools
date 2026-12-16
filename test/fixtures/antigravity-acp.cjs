@@ -22,6 +22,7 @@ if (scenario.noSkipFlag && captured.args.includes('--dangerously-skip-permission
 const send = msg => process.stdout.write(JSON.stringify(msg) + '\n')
 
 let sessionCounter = 0
+let speed = 'standard'
 let currentModel = 'gemini-default'
 let currentEffort = 'medium'
 let tabbyMcp = null
@@ -35,6 +36,7 @@ const sessionOptions = () => ({
     ],
   },
   configOptions: [
+    ...(scenario.speed ? [{ id: 'speed', type: 'select', currentValue: speed, options: [{ value: 'standard' }, { value: 'fast' }] }] : []),
     { id: 'model', type: 'select', category: 'model', currentValue: currentModel, options: [{ value: 'gemini-default', name: 'Default' }, { value: 'gemini-3-pro', name: 'Gemini 3 Pro' }, ...(scenario.extraModel ? [{ value: scenario.extraModel, name: scenario.extraModel }] : [])] },
     { id: 'thought_level', type: 'select', category: 'thought_level', currentValue: currentEffort, options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
   ],
@@ -111,6 +113,7 @@ rl.on('line', async line => {
     }
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: scenario.wrongResumeId || msg.params.sessionId, ...sessionOptions() } })
   } else if (msg.method === 'session/set_config_option') {
+    if (msg.params.configId === 'speed' && !scenario.rejectSpeed) speed = msg.params.value
     if (msg.params.configId === 'model') {
       if (msg.params.value === 'gemini-3-pro' || msg.params.value === 'gemini-3-pro-high') currentModel = 'gemini-3-pro'
       if (msg.params.value === 'gemini-3-pro-high') currentEffort = 'high'

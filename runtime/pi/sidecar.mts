@@ -1,9 +1,9 @@
 import { createInterface } from 'node:readline'
 import { mkdir, chmod } from 'node:fs/promises'
 import path from 'node:path'
-import { createAssistantMessageEventStream, type AssistantMessage, type ImageContent } from '@earendil-works/pi-ai'
+import { createAssistantMessageEventStream, getSupportedThinkingLevels, type AssistantMessage, type ImageContent } from '@earendil-works/pi-ai'
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession } from '@earendil-works/pi-coding-agent'
-import { providerPayload } from './provider.mjs'
+import { applySpeed, providerPayload } from './provider.mjs'
 import { resolveConnection, createRuntime, catalogDTO } from './resolver.mjs'
 
 process.umask(0o077)
@@ -52,6 +52,18 @@ async function run (input: any) {
   const { runtime, model, thinkingLevel } = await resolveConnection(profile, input.key || '')
   if (input.operation === 'validate') {
     send({ type: 'done', status: 'Local configuration and credential selection checked; account access unverified', model: { id: model.id, api: model.api } }); finish(); return
+  }
+  const speed = input.classificationOnly || input.compact ? undefined : input.speed
+  if (speed?.model && profile.piConnection?.mode === 'native') {
+    // Keep the stored model identity while respecting the variant's smaller context limit.
+    const variant = runtime.getModel(model.provider, speed.model)
+    if (variant) {
+      if (variant.api !== model.api || variant.baseUrl !== model.baseUrl || profile.maxOutputTokens > variant.maxTokens ||
+          (thinkingLevel && !getSupportedThinkingLevels(variant).includes(thinkingLevel))) {
+        throw new Error('Fast is unavailable with this Pi model configuration.')
+      }
+      model.contextWindow = Math.min(model.contextWindow, variant.contextWindow)
+    }
   }
   const settings = SettingsManager.inMemory({ cacheWarming: 'off',
     // The packaged runtime has no Pi image-resize worker. Forward the verified
@@ -131,9 +143,13 @@ async function run (input: any) {
         }
         if (input.budget && tokens >= input.budget) throw new Error('Goal token budget exhausted')
         if (++requests > (input.classificationOnly ? 1 : 100)) throw new Error('Pi request safety limit reached')
+        const requestSpeed = selected.id === model.id && selected.provider === model.provider ? speed : undefined
         const source = await stream(selected, context, { ...options, maxRetries: 0, maxTokens: profile.maxOutputTokens,
           identity: { userAgent: { custom: 'tabby-ai-tools (Pi SDK)' }, attribution: null },
-          ...(!profile.piConnection ? { onPayload: (payload: unknown) => providerPayload(profile, payload) } : {}),
+          ...(!profile.piConnection || requestSpeed ? { onPayload: (payload: unknown) => {
+            const body = profile.piConnection ? payload : providerPayload(profile, payload)
+            return requestSpeed ? applySpeed(body, selected, requestSpeed) : body
+          } } : {}),
           ...(!input.key ? { headers: { ...options?.headers, Authorization: null } } : {}) })
         for await (const event of source) {
           if (event.type === 'done' || event.type === 'error') {

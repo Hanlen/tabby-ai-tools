@@ -8,6 +8,7 @@ import { TAB_TOOLS } from './tab-tools'
 import type { CodexModel, SessionPage } from './codex.service'
 import { apiHistoryTurns, sessionContext, portableMessages } from './agent-context'
 import { compactionBoundary, contextHash, estimatedApiInput, projectApiContext } from './api-context'
+import { apiSpeedForTurn } from './model-speed'
 import { discoverApiModels } from './api-models'
 import { ApiToolLoopGuard, ToolLoopEvidence } from './api-loop-guard'
 import { TABBY_MUTATIONS } from './tabby-operations'
@@ -406,7 +407,7 @@ export class ApiAgent extends EventEmitter implements AgentBackend {
   protected async createAdapter (_session: ApiSession, _settings: AgentSettings, _call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>): Promise<ApiProviderAdapter> {
     const { routedModel } = _settings
     const profile = routedModel ? { ...this.profile, model: routedModel.model, reasoningEffort: routedModel.reasoningEffort } : this.profile
-    return new ApiProviderAdapter(profile, await this.getKey(), _session.id)
+    return new ApiProviderAdapter(profile, await this.getKey(), _session.id, apiSpeedForTurn(_settings, _session.id, profile.model))
   }
 
   private async run (session: ApiSession, job: RunningTurn, settings: AgentSettings): Promise<void> {

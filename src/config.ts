@@ -17,6 +17,7 @@ export interface AgentSettings {
   decisionOnly?: boolean
   taskRouting?: TaskRoutingPolicy
   /** Per-turn overlay. Never saved as connection configuration. */
+  turnSpeed?: { threadId: string; model: string; tier: import('./model-speed').TurnSpeed; apiFast?: import('./model-speed').ApiFast }
   routedModel?: TaskRouteTarget
   routedSignal?: AbortSignal
   checkRoutedDispatch?: () => void

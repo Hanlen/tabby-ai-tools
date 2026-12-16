@@ -24,6 +24,7 @@ import { createHash, randomBytes } from 'crypto'
 import { mcpSftpTransfer, mcpSshExec } from './mcp-ssh'
 import { TerminalCommandNotices } from './terminal-command-notices'
 import { idleHopPrompt } from './terminal-hop'
+import { isSSHClient, localSSH } from './local-ssh'
 import { TerminalTaskViews } from './terminal-task-views'
 import { TerminalTabLockBadges } from './terminal-tab-lock-badges'
 import { TerminalTasks, TerminalTaskObservation, TerminalTaskSSH } from './terminal-tasks'
@@ -48,8 +49,9 @@ export interface TabToolContext {
   recheckingInput?: boolean
   /** A fresh shell-integration prompt is required in this exact session. */
   verifiedShell?: BaseTerminalTabComponent<any>['session']
-  /** Sidebar scope. Returning no pane still limits reads to this task's output. */
+  /** Default pane for this turn. Only the sidebar grants per-read binding. */
   terminalContext?: () => BaseTerminalTabComponent<any> | undefined
+  canBindTerminal?: () => boolean
 }
 
 interface TaskOutput {
@@ -76,7 +78,13 @@ function profileTarget (tab: BaseTerminalTabComponent<any>): unknown[] {
   return [profile?.type, profile?.id, options.host, options.port, options.user || options.username]
 }
 
-const isSSHClient = (command: string) => /^(?:.*[/\\])?ssh(?:\.exe)?(?:\s|$)/i.test(command)
+type SSHHop = string | RemoteProcessIdentity
+
+function sameSSHClient (left: SSHHop, right?: SSHHop | null): boolean {
+  if (typeof left === 'string') return left === right
+  return !!right && typeof right !== 'string' && left.pid === right.pid && left.tty === right.tty &&
+    left.started === right.started && left.executable === right.executable
+}
 
 interface ControlState extends ControlledTab {
   tab: BaseTerminalTabComponent<any>
@@ -91,6 +99,7 @@ interface ControlState extends ControlledTab {
   automaticCompletion: boolean
   subscriptions: Subscription
   hopMarker?: string
+  localHop?: string
   hopReceipt?: (output: string) => void
   expectedProcess?: string
   remoteProcess?: RemoteProcessIdentity
@@ -116,6 +125,7 @@ export class TabbyTabToolsService implements OnDestroy {
     needsRead?: boolean
     observation?: string
   }>()
+  private observedHops = new WeakMap<BaseTerminalTabComponent<any>, { session: TerminalTarget['session']; owner: string; hop: SSHHop }>()
   private hopSnapshots = new WeakMap<BaseTerminalTabComponent<any>, { session: any; owner: string; cursor: number }>()
   private terminalSnapshots = new WeakMap<BaseTerminalTabComponent<any>, { owner: string; scope?: string; target: TerminalTarget }>()
   private hopExits = new WeakMap<BaseTerminalTabComponent<any>, { session: any; owner: string; code: number }>()
@@ -283,11 +293,14 @@ export class TabbyTabToolsService implements OnDestroy {
   }
 
   releaseOwner (owner: string): void {
+    void this.terminalTasks?.releaseOwner(owner)
     for (const [key, capture] of this.captures) if (capture.owner === owner) { this.logs?.finish(capture.logId); this.captures.delete(key) }
     this.stopSudoLeases(owner)
     for (const state of Array.from(this.controlled.values())) if (state.owner === owner) this.release(state.tab)
     for (const tab of this.tracked) {
       if (this.terminalSnapshots.get(tab)?.owner === owner) this.terminalSnapshots.delete(tab)
+      if (this.hopSnapshots.get(tab)?.owner === owner) this.hopSnapshots.delete(tab)
+      if (this.observedHops.get(tab)?.owner === owner) this.observedHops.delete(tab)
       const output = this.taskOutputs.get(tab)
       if (output && output.owner === owner) this.taskOutputs.delete(tab)
     }
@@ -463,7 +476,9 @@ export class TabbyTabToolsService implements OnDestroy {
     if (!state || state.owner !== owner) throw new Error('Interactive input requires a process owned by this task; launch it or use attach_process first')
     if (state.directTarget) throw new Error('Use terminal_input with a fresh read_tab snapshot for this terminal')
     if (state.expectedProcess) {
-      if (state.remoteProcess) {
+      if (state.localHop) {
+        if (await localSSH(state.session) !== state.localHop) throw new Error('The SSH destination changed. No input was sent.')
+      } else if (state.remoteProcess) {
         const identity = await this.remoteProcess(tab, state.expectedProcess, state.remoteProcess)
         checkStopped()
         if (!identity) throw new Error('Remote foreground process identity could not be revalidated; input was not sent. Read the terminal and retry inspection, or release control.')
@@ -656,7 +671,7 @@ export class TabbyTabToolsService implements OnDestroy {
 
   private taskPorts (context: TabToolContext) {
     if (!this.terminalTasks || !context.workspace) throw new Error('Terminal tasks require an active workspace')
-    return { workspace: context.workspace, runId: context.scheduledRunId, signal: context.signal,
+    return { workspace: context.workspace, owner: context.owner, runId: context.scheduledRunId, signal: context.signal,
       ssh: (tabId?: string, expected?: Omit<TerminalTaskSSH, 'target'>) => this.taskSSH(context.owner, tabId, expected) }
   }
 
@@ -711,28 +726,34 @@ export class TabbyTabToolsService implements OnDestroy {
     })
   }
 
-  private async nestedSSH (tab: BaseTerminalTabComponent<any>, context: TabToolContext, cached = false): Promise<RemoteProcessIdentity | true | undefined> {
-    if (tab.profile?.type === 'local') {
-      const children = await this.processes(tab)
-      if (children?.length === 1 && isSSHClient(children[0])) return true
-    } else if (tab.profile?.type === 'ssh') {
+  // undefined means no hop. null means the native SSH channel could not
+  // establish a direct shell or a nested client. Never restore a detached
+  // route on that evidence, even when recovery finds it later on disk.
+  private async nestedSSH (tab: BaseTerminalTabComponent<any>, context: TabToolContext): Promise<SSHHop | undefined | null> {
+    if (tab.profile?.type === 'local') return localSSH(tab.session)
+    if (tab.profile?.type === 'ssh') {
       const ssh = this.taskSSH(context.owner, this.id(tab))
       if (ssh && await this.terminalTasks!.directSSHShell(ssh, context.signal)) return undefined
-      const nested = await this.remoteProcess(tab, 'ssh')
-      if (nested) return nested
-      if (cached && !this.routedTasks.get(tab)?.existing) {
-        throw new Error('The current SSH destination is unknown. Inspect the saved task by ID. Do not send new commands to the jump host.')
-      }
+      return this.remoteProcess(tab, 'ssh')
     }
     return undefined
   }
 
-  private async launchNested (tab: BaseTerminalTabComponent<any>, hop: RemoteProcessIdentity | true, args: any, context: TabToolContext): Promise<any> {
+  private checkDestination (tab: BaseTerminalTabComponent<any>, context: TabToolContext, hop?: SSHHop | null): void {
+    const observed = this.observedHops.get(tab)
+    if (observed?.owner === context.owner && (observed.session !== tab.session || !sameSSHClient(observed.hop, hop))) {
+      throw new Error('The SSH destination changed. Read a fresh snapshot of the selected terminal before continuing.')
+    }
+  }
+
+  private async launchNested (tab: BaseTerminalTabComponent<any>, hop: SSHHop, args: any, context: TabToolContext): Promise<any> {
     const session = tab.session
     const snapshot = this.hopSnapshots.get(tab)
-    const valid = () => session?.open && session === tab.session && !this.controlled.has(tab) && !this.alternateScreen(tab) &&
-      !context.signal?.aborted && (this.sshPrompts.get(tab) === session || snapshot && snapshot === this.hopSnapshots.get(tab) &&
-        snapshot.session === session && snapshot.owner === context.owner && snapshot.cursor === this.output.cursor(tab) && idleHopPrompt(tab))
+    const terminal = this.terminalTarget(tab)
+    const valid = () => this.tracked.has(tab) && this.sameTerminal(tab, terminal) && !this.controlled.has(tab) &&
+      !this.alternateScreen(tab) && !context.signal?.aborted && context.canBindTerminal?.() !== false &&
+      (this.sshPrompts.get(tab) === session || snapshot && snapshot === this.hopSnapshots.get(tab) && snapshot.session === session &&
+        snapshot.owner === context.owner && snapshot.cursor === this.output.cursor(tab) && idleHopPrompt(tab))
     if (!session) throw new Error('The nested SSH terminal has closed')
     if (context.sudoLease) throw new Error('Verify sudo in the final SSH terminal before resuming this workflow')
     const tabId = this.id(tab)
@@ -742,8 +763,8 @@ export class TabbyTabToolsService implements OnDestroy {
         if (!valid()) throw new Error('Nested SSH is active. Read a fresh read_tab snapshot of the selected idle shell before submitting. Do not run on the jump host.')
       },
       launchInPane: async (line, instance) => {
-        const sameHop = hop === true ? await this.nestedSSH(tab, context) : await this.remoteProcess(tab, 'ssh', hop)
-        if (!sameHop || !valid()) throw new Error('The nested SSH terminal changed before dispatch. No input was sent.')
+        const current = typeof hop === 'string' ? await localSSH(session) : await this.remoteProcess(tab, 'ssh', hop)
+        if (!sameSSHClient(hop, current) || !valid()) throw new Error('The nested SSH terminal changed before dispatch. No input was sent.')
         const target = tab.topmostParent || tab
         if (this.app.activeTab !== target) this.app.selectTab(target)
         if (target instanceof SplitTabComponent) target.focus(tab)
@@ -751,7 +772,9 @@ export class TabbyTabToolsService implements OnDestroy {
         const state = this.lock(tab, context.owner, args.command.slice(0, 120))
         state.automaticCompletion = false
         state.expectedProcess = 'ssh'
-        state.remoteProcess = hop === true ? undefined : hop
+        if (typeof hop === 'string') state.localHop = hop
+        else state.remoteProcess = hop
+        this.observedHops.set(tab, { owner: context.owner, session, hop })
         state.hopMarker = instance
         return new Promise((resolve, reject) => {
           const timer = setTimeout(() => { state.hopReceipt = undefined; resolve(undefined) }, 5000)
@@ -782,7 +805,10 @@ export class TabbyTabToolsService implements OnDestroy {
     const named = args?.tabId ? this.find(args.tabId) : undefined
     const active = this.app.activeTab
     const selected = named || context.terminalContext?.() || (active instanceof SplitTabComponent ? active.getFocusedTab() : active)
-    // Omitted target has always meant local. An SSH target must be explicit.
+    // Omission cannot authorize a new local task on behalf of an SSH tab.
+    if (!named && selected instanceof BaseTerminalTabComponent && selected.profile?.type === 'ssh') {
+      throw new Error('This terminal is connected through SSH. Verify the final destination and provide its explicit tabId.')
+    }
     const tab = selected instanceof BaseTerminalTabComponent && (named || selected.profile?.type === 'local') ? selected : undefined
     if (named && !tab) throw new Error('Select a terminal tab for this task')
     const prefer = context.preferTmux !== false
@@ -813,17 +839,19 @@ export class TabbyTabToolsService implements OnDestroy {
       return { ...task, ...(await dispatch(probe)), state: 'shell', execution: 'shell', reason }
     }
     if (!prefer) return fallback('tmux preference is off')
+    const hop = await this.nestedSSH(tab, context)
+    if (session !== tab.session) throw new Error('The terminal changed while checking the SSH destination')
+    this.checkDestination(tab, context, hop)
+    if (hop && !named) throw new Error('This terminal is connected through SSH. Verify the final destination and provide its explicit tabId.')
+    if (hop) return this.launchNested(tab, hop, args, context)
     if (tab.profile?.type !== 'local' && tab.profile?.type !== 'ssh' || process.platform === 'win32' && tab.profile?.type === 'local') {
       return fallback('tmux is unavailable for this terminal')
     }
-    const hop = await this.nestedSSH(tab, context)
-    if (hop && !named) throw new Error('This terminal is connected through SSH. Verify the final destination and provide its explicit tabId.')
-    if (hop) return this.launchNested(tab, hop, args, context)
     const probe = await this.probeTaskShell(tab, context, args.cwd)
     if (!probe.available) return fallback('tmux is unavailable on the target host', probe)
     if (probe.existing && args.cwd && path.posix.resolve(args.cwd) !== probe.cwd) throw new Error('Select the requested working directory in the tmux pane before sending the command')
     const targetArgs = { ...args, tabId: tab.profile?.type === 'ssh' ? tabId : undefined, cwd: args.cwd ?? probe.cwd }
-    const task = await this.terminalTasks!.call('terminal_task_start', targetArgs, { ...ports, reuseFinished: true, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
+    const task = await this.terminalTasks!.call('terminal_task_start', targetArgs, { ...ports, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
     if (task.state === 'started') this.foregroundTask(ports.workspace, task, args.command, tab)
     if (task.state !== 'reused') return { ...task, execution: 'tmux' }
     const sent = await this.holdTaskPane(tab, session, context, () =>
@@ -841,8 +869,9 @@ export class TabbyTabToolsService implements OnDestroy {
     if (!this.terminalTasks || !context.workspace || this.routedTasks.get(tab)?.fingerprint === fingerprint ||
         !tab.session?.open || this.controlled.has(tab) || this.routingTabs.has(tab)) return
     const session = tab.session
-    const id = (context.scheduledRunId || 'manual') + '/route-' + fingerprint.slice(0, 32)
-    if (!await this.terminalTasks.savedRoute(context.workspace, id, fingerprint)) return
+    const primary = (context.scheduledRunId || 'manual') + '/route-' + fingerprint.slice(0, 32)
+    const id = await this.terminalTasks.savedRoute(context.workspace, primary, fingerprint)
+    if (!id) return
     if (this.routedTasks.get(tab)?.fingerprint === fingerprint) return
     if (tab.session !== session || !session.open || this.controlled.has(tab) || this.routingTabs.has(tab)) {
       throw new Error('Terminal changed while recovering its tmux task')
@@ -879,12 +908,19 @@ export class TabbyTabToolsService implements OnDestroy {
         this.checkTaskPrompt(tab, session)
         return { ...(await normal(probe)), execution: 'shell', executionReason: reason }
       }
+      let nextKey: string | undefined
       if (route?.fingerprint === routeFingerprint) {
         if (route.session !== session) throw new Error('The terminal changed. Inspect the saved tmux task before continuing.')
         route.observation = undefined
         const sent = await submit(route.id, route.existing)
-        this.foregroundTask(ports.workspace, { id: route.id, title: tab.title }, args.text, tab, undefined, !!route.existing)
-        return { ...sent, tabId, submitted: true, execution: route.existing ? 'existing_tmux' : 'tmux', taskId: route.id }
+        if (sent.state !== 'closed') {
+          this.foregroundTask(ports.workspace, { id: route.id, title: tab.title }, args.text, tab, undefined, !!route.existing)
+          return { ...sent, tabId, submitted: true, execution: route.existing ? 'existing_tmux' : 'tmux', taskId: route.id }
+        }
+        // Only a confirmed retirement permits a new reservation. Missing or
+        // ambiguous launches still fail above without dispatching anything.
+        const [, base, index] = /\/(route-[a-f0-9]{32})(?:-(\d+))?$/.exec(route.id)!
+        nextKey = base + '-' + (Number(index || 0) + 1)
       }
       if (context.preferTmux === false) return originalShell(undefined, 'tmux preference is off')
       if (tab.profile?.type !== 'local' && tab.profile?.type !== 'ssh' || process.platform === 'win32' && tab.profile?.type === 'local') {
@@ -893,11 +929,11 @@ export class TabbyTabToolsService implements OnDestroy {
       const probe = await this.probeTaskShell(tab, context)
       if (!probe.available) return originalShell(probe, 'tmux is unavailable on the target host')
       const primary = 'route-' + routeFingerprint.slice(0, 32)
-      const inUse = [...this.tracked].some(other => other !== tab && this.routedTasks.get(other)?.id === (context.scheduledRunId || 'manual') + '/' + primary)
-      const key = inUse ? 'route-' + randomBytes(16).toString('hex') : primary
+      const inUse = [...this.tracked].some(other => other !== tab && this.routedTasks.get(other)?.fingerprint === routeFingerprint)
+      const key = nextKey || (inUse ? 'route-' + randomBytes(16).toString('hex') : primary)
       const shell = probe.shell ? "'" + probe.shell.replace(/'/g, "'\\''") + "'" : '/bin/sh'
       const task = await this.terminalTasks!.call('terminal_task_start', { key, title: `Task in ${tab.title}`.slice(0, 120), command: `exec ${shell} -i`,
-        cwd: probe.cwd, tabId: tab.profile?.type === 'ssh' ? tabId : undefined }, { ...ports, reuseFinished: true, routeFingerprint, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
+        cwd: probe.cwd, tabId: tab.profile?.type === 'ssh' ? tabId : undefined }, { ...ports, routeFingerprint, expectedHost: probe.hostIdentity, existing: probe.existing, tmuxExecutable: probe.tmux })
       if (task.state !== 'started' && task.state !== 'reused') throw new Error(`The tmux task ${task.id} is already reserved. Inspect its progress before continuing.`)
       this.routedTasks.set(tab, { fingerprint: routeFingerprint, id: task.id, session, existing: probe.existing })
       const sent = await submit(task.id, probe.existing, true)
@@ -960,7 +996,19 @@ export class TabbyTabToolsService implements OnDestroy {
     this.capture(tab, context)
   }
 
-  private readAccess (tab: BaseTerminalTabComponent<any>, context?: TabToolContext): TaskOutput | false | undefined {
+  private canBind (tab: BaseTerminalTabComponent<any>, context?: TabToolContext): boolean {
+    const state = this.controlled.get(tab)
+    return !!context?.canBindTerminal?.() && (!state || state.owner === context.owner) &&
+      this.output.isCurrent(tab, this.output.streamId(tab))
+  }
+
+  // An explicit sidebar read binds only that request to the live pane. Log
+  // capture deliberately uses the original scope, never this temporary grant.
+  private readAccess (tab: BaseTerminalTabComponent<any>, context?: TabToolContext, binding?: TerminalTarget): TaskOutput | false | undefined {
+    if (binding) {
+      if (!this.canBind(tab, context) || !this.sameTerminal(tab, binding)) throw new Error('Terminal output access changed during observation')
+      return undefined
+    }
     if (!context?.terminalContext || context.terminalContext() === tab) return undefined
     const access = this.taskOutputs.get(tab)
     return access && access.owner === context.owner && access.scope === (context.logScope || context.owner) && access.session === tab.session &&
@@ -969,6 +1017,7 @@ export class TabbyTabToolsService implements OnDestroy {
 
   private outputScope (tab: BaseTerminalTabComponent<any>, context: TabToolContext): string {
     const access = this.readAccess(tab, context)
+    if (access !== undefined && this.canBind(tab, context)) return 'on_demand'
     return access === false ? 'metadata' : access ? 'task' : 'bound'
   }
 
@@ -988,7 +1037,7 @@ export class TabbyTabToolsService implements OnDestroy {
     return logId
   }
 
-  private async readStream (tab: BaseTerminalTabComponent<any>, args: any, context?: TabToolContext, access?: TaskOutput): Promise<any> {
+  private async readStream (tab: BaseTerminalTabComponent<any>, args: any, context?: TabToolContext, access?: TaskOutput, binding?: TerminalTarget): Promise<any> {
     const startedAt = Date.now()
     const scope = context?.logScope || context?.owner
     if (!scope) throw new Error('Delta reads require an active session')
@@ -1004,7 +1053,7 @@ export class TabbyTabToolsService implements OnDestroy {
     let reason = 'immediate'
     if (args.cursor && access?.end === undefined && !this.output.readSince(tab, start, max).text && wait) reason = await this.waitStream(tab, start, wait, mode, context?.signal, baselineRevision, access)
     if (session !== tab.session || stream !== this.output.streamId(tab)) throw new Error('cursor_session_changed: read the current terminal again')
-    if (this.readAccess(tab, context) !== access) throw new Error('Terminal output access changed during observation')
+    if (this.readAccess(tab, context, binding) !== access) throw new Error('Terminal output access changed during observation')
     const logId = this.capture(tab, context)
     if (this.output.isSuppressed(tab)) return { tabId: args.tabId, text: '[Attachment payload omitted]', wakeReason: reason }
     const end = access?.end ?? this.output.cursor(tab)
@@ -1326,32 +1375,47 @@ export class TabbyTabToolsService implements OnDestroy {
       }
       if (direct) throw new Error('Direct terminal input owns this tab. Verify the result and release_tab before starting a command.')
     }
+    const binding = name === 'read_tab' && tab instanceof BaseTerminalTabComponent &&
+      context?.terminalContext && context.terminalContext() !== tab && this.canBind(tab, context)
+      ? this.terminalTarget(tab) : undefined
     const liveTerminal = direct || name === 'read_tab' && args.mode === 'terminal'
     const fingerprint = !liveTerminal && context?.terminalTaskScope && context.workspace && tab instanceof BaseTerminalTabComponent
       ? this.routeFingerprint(tab, context) : undefined
-    if (fingerprint && context && tab instanceof BaseTerminalTabComponent && ['send_input', 'send_keys', 'read_tab'].includes(name)) {
-      await this.restoreTaskRoute(tab, context, fingerprint)
-      checkStopped()
-    }
-    let candidateRoute = !liveTerminal && tab instanceof BaseTerminalTabComponent ? this.routedTasks.get(tab) : undefined
     const command = name === 'send_input' && args.submit === true && args.mode !== 'stdin'
     const ownedHop = tab instanceof BaseTerminalTabComponent && this.controlled.get(tab)?.hopMarker
-    if (ownedHop) {
-      if (command) throw new Error('The nested SSH command still owns the terminal. Read it and use stdin to respond.')
-      candidateRoute = undefined
-    }
-    if (fingerprint && context && context.preferTmux !== false && tab instanceof BaseTerminalTabComponent &&
-        !ownedHop && (command || candidateRoute && ['read_tab', 'send_keys', 'send_input'].includes(name))) {
+    if (ownedHop && command) throw new Error('The nested SSH command still owns the terminal. Read it and use stdin to respond.')
+    let candidateRoute = !liveTerminal && !ownedHop && tab instanceof BaseTerminalTabComponent ? this.routedTasks.get(tab) : undefined
+    let hop: SSHHop | undefined | null
+    if (fingerprint && context && tab instanceof BaseTerminalTabComponent && !ownedHop && ['send_input', 'send_keys', 'read_tab'].includes(name)) {
       const session = tab.session
-      const hop = await this.nestedSSH(tab, context, !!candidateRoute)
-      checkStopped()
-      if (session !== tab.session) throw new Error('The terminal changed while checking the SSH destination')
+      // An outer profile may name a saved shell (or several identical tabs).
+      // Establish the live destination before resolving that profile's task.
+      if (context.preferTmux !== false) {
+        try {
+          hop = await this.nestedSSH(tab, context)
+        } catch (error) {
+          if (name !== 'read_tab') throw error
+          // Process inspection may be unavailable. Keep the live screen readable.
+          hop = null
+        }
+        checkStopped()
+        if (session !== tab.session) throw new Error('The terminal changed while checking the SSH destination')
+        if (name !== 'read_tab') this.checkDestination(tab, context, hop)
+      }
       if (hop) {
         candidateRoute = undefined
         if (command) {
           if (args.mode && args.mode !== 'command') throw new Error('Unknown input mode')
           return this.launchNested(tab, hop, { key: 'hop-' + randomBytes(16).toString('hex'),
             title: `SSH · ${tab.title}`.slice(0, 120), command: args.text }, context)
+        }
+      } else {
+        await this.restoreTaskRoute(tab, context, fingerprint)
+        checkStopped()
+        candidateRoute = this.routedTasks.get(tab)
+        if (hop === null && candidateRoute?.fingerprint === fingerprint && !candidateRoute?.existing) {
+          if (name !== 'read_tab') throw new Error('The current SSH destination is unknown. Inspect the saved task by ID before continuing.')
+          candidateRoute = undefined
         }
       }
     }
@@ -1368,11 +1432,11 @@ export class TabbyTabToolsService implements OnDestroy {
       if (!['snapshot', 'terminal', 'delta', undefined].includes(args.mode)) throw new Error('Invalid read mode')
       if (current instanceof BaseTerminalTabComponent) {
         readSession = current.session
-        access = this.readAccess(current, context)
+        access = this.readAccess(current, context, binding)
         if (access !== false) this.capture(current, context)
         if (args.mode === 'delta') {
-          if (access === false) throw new Error('Terminal output is unavailable in this turn. The sidebar reads the pane selected when the turn began and output from commands run by this task.')
-          return this.readStream(current, { ...args, waitMs }, context, access)
+          if (access === false) throw new Error('Terminal output is unavailable. Check the current session and input owner with list_tabs.')
+          return this.readStream(current, { ...args, waitMs }, context, access, binding)
         }
         if (args.cursor || args.maxChars !== undefined) throw new Error('cursor/maxChars require delta mode')
         const canWait = access !== false && access?.end === undefined
@@ -1414,12 +1478,21 @@ export class TabbyTabToolsService implements OnDestroy {
             await new Promise(resolve => setTimeout(resolve, 125))
           } while (!context.signal?.aborted)
           checkStopped()
+          if (current?.state === 'missing' && current.closed) {
+            if (binding) this.readAccess(tab, context, binding)
+            // Explicitly discarded results have no output left to inspect.
+            route.needsRead = false
+            this.observedHops.delete(tab)
+            return { tabId: args.tabId, title: tab.title, commandState: 'ended', taskId: id, text: '', closed: true }
+          }
           if (!current || current.state !== 'running' && current.state !== 'exited' || current.commandOwner !== id) {
             throw new Error(`The saved tmux task ${id} is unavailable. The original command may have run; inspect its record.`)
           }
           const server = await this.serverIdentity(tab)
+          if (binding) this.readAccess(tab, context, binding)
           if (tab.session !== route.session || !tab.session?.open) throw new Error('Terminal changed while inspecting the recovered task')
           route.needsRead = false
+          this.observedHops.delete(tab)
           route.observation = current.observation
           return { tabId: args.tabId, title: tab.title, server: { ...server, cwd: current.paneCwd || current.cwd }, controlledByAI: true,
             text: current.output, commandState: current.state === 'exited' ? 'ended' : current.pending && current.commandExit === undefined ? 'running' : 'prompt',
@@ -1509,7 +1582,7 @@ export class TabbyTabToolsService implements OnDestroy {
         const [server, runningProcesses] = await Promise.all([this.serverIdentity(tab), liveTerminal ? null : this.processes(tab)])
         if (target.session !== tab.session || observedStream !== this.output.streamId?.(tab)) throw new Error('Terminal session changed during observation')
         checkStopped()
-        if (this.readAccess(tab, context) !== access) throw new Error('Terminal output access changed during observation')
+        if (this.readAccess(tab, context, binding) !== access) throw new Error('Terminal output access changed during observation')
         const state = this.controlled.get(tab)
         if (context?.owner && !context.recheckingInput && readSession === tab.session && (!state || state.directTarget && state.owner === context.owner) &&
             !this.output.isSuppressed?.(tab) && this.sameTerminal(tab, target)) {
@@ -1517,10 +1590,12 @@ export class TabbyTabToolsService implements OnDestroy {
         }
         const commandState = state?.completion || (this.completedCommands.get(tab) === tab.session ? 'prompt' : 'unknown')
         const hopExit = this.hopExits.get(tab)
-        const identity = { tabId: args.tabId, title: tab.title, server, commandState: state?.hopMarker ? 'running' : commandState,
+        const identity = { tabId: args.tabId, title: tab.title, server,
+          ...(hop || state?.hopMarker ? { execution: 'nested_ssh', serverScope: 'outer' } : {}),
+          commandState: state?.hopMarker ? 'running' : commandState,
           ...observation, runningProcesses, controlledByAI: !!state,
           ...(!state && hopExit && hopExit.session === tab.session && hopExit.owner === context?.owner && { exitCode: hopExit.code }) }
-        if (access === false) return { ...identity, outputScope: 'metadata', text: '', note: 'This pane is outside the current read scope. To inspect its screen in a new turn, have the user focus it before sending the next message.' }
+        if (access === false) return { ...identity, outputScope: 'metadata', text: '', note: 'This pane is unavailable to this read. Check the current session and input owner with list_tabs.' }
         this.capture(tab, context)
         if (this.output.isSuppressed?.(tab)) return { ...identity, text: '[Attachment transfer in progress; payload omitted. Use attachment_status.]', commandState: 'running' }
         const observedCursor = access?.end ?? this.output.cursor(tab)
@@ -1537,8 +1612,10 @@ export class TabbyTabToolsService implements OnDestroy {
           const lines: string[] = []
           for (let i = start; i < buffer.length; i++) lines.push(buffer.getLine(i)?.translateToString(true) || '')
           const text = lines.join('\n'), safeText = this.output.sanitizeView?.(tab, text) ?? text
-          if (!liveTerminal && !access && !state && context?.owner && safeText === text && idleHopPrompt(tab)) {
-            this.hopSnapshots.set(tab, { owner: context.owner, cursor: baseline, session: tab.session })
+          if (!access && !state && context?.owner && safeText === text) {
+            if (hop) this.observedHops.set(tab, { owner: context.owner, session: tab.session, hop })
+            else if (hop === undefined && fingerprint) this.observedHops.delete(tab)
+            if (idleHopPrompt(tab)) this.hopSnapshots.set(tab, { owner: context.owner, cursor: baseline, session: tab.session })
           }
           const interaction = safeText === text ? terminalInteractionState(xterm, start) : undefined
           observed()
@@ -1549,7 +1626,7 @@ export class TabbyTabToolsService implements OnDestroy {
         observed()
         const lines = slice.text.split('\n')
         return { ...identity, text: access ? lines.slice(-maxLines).join('\n') : slice.text, truncated: slice.truncated || !!access && (lines.length > maxLines || start > access.start), nextCursor,
-          cursorRelation: 'before_snapshot', note: access ? 'Output from this task’s command. A full-screen read requires selecting this pane for terminal context.' : '终端界面尚未就绪，仅有插件启动后的输出。' }
+          cursorRelation: 'before_snapshot', note: access ? 'Output from this task’s command.' : '终端界面尚未就绪，仅有插件启动后的输出。' }
       }
       const nodes: Node[] = (tab.hostView as any)?.rootNodes || []
       const text = nodes.map(node => node.textContent || '').join('\n').trim()
@@ -1703,6 +1780,7 @@ export class TabbyTabToolsService implements OnDestroy {
     for (const tab of Array.from(this.controlled.keys())) this.release(tab)
     this.commandNotices.destroy()
     this.taskViews.destroy()
+    this.terminalTasks?.destroy()
     this.tabLockBadges.destroy()
     for (const terminal of this.tracked) this.output.unwatch(terminal)
     this.tracked.clear()

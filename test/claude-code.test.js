@@ -961,3 +961,29 @@ test('Claude flag checks are cached per CLI file identity and rerun after an upd
   await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ countHelp: true, loggedIn: false }))
   await assert.rejects(inspectClaudeCode(entry, f.root, signal), /尚未登录/)
 })
+
+test('Claude Code Fast is gated by model and CLI version and only changes the invocation settings', async t => {
+  const f = await fixture(t, { version: '2.1.280 (Claude Code)' })
+  await f.agent.connect(f.settings)
+  assert.equal((await f.agent.listModels()).find(m => m.isDefault).serviceTiers, undefined)
+  f.agent.profile.model = 'claude-opus-5-5'
+  const model = (await f.agent.listModels()).find(m => m.isDefault)
+  assert.deepEqual(model.serviceTiers, [{ id: 'fast' }])
+  const id = await f.agent.openThread(f.root, f.settings)
+  let sessionId
+  for (const tier of ['fast', 'default']) {
+    const completion = done(f.agent)
+    await f.agent.startTurn(id, 'Task', f.root, { ...f.settings, turnSpeed: { threadId: id, model: model.model, tier } })
+    assert.equal((await completion).status, 'completed')
+    const { args } = f.capture()
+    assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), { disableAllHooks: true, fastMode: tier === 'fast' })
+    if (tier === 'fast') sessionId = args[args.indexOf('--session-id') + 1]
+    else assert.equal(args[args.indexOf('--resume') + 1], sessionId)
+  }
+  await fs.promises.writeFile(path.join(f.root, 'scenario.json'), JSON.stringify({ version: '2.1.110 (Claude Code)' }))
+  assert.equal((await f.agent.listModels()).find(m => m.isDefault).serviceTiers, undefined)
+  const completion = done(f.agent)
+  await f.agent.startTurn(id, 'Do not submit', f.root, { ...f.settings, turnSpeed: { threadId: id, model: model.model, tier: 'fast' } })
+  assert.match((await completion).error.message, /Fast/)
+  assert.doesNotMatch(f.capture().input, /Do not submit/)
+})

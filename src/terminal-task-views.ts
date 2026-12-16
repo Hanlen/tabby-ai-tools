@@ -82,7 +82,11 @@ export class TerminalTaskViews {
     const view = saved
     if (view.inline && view.screen && !view.unmount) {
       // Only one panel per terminal. Other tasks keep running and retain their badges.
-      for (const other of this.views.values()) if (other.tab === view.tab) this.dismiss(other)
+      for (const [otherKey, other] of this.views) {
+        if (other === view || other.tab !== view.tab) continue
+        if (other.inline && !other.monitor) this.remove(otherKey)
+        else this.dismiss(other)
+      }
       view.unmount = this.mount?.(view.tab, view.screen, () => this.dismiss(view))
     }
     const target = view.tab.topmostParent || view.tab

@@ -10,6 +10,14 @@ v0.4.1 已优先加入 `provider: custom`：可选 `apiFormat: chat-completions 
 
 `test/api-agent.test.js` 覆盖自定义 Chat Completions 的现有 Agent 回归、Responses 连续工具往返与恢复、协议切换、无密钥模型发现与流式回复、配置失效及原供应商指纹兼容。全部使用本地 HTTP/SSE 夹具；真实第三方服务和桌面端需另行验证。协议参考：[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Responses 迁移与原生历史](https://developers.openai.com/api/docs/guides/migrate-to-responses)。
 
+## Fast 档位
+
+`src/model-speed.ts` 识别 Fast 或 Priority，并核对会话与实际执行模型。Codex 0.151.0 起通过 `turn/start.serviceTierForTurn` 申请单回合提速，旧版用 `serviceTier` 并在离开该模型时清理覆盖。Claude Code 用独立进程设置。Antigravity 与 WorkBuddy 共用 `src/acp-speed.ts`，仅识别当前模型的显式速度选择器，先核对模型、速度和推理强度，再提交一次提示，最后恢复会话选项。
+
+API 读取 `service_tiers`、`serviceTiers`、`supported_service_tiers` 和 `supported_speeds`。完整分页后按模型匹配 `-highspeed`。Vercel 和 Fireworks 的特殊配对仅用于各自端点。显式排除优先于官方端点规则。直连和 Pi 共用按回合生成的请求参数；Pi 在 `onPayload` 写入对应协议字段，保留原会话 ID、模型和推理设置。更换 Pi 原生端点后不沿用离线目录的提速能力。手动压缩和分类不传提速选择。
+
+维护时同时检查 [Codex App Server](https://learn.chatgpt.com/docs/app-server)、[OpenAI Fast](https://developers.openai.com/api/docs/guides/fast-mode) 和 [Claude Code Fast](https://code.claude.com/docs/en/fast-mode)。回归位于 `thread-tools`、`api-agent`、`pi-agent`、`pi-settings`、`antigravity`、`workbuddy`、`claude-code` 和 `task-memory` 测试中。
+
 ## Antigravity ACP 与侧栏连接
 
 `src/acp-client.ts` 负责 ACP v1 握手、JSON-RPC 请求、分段 UTF-8 解析、权限回复和所属进程关闭。`src/antigravity-client.ts` 提供 `agy` 路径发现及 Antigravity 启动参数。`test/acp-client.test.js` 核验超时、迟到回复和输出上限。Antigravity 路径回归覆盖 Windows 重定向的 `%LOCALAPPDATA%`、`PATH` 优先级和 macOS 的 `~/.local/bin/agy`，侧栏回归核验切换连接和选模后的默认值持久化。
@@ -54,7 +62,9 @@ Markdown 解析器与高亮器随 webpack 主包打包，仅为构建依赖，�
 
 ### 对话与终端输出
 
-侧栏仅通过工具栏手动绑定当前窗格和输出流。自动打开可以读取工作目录，终端会话更换时清除绑定。侧栏工具对其他窗格默认只返回元数据。提交命令或验证接管后，从发送／接管时的游标开始读取，输入权释放时冻结末尾游标。快照与增量等待都在异步操作后复核读取范围，终端日志也按该范围保存。
+侧栏的活动回合为 `read_tab` 提供按次绑定。工具根据 tabId 固定窗格、会话、配置与输出流，在异步读屏后复核回合和目标。自动绑定保留原焦点和手动摘要来源，后台日志沿用默认窗格及任务控制期间的范围。外部 MCP 授权独立。
+
+手动 SSH 的 tmux 路由先于外层任务恢复。Linux 和 macOS 使用原 PTY 的终端号、前台进程组、SSH 进程号和启动时间，缺少 Unix PTY 接口时核对唯一 SSH 子进程。原生 Linux SSH 排除与前台 SSH 客户端共享进程组的登录 Shell，并用终端输出标记核对客户端。发送前再次校验目标。
 
 图片发送得到回合 ID 后，将已验证缓存图片的元数据标记为已发送，输入区只列暂存文件。历史按原会话及回合关联，在预览时重新校验内容及所有权。跨连接只交接本地显示关联和模型可用的文本。可读取旧历史中的本地图片数据，远程 URL 和文件路径不用于内联预览。面板回归覆盖恢复、切换、发送失败保留及预览。
 
@@ -311,4 +321,4 @@ Windows 默认 Codex 选版由 `codex-discovery.ts` 收集候选，`codex-versio
 
 `localTmuxPaths` 只向本机 macOS 提供 Homebrew 候选。`tmuxLookup` 在执行主机的 Shell 内检查已保存路径、PATH 和本机候选。探测和启动记录可执行文件的绝对路径。后续每次操作在主机与账号核验后重新解析一次，读回的路径也用于界面的手动连接命令。测试用受限 PATH、临时目录和真实 tmux 验证路径优先级、移动、恢复和回退。
 
-`node --test test/terminal-tasks.test.js test/tab-tools.test.js test/task-memory-panel.test.js` 在安装 tmux 的 POSIX 主机上使用独立套接字验证进程保留及无重放。任务元数据保存在 Tabby 配置目录同级的 `tabby-terminal-tasks/`。记录在启动前以排他方式写入，同一工作目录、运行范围和任务 key 只调度一次。终端窗格、滚动历史和退出码由执行主机上的 tmux 保存。侧栏按工作目录、会话和目标终端资料定位任务，临时 tab 编号不参与恢复。每次操作核对主机摘要以及由主机摘要、有效 UID 和用户名生成的账号摘要，再校验专用实例标记或既有服务与窗格。恢复后需读取新快照才能交互。原生 SSH 使用当前已连接资料的独立 exec 通道。路由探针通过权限受限的临时目录把选中 Shell 的现场回传给同主机运行器，工作流原有的步骤验收继续根据任务输出推进。无 Shell 集成时使用独立的执行通道探测，不向当前终端输入探针。前台标签通过同一套只读核验读取任务输出，不占用 tmux 客户端，不加入 Agent 可操作的终端列表。标签关闭或任务结束后停止刷新。测试还覆盖前台标签复用与恢复、机器人标记的生命周期、主机摘要变化、UID 复用、SIGKILL 后同套接字重建、原窗格复用及派发前 Shell 回退。
+`node --test test/terminal-tasks.test.js test/tab-tools.test.js test/task-memory-panel.test.js` 在安装 tmux 的 POSIX 主机上使用独立套接字验证进程保留及无重放。任务元数据保存在 Tabby 配置目录同级的 `tabby-terminal-tasks/`。记录在启动前以排他方式写入，同一工作目录、运行范围和任务 key 只调度一次。任务运行时由执行主机上的 tmux 保留现场。独立任务退出后，或托管 Shell 所属回合释放且命令回执已读回后，插件先以 0600 权限保存脱敏结果到 `.json.result`，再用 tmux 条件命令核对原实例、窗格、输入代次、归属、连接数和窗口布局，仅关闭专用会话。托管 Shell 另需确认终端没有其他进程。关闭确认后标记记录，后续恢复跳过已清理项。重连时可继续未完成的清理。侧栏按工作目录、会话和目标终端资料定位任务，临时 tab 编号不参与恢复。每次操作核对主机摘要以及由主机摘要、有效 UID 和用户名生成的账号摘要，再校验专用实例标记或既有服务与窗格。恢复后需读取新快照才能交互。原生 SSH 使用当前已连接资料的独立 exec 通道。路由探针通过权限受限的临时目录把选中 Shell 的现场回传给同主机运行器，工作流原有的步骤验收继续根据任务输出推进。无 Shell 集成时使用独立的执行通道探测，不向当前终端输入探针。前台标签通过同一套核验读取任务输出，不占用 tmux 客户端，不加入 Agent 可操作的终端列表。标签关闭后停止界面刷新，未完成的独立任务仍可通过后台读取收尾。测试还覆盖前台标签复用与恢复、机器人标记的生命周期、主机摘要变化、UID 复用、SIGKILL 后同套接字重建、原窗格复用及派发前 Shell 回退。

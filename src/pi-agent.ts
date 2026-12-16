@@ -8,6 +8,7 @@ import { ApiProviderAdapter, ModelResult, ModelToolCall, StreamProgress, ToolDef
 import { ApiProfile } from './agent-types'
 import { AgentStore, ApiSession, agentId, profileFingerprint } from './agent-store'
 import { AgentSettings } from './config'
+import { apiSpeedForTurn, ApiSpeedRequest } from './model-speed'
 import { portableMessages } from './agent-context'
 import { resolveClaudeExecutable, runClaudeProcess } from './claude-code-client'
 import { terminateCodexProcess } from './codex-process'
@@ -120,7 +121,7 @@ export async function runPiProcess (runtime: string | PiRuntime, input: any, sig
 export class PiAdapter extends ApiProviderAdapter {
   constructor (profile: ApiProfile, private runtime: PiRuntime, private session: ApiSession, private store: AgentStore,
     private getKey: () => Promise<string>, private call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>, private lifecycle: (event: any) => void,
-    private classificationOnly = false, private routed = false) { super(profile, '') }
+    private classificationOnly = false, private routed = false, private piSpeed?: ApiSpeedRequest) { super(profile, '') }
 
   async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void): Promise<ModelResult> {
     if (this.profile.piConnection) validatePiProfile(this.profile)
@@ -159,6 +160,7 @@ export class PiAdapter extends ApiProviderAdapter {
     const recorded: any[] = []
     const result = await runPiProcess(this.runtime, { profile: { ...this.profile, apiKey: undefined, threads: undefined }, key, directory,
       file: prior?.file, system, tools, sourceMessages, sourceOffset: start, userAttachments, compact, activeGoal: this.session.goal?.status === 'active',
+      speed: compact || this.classificationOnly ? undefined : this.piSpeed,
       classificationOnly: this.classificationOnly, routed: this.routed || this.session.piRouted === true,
       budget: this.session.goal?.tokenBudget ? Math.max(1, this.session.goal.tokenBudget - this.session.goal.usedTokens) : 0 }, signal, async (message, send, bridgeSignal) => {
       if (message.type === 'ready') {
@@ -223,7 +225,7 @@ export class PiBackend extends ApiAgent {
     const profile = target ? { ...this.profile, model: target.model, reasoningEffort: target.reasoningEffort } : this.profile
     return new PiAdapter(profile, this.runtime, session, this.piStore, this.key, call, event => this.emit('event', {
       method: 'agent/lifecycle', params: { threadId: session.id, turnId: session.turns[session.turns.length - 1]?.id, ...event },
-    }), false, !!target)
+    }), false, !!target, apiSpeedForTurn(_settings, session.id, profile.model))
   }
   close (): void { this.discovery?.abort(); super.close() }
 }

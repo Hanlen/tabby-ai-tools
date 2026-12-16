@@ -1,4 +1,12 @@
 {
+  "请先在设置中更改与 /fast 冲突的流程别名": "Renomeie primeiro o alias /fast do fluxo nas configurações.",
+  "切换 Fast 提速，可能增加用量或费用": "Alternar Fast. O uso ou o custo pode aumentar.",
+  "用法：/fast [on|off|status]": "Use /fast [on|off|status]",
+  "当前连接或模型未提供 Fast 提速": "Fast indisponível para esta conexão ou modelo",
+  "请在空闲时使用 /fast": "Use /fast quando não houver tarefas em execução",
+  "Fast 已关闭": "Fast desativado",
+  "Fast 已开启，可能消耗更多额度或产生额外费用": "Fast ativado. O uso ou o custo pode aumentar.",
+  "Fast 已开启，OpenRouter 可能更换推理服务商并增加费用": "Fast ativado. O OpenRouter pode mudar o provedor de inferência e cobrar mais.",
   "Antigravity ACP 未提供 agent_goal_update 的单次授权，已停止续跑。": "A continuação automática parou porque o Antigravity ACP não ofereceu permissão de uso único para agent_goal_update.",
   "Antigravity 连续两次回复未完成工具调用或更新目标，已停止续跑。": "A continuação automática parou após duas respostas do Antigravity sem concluir uma chamada de ferramenta ou atualizar a meta.",
   "Codex CLI 探测": "Deteção do Codex CLI",

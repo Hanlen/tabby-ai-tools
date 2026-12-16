@@ -58,13 +58,13 @@ Open an SSH tab in Tabby, then open **AI Tools**. Send a request like this, usin
 
 ## Features
 
-- **Run commands in local and SSH terminals.** Work in one tab or across multiple tabs and split panes. The sidebar reads the pane focused when you send a message, or a pane you explicitly bind. It can also read output from commands it runs for the current task. [Terminal output](docs/guide.md#终端输出与远程环境)
+- **Run commands in local and SSH terminals.** Work in one tab or across multiple tabs and split panes. The sidebar automatically reads the requested pane on demand. After a manual SSH login, it starts tmux through that pane on the destination host. [Terminal output](docs/guide.md#终端输出与远程环境)
 - **Interact with running programs.** Name the tab to send text, Enter or navigation keys directly to a running program, including Codex reached by typing `ssh` in a local terminal. A blue robot pulses in the tab header while AI controls terminal input and disappears on release. Choose read-only access or an approval policy, stop the AI turn, or release terminal input. [Terminal controls](docs/guide.md#标签访问与终端控制)
 - **Transfer files using a connected SSH session.** Paste or drag files and screenshots into the sidebar to upload them, or ask the assistant to download a remote file. The target tab shows progress, and the plugin verifies the transfer with SHA-256. [File transfers](docs/attachments.md)
 - **Send screenshots and files to a model.** Paste or drop a file into the composer. Supported attachments are selected for sending by default. Sent images move from the composer to their message and can be opened from conversation history. File support depends on the active connection and model. [Model attachments](docs/attachments.md#send-attachments-to-the-sidebar-model)
 - **Choose a model by task complexity.** Optionally use a separate classifier to route new tasks to simple, medium, or hard execution tiers. Choose the connections and models for each tier. [Task routing](docs/guide.md#按任务难度自动选模)
 - **Record and reuse workflows.** Start with `/remember` to record commands and verification steps, then run the saved workflow with an alias such as `/check-app`. Workflows can use checks and AI decisions. [Workflows](docs/task-workflows.md)
-- **Keep tasks running after disconnects.** Leave **tmux** checked above the message box. On macOS, the plugin also checks both standard Homebrew locations. If the host has no tmux, tasks run in the selected shell. Reconnect to the same host with the same account and open **tmux tasks** to check progress. [Setup and recovery](docs/guide.md#tmux-tasks)
+- **Keep tasks running after disconnects.** Leave **tmux** checked above the message box. On macOS, the plugin also checks both standard Homebrew locations. If the host has no tmux, tasks run in the selected shell. Reconnect to the same host with the same account and open **tmux tasks** to check progress. Tabby saves the final output and exit status before closing its dedicated session, including after a restart. [Setup and recovery](docs/guide.md#tmux-tasks)
 - **Schedule AI tasks.** Describe what to check, when to run it, and what to do if the check fails. Set up a one-time, interval, or daily task, then use **Scheduled tasks** above the message box or `/schedules` to see results, pause a task, or handle pending approval. Tasks run while Tabby is open. [Scheduled tasks](docs/scheduled-tasks.md)
 - **Review and resume work.** See submitted commands in their target terminal and expand tool calls for details. Use `/resume` to reopen a conversation for the current directory, and optionally save searchable terminal logs for tasks. [Terminal controls](docs/guide.md#标签访问与终端控制) · [Task logs](docs/terminal-logs.md)
 - **Check context usage.** Open the sidebar status details to see the reported token count and context window for the active connection. [Sidebar status](docs/guide.md#模型状态与用量)
@@ -73,6 +73,8 @@ Open an SSH tab in Tabby, then open **AI Tools**. Send a request like this, usin
 ## Model connections
 
 Switch connections in the sidebar. A successful switch is saved as your default connection for the next launch. Open the model and Thinking selector or type `/model`. Click a model to keep your saved Thinking level. Hover over a model to see its levels, then click a level to apply both together. If a WorkBuddy model cannot use your saved level, choose a level it supports or Provider default before switching.
+
+When the sidebar is idle, type `/fast` to toggle faster generation on a supported model. Use `/fast on`, `/fast off`, or `/fast status` for explicit control. The choice applies to the current conversation and model. Depending on the provider, Fast requests a higher service tier, a matching high-speed variant, or faster routing. It may cost more. [Supported connections](docs/guide.md#fast-提速)
 
 | Connection | Setup |
 | --- | --- |
@@ -87,6 +89,8 @@ On Windows, the default Codex connection checks locally installed CLI versions i
 
 With the Codex or Claude Code shared-login option, the sidebar lists conversations from the selected Tabby space. Native transcripts can also appear in the original CLI's history. [Session spaces](docs/instructions-sessions.md)
 
+**New in 1.4.2.** Use `/fast` on supported models, read another pane without switching tabs, and look up results after completed tmux sessions close. [1.4.2 release notes](docs/releases/1.4.2.md)
+
 **New in 1.4.1.** Send text and keys to a running program in a specific terminal, including over manual SSH. The **tmux** checkbox takes less space, and Tabby can find Homebrew tmux even when macOS leaves it out of the app’s PATH. [1.4.1 release notes](docs/releases/1.4.1.md)
 
 **New in 1.4.0.** Watch task output in the selected terminal, resize the progress pane, and reconnect to verified tmux sessions after a disconnect. [1.4.0 release notes](docs/releases/1.4.0.md)
@@ -95,4 +99,4 @@ With the Codex or Claude Code shared-login option, the sidebar lists conversatio
 
 In 1.3.1, WorkBuddy gained local CLI sign-in, shared Codex and Claude Code logins gained separate Tabby conversation lists, and AI-submitted commands became visible in their target pane. [1.3.1 release notes](docs/releases/1.3.1.md)
 
-[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.4.1) · [Development](docs/development.md)
+[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.4.2) · [Development](docs/development.md)

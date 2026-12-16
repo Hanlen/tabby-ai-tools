@@ -10,6 +10,7 @@ import { turnsMessages } from './agent-context'
 import { readThreadHistory } from './agent-history'
 import { InstructionsSnapshot, resolveInstructions, instructionsText } from './agent-instructions'
 import { NativeSessionSpace, isScopedSessionSpace, isSharedLoginSessionSpace } from './session-space'
+import { turnSpeed } from './model-speed'
 import { attachmentCaption, attachmentDataUrl, attachmentText, ModelAttachment, visibleUserContent } from './model-attachments'
 const knowledge: typeof import('./tabby-knowledge.json') = require('./tabby-knowledge.json')
 
@@ -37,11 +38,15 @@ export interface CodexModel {
   isDefault?: boolean
   hidden?: boolean
   inputModalities?: string[]
+  serviceTiers?: { id: string; name?: string; description?: string }[]
+  additionalSpeedTiers?: string[]
+  apiFast?: import('./model-speed').ApiFast
+  defaultServiceTier?: string | null
   defaultReasoningEffort?: string
   supportedReasoningEfforts?: { reasoningEffort: string; description: string }[]
 }
 
-export interface ThreadConfiguration { model: string | null; reasoningEffort: string | null }
+export interface ThreadConfiguration { model: string | null; reasoningEffort: string | null; serviceTier?: string | null }
 
 class BusyCodexThread extends Error {
   constructor (readonly turnId?: string) { super('任务运行中，无法切换连接') }
@@ -64,6 +69,7 @@ export class CodexService {
   sessionThreads?: Record<string, string>
   readonly client = new CodexClient()
   private readonly threadConfigurations = new Map<string, ThreadConfiguration>()
+  private readonly legacySpeedOverrides = new Set<string>()
   private contextStore?: AgentStore
   private ownershipStore?: AgentStore
   private readonly nativeTokens = new Map<string, number>()
@@ -88,6 +94,7 @@ export class CodexService {
     })
     this.client.on('disconnected', () => {
       this.activeTurns.clear()
+      this.legacySpeedOverrides.clear()
       const releases = [...this.sessionLocks.values()]
       this.sessionLocks.clear()
       if (releases.length) void this.client.waitForCleanup().then(() => Promise.all(releases.map(release => release()))).catch(() => this.client.emit('diagnostic', 'Inspect native session locks after process cleanup failure'))
@@ -179,8 +186,10 @@ export class CodexService {
 
   private rememberThreadConfiguration (result: any, settings: AgentSettings): void {
     this.threadGenerations.set(result.thread.id, this.client.generation)
+    this.legacySpeedOverrides.delete(result.thread.id)
     this.threadConfigurations.set(result.thread.id, {
       model: result.model || result.thread.model || settings.model || null,
+      ...(result.serviceTier !== undefined ? { serviceTier: result.serviceTier } : {}),
       reasoningEffort: result.reasoningEffort ?? result.thread.reasoningEffort ?? settings.reasoningEffort ?? null,
     })
   }
@@ -335,6 +344,9 @@ export class CodexService {
     if (settings.reasoningEffort) params.config = { model_reasoning_effort: settings.reasoningEffort }
     let result: any
     const generation = this.client.generation
+    if (this.legacySpeedOverrides.has(threadId) && this.threadGenerations.get(threadId) === generation) {
+      params.serviceTier = this.threadConfigurations.get(threadId)?.serviceTier ?? null
+    }
     const alreadyActive = this.activeTurns.has(threadId)
     const writerDelays = [250, 750, 1500]
     for (let attempt = 0; ; attempt++) {
@@ -495,6 +507,15 @@ export class CodexService {
     }
     if (settings.model.trim()) params.model = settings.model.trim()
     if (settings.reasoningEffort) params.effort = settings.reasoningEffort
+    const previous = this.threadConfigurations.get(threadId)
+    const tier = turnSpeed(settings, threadId, params.model || previous?.model)
+    if (this.client.supportsTurnSpeed) {
+      if (tier) params.serviceTierForTurn = tier
+    } else if (tier || this.legacySpeedOverrides.has(threadId)) {
+      // Older app-servers only support sticky serviceTier. Null clears the
+      // override, including on versions accepting only the fast/flex enum.
+      params.serviceTier = tier ? (tier === 'default' ? null : tier) : previous?.serviceTier ?? null
+    }
     const inherited = await this.contextStore?.loadCodexContextRecord(threadId)
     if (isScopedSessionSpace(this.sessionSpace)) {
       if (this.sessionLocks.has(threadId)) throw new Error('Session already has an active turn')
@@ -502,6 +523,9 @@ export class CodexService {
       this.sessionLocks.set(threadId, await this.contextStore.lockNativeSession(threadId))
     }
     let result: any
+    // A timeout can leave a legacy override applied. Restore the baseline
+    // on the next unmodified send even when this request had no response.
+    if (tier && 'serviceTier' in params) this.legacySpeedOverrides.add(threadId)
     try { result = await this.client.request('turn/start', params, settings.checkRoutedDispatch) } catch (error) {
       const release = this.sessionLocks.get(threadId); this.sessionLocks.delete(threadId); await release?.(); throw error
     }
@@ -514,8 +538,9 @@ export class CodexService {
         this.client.emit('event', { method: 'agent/notice', params: { threadId, message: '任务已开始，但恢复任务目标失败；对话上下文已保留，请检查目标状态。' } })
       }
     }
-    const previous = this.threadConfigurations.get(threadId)
+    if (!tier && 'serviceTier' in params) this.legacySpeedOverrides.delete(threadId)
     this.threadConfigurations.set(threadId, {
+      ...previous,
       model: params.model || previous?.model || null,
       reasoningEffort: params.effort || previous?.reasoningEffort || null,
     })

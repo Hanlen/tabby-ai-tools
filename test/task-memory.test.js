@@ -269,9 +269,10 @@ test('only explicit aliases match enabled workflows in the current workspace', a
   const second = await archive(memory, 'deploy frontend', '/project', 'second')
   await memory.setAlias(first.id, '/Task1')
   await assert.rejects(memory.setAlias(second.id, 'task1'), /已使用/)
-  for (const alias of ['remember', 'model', 'bad name', 'x;id', '1abc']) await assert.rejects(memory.setAlias(first.id, alias))
+  for (const alias of ['remember', 'model', '/FAST', 'bad name', 'x;id', '1abc']) await assert.rejects(memory.setAlias(first.id, alias))
   const workflows = (await store.read()).workflows
   assert.equal(matchWorkflow(workflows, '/TASK1', '/project').id, first.id)
+  assert.equal(matchWorkflow([{ ...first, alias: 'fast' }], '/fast', '/project'), undefined)
   for (const query of ['build frontend', '/task1 extra', '/task']) assert.equal(matchWorkflow(workflows, query, '/project'), undefined)
   assert.equal(matchWorkflow(workflows, '/task1', '/other'), undefined)
   assert.equal(matchWorkflow(workflows.map(w => ({ ...w, enabled: false })), '/task1', '/project'), undefined)

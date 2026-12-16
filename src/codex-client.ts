@@ -64,6 +64,10 @@ export class CodexClient extends EventEmitter {
   }
   /** Changes only after a process has initialized, never after a task retry. */
   generation = 0
+  // The app-server added the non-sticky turn override in 0.151.0.
+  get supportsTurnSpeed (): boolean {
+    return !!this.runningVersion && compareVersions(this.runningVersion, { core: [0, 151, 0] }) >= 0
+  }
   get installationRecoveryStopped (): boolean { return !!this.fault || this.recoveryAttempts >= 1 }
 
   get isConnected (): boolean { return this.connected }

@@ -456,3 +456,177 @@ test('disconnect cleanup releases private locks without cancelling the managed r
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(calls, ['cleanup', 'release'])
 })
+
+function fastPanel (models, options = {}) {
+  const service = new CodexService()
+  const calls = []
+  service.client.runningVersion = { core: options.version || [0, 177, 4] }
+  Object.defineProperty(service.client, 'isConnected', { get: () => true })
+  service.client.request = async (method, params) => {
+    calls.push({ method, params })
+    if (method === 'account/read') return { account: { type: 'chatgpt' } }
+    if (method === 'model/list') return { data: models }
+    if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'chat' }, model: 'alpha', serviceTier: options.serviceTier ?? null }
+    if (method === 'thread/goal/set') return {}
+    assert.equal(method, 'turn/start')
+    return { turn: { id: 'new-turn' } }
+  }
+  const settings = new CodexConfigProvider().defaults.codexAgent
+  settings.reasoningEffort = 'high'
+  const panel = new CodexPanelComponent({ store: { codexAgent: settings }, save: async () => {} }, service, { run: fn => fn() }, {}, {})
+  Object.assign(panel, { loading: false, connected: true, threadId: 'chat', cwd: '/project' })
+  const command = async text => { panel.onPromptChanged(text); await panel.send() }
+  return { panel, service, calls, settings, command }
+}
+
+test('/fast checks the resolved model, toggles without inference, and sends a non-sticky override on subsequent turns', async () => {
+  const { command, panel, calls, settings, service } = fastPanel([
+    { model: 'other', isDefault: true, serviceTiers: [] },
+    { model: 'alpha', serviceTiers: [{ id: 'ultrafast' }, { id: 'priority', name: 'Fast' }], additionalSpeedTiers: ['fast'] },
+  ])
+  await service.openThread(panel.cwd, settings)
+  panel.onPromptChanged('/fa')
+  assert.deepEqual(panel.visibleSlashCommands.map(item => item.command), ['/fast'])
+  await command('/help')
+  assert.match(panel.status, /\/fast/)
+  await command('/fast status')
+  assert.equal(panel.fastEnabled, false)
+  await command('/FAST')
+  assert.equal(panel.fastEnabled, true)
+  assert.match(panel.status, /额度/)
+  await command('/fast on')
+  await command('/fast status')
+  assert.equal(panel.fastEnabled, true)
+  assert.equal(panel.prompt, '')
+  assert.equal(panel.entries.length, 0)
+  assert.equal(calls.some(c => c.method === 'turn/start' || c.method === 'thread/goal/set'), false)
+  assert.equal(settings.turnSpeed, undefined)
+  assert.equal(settings.model, '')
+  await command('do a task')
+  assert.equal(calls.at(-1).method, 'turn/start', panel.status)
+  const { params } = calls.at(-1)
+  assert.equal(params.serviceTierForTurn, 'priority')
+  assert.equal(params.serviceTier, undefined)
+  assert.equal(params.effort, 'high')
+  assert.equal(params.input.at(-1).text, 'do a task')
+  await command('/fast off')
+  assert.equal(panel.fastEnabled, true, 'busy guard must not steer or change a running turn')
+  assert.equal(calls.at(-1).params, params)
+  panel.busy = false
+  panel.turnId = ''
+  await command('/fast')
+  assert.equal(panel.fastEnabled, false)
+  await panel.continueTask()
+  assert.equal(calls.at(-1).params.serviceTierForTurn, 'default')
+  assert.equal(calls.filter(c => c.method === 'turn/start').length, 2)
+})
+
+test('/fast honors the inherited thread tier and cannot opt into unadvertised or unrelated tiers', async () => {
+  const { command, panel, calls, settings, service } = fastPanel([
+    { model: 'alpha', additionalSpeedTiers: ['fast'] },
+    { model: 'beta', serviceTiers: [{ id: 'flex' }], additionalSpeedTiers: ['fast'] },
+    { model: 'gamma', serviceTiers: [{ id: 'ultrafast' }] },
+  ], { serviceTier: 'priority' })
+  await service.openThread(panel.cwd, settings)
+  assert.equal(panel.fastEnabled, true)
+  await command('/fast')
+  assert.equal(panel.fastEnabled, false)
+  await command('/fast on')
+  assert.equal(panel.fastEnabled, true)
+  assert.equal(panel.withSpeed({ model: 'beta' }).turnSpeed, undefined)
+  assert.equal(panel.withSpeed(settings).turnSpeed.tier, 'fast')
+  await command('/model beta')
+  assert.equal(panel.fastEnabled, false)
+  for (const model of ['beta', 'gamma', 'missing']) {
+    settings.model = model
+    await command('/fast on')
+    assert.match(panel.status, /未提供 Fast/)
+    assert.equal(panel.withSpeed(settings).turnSpeed, undefined)
+  }
+  await command('/fast on now')
+  assert.match(panel.status, /\/fast \[on\|off\|status\]/)
+  assert.ok(!calls.some(call => call.method === 'turn/start'))
+})
+
+test('older Codex uses serviceTier and clears only Tabby overrides on a different model or /fast off', async () => {
+  const { command, panel, calls, settings, service } = fastPanel([{ model: 'alpha', additionalSpeedTiers: ['fast'] }], { version: [0, 125, 0] })
+  await service.openThread(panel.cwd, settings)
+  await command('/fast on')
+  const turn = async (id, s) => {
+    await service.startTurn(id, 'work', panel.cwd, s)
+    return calls.at(-1).params
+  }
+  const accelerated = panel.withSpeed(settings)
+  assert.equal((await turn('chat', accelerated)).serviceTier, 'fast')
+  assert.equal((await turn('other', accelerated)).serviceTier, undefined)
+  assert.equal((await turn('chat', { ...accelerated, model: 'plain' })).serviceTier, null)
+  assert.equal((await turn('chat', { ...settings, model: 'plain' })).serviceTier, undefined)
+  settings.model = 'alpha'
+  await command('/fast off')
+  assert.equal((await turn('chat', panel.withSpeed(settings))).serviceTier, null)
+  await service.resumeThread('chat', panel.cwd, settings)
+  assert.equal(calls.at(-1).params.serviceTier, null)
+  assert.equal((await turn('chat', settings)).serviceTier, undefined)
+  assert.ok(!calls.some(c => 'serviceTierForTurn' in c.params))
+})
+
+test('stale /fast discovery, unsupported connections and failed reads never send a prompt or change speed', async () => {
+  const { command, panel, calls, settings, service } = fastPanel([])
+  settings.model = 'alpha'
+  let resolve
+  service.listModels = () => new Promise(done => { resolve = done })
+  const stale = command('/fast')
+  panel.threadId = 'another'
+  resolve([{ model: 'alpha', serviceTiers: [{ id: 'priority' }] }])
+  await stale
+  assert.equal(panel.fastEnabled, false)
+  assert.equal(panel.modelSaving, false)
+  service.listModels = async () => { throw new Error('offline') }
+  await command('/fast')
+  assert.match(panel.status, /offline/)
+  service.profile = { id: 'deepseek-test', provider: 'deepseek', model: 'alpha' }
+  panel.profileId = service.profile.id
+  settings.apiProfiles = [service.profile]
+  panel.workflows = [{ enabled: true, cwd: panel.cwd, alias: 'faster', title: 'Task' }]
+  service.listModels = async () => [{ model: 'alpha' }]
+  panel.onPromptChanged('/fast')
+  assert.equal(panel.visibleSlashCommands[0].command, '/fast')
+  await command('/fast on')
+  assert.match(panel.status, /未提供 Fast/)
+  assert.equal(calls.length, 0)
+})
+
+test('refreshing models drops stale Fast capability and an old workflow alias cannot toggle Fast', async () => {
+  const models = [{ model: 'alpha', serviceTiers: [{ id: 'priority' }] }]
+  const { command, panel, calls, settings, service } = fastPanel(models)
+  await service.openThread(panel.cwd, settings)
+  panel.useWorkflow({ alias: 'fast' })
+  assert.match(panel.memoryNotice, /\/fast/)
+  assert.equal(panel.prompt, '')
+  await command('/fast on')
+  assert.equal(panel.fastEnabled, true)
+  models[0].serviceTiers = []
+  await panel.openModelPicker()
+  assert.equal(panel.fastEnabled, false)
+  assert.equal(panel.withSpeed(settings).turnSpeed, undefined)
+  assert.equal(calls.some(call => call.method === 'turn/start'), false)
+})
+
+test('a timed-out legacy Fast request is never replayed and the next explicit send restores the native tier', async () => {
+  const { command, panel, calls, settings, service } = fastPanel([{ model: 'alpha', additionalSpeedTiers: ['fast'] }],
+    { version: [0, 125, 0], serviceTier: 'flex' })
+  await service.openThread(panel.cwd, settings)
+  await command('/fast on')
+  const original = service.client.request
+  let attempts = 0
+  service.client.request = async (method, params) => {
+    if (method === 'turn/start' && ++attempts === 1) throw new Error('timeout')
+    return original(method, params)
+  }
+  await assert.rejects(service.startTurn('chat', 'first', panel.cwd, panel.withSpeed(settings)), /timeout/)
+  assert.equal(attempts, 1)
+  await service.startTurn('chat', 'second', panel.cwd, settings)
+  assert.equal(attempts, 2)
+  assert.equal(calls.at(-1).params.serviceTier, 'flex')
+  assert.equal(calls.at(-1).params.input[0].text, 'second')
+})

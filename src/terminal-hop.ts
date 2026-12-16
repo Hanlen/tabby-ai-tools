@@ -32,8 +32,14 @@ result=$(t display-message -pt %0 "#{pane_dead_status}")
 case "$result" in
   ""|*[!0-9]*) printf 'Detached. Resume on this host with tmux -L ${socket} attach -t task\\n'; exit 125 ;;
 esac
-printf '$ %s\\n' "$1"
-t capture-pane -pt %0 -S -120 | sed '/^${finish}:/,$d'
+screen=$(t capture-pane -pt %0 -S -120) || exit 125
+printf '$ %s\\n' "$1" || exit 125
+printf '%s\\n' "$screen" | sed '/^${finish}:/,$d' || exit 125
+# Only the inner PTY can acknowledge this result. A dropped connection,
+# early detach or incomplete capture leaves the original pane recoverable.
+if printf '%s\\n' "$screen" | grep -qx "${finish}:$result"; then
+  t if-shell -F -t %0 "#{==:#{@tabby_task_instance}|#{pane_id}|#{pane_dead}|#{pane_dead_status}|#{session_attached}|#{pane_in_mode}|#{session_name}|#{session_windows}|#{window_panes}|#{window_linked}|#{pane_pipe},${instance}|%0|1|$result|0|0|task|1|1|0|0}" 'kill-session -t =task'
+fi
 exit "$result"`
   // Keep the helper on a single canonical-mode input line. The command is a
   // separate positional argument, never interpolated into the helper's source.

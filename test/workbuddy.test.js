@@ -1015,3 +1015,20 @@ test('sidebar switching, model reconnect, both normal send paths, auth dialog la
   }, f.root, 'workbuddy', savedState), /请明确选择定时任务的模型连接/)
   assert.deepEqual(probed, ['api-1', ''])
 })
+
+test('WorkBuddy /fast reads back speed for the current model only and restores it after one prompt', async t => {
+  for (const rejectSpeed of [false, true]) {
+    const f = await fixture(t, { speed: true, rejectSpeed, reply: 'Verified' })
+    await f.agent.connect(f.settings)
+    const [model, other] = await f.agent.listModels()
+    assert.deepEqual(model.serviceTiers, [{ id: 'fast' }])
+    assert.equal(other.serviceTiers, undefined)
+    const id = await f.agent.openThread(f.root, f.settings)
+    const result = done(f.agent)
+    await f.agent.startTurn(id, 'Use Fast', f.root, { ...f.settings, turnSpeed: { threadId: id, model: model.model, tier: 'fast' } })
+    assert.equal((await result).status, rejectSpeed ? 'failed' : 'completed')
+    const captured = f.capture()
+    assert.deepEqual(captured.calls.filter(c => c.method === 'session/set_config_option').map(c => c.params.value), ['priority', 'default'])
+    assert.equal(captured.prompts.length, rejectSpeed ? 0 : 1)
+  }
+})

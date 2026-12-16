@@ -8,6 +8,7 @@ import { AgentStore, ApiSession } from './agent-store'
 import { portableMessages } from './agent-context'
 import { ApiProviderAdapter, ModelResult, ModelToolCall, ToolResult, ToolDefinition, StreamProgress } from './api-provider'
 import { createClaudeMcp } from './claude-code-mcp'
+import { acpSpeedCatalog, acpTurnSpeed, withAcpSpeed } from './acp-speed'
 import { acpContextUsage } from './acp-client'
 import {
   AcpSessionResult,
@@ -65,6 +66,7 @@ export function workbuddyModels (session: AcpSessionResult): CodexModel[] {
         displayName: option.name || option.value,
         description: option.description,
         isDefault,
+        ...(isDefault ? acpSpeedCatalog(session) : {}),
         defaultReasoningEffort: isDefault ? (thinking?.currentValue || undefined) : undefined,
         supportedReasoningEfforts: isDefault ? thoughtLevels : [],
       }
@@ -160,6 +162,7 @@ export class WorkBuddyAdapter extends ApiProviderAdapter {
     private sessionState: Pick<ApiSession, 'cwd' | 'workbuddySession'>,
     private call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>,
     private clientOverrides?: Pick<WorkBuddyClientStartOptions, 'resolveExecutable' | 'createClient' | 'platform'>,
+    private speed?: AgentSettings['turnSpeed'],
   ) { super(profile, '') }
 
   async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void, onContext?: (usage: ModelContextUsage) => void): Promise<ModelResult> {
@@ -276,7 +279,7 @@ When the user's task ends, give a final answer in their language covering the wh
           throw new Error('WorkBuddy ACP 当前不支持图片附件')
         }
 
-        await applyWorkBuddyModel(acp, sessionId, session, this.profile.model, this.profile.reasoningEffort)
+        session = await applyWorkBuddyModel(acp, sessionId, session, this.profile.model, this.profile.reasoningEffort)
 
         const portable = portableMessages(pending)
         const latest = portable.length ? portable[portable.length - 1] : { role: 'user' as const, content: '' }
@@ -293,10 +296,12 @@ When the user's task ends, give a final answer in their language covering the wh
           ...files.flatMap(file => file.kind === 'image' ? [{ type: 'image', mimeType: file.mime, data: file.data }] : []),
         ]
 
-        if (controller.signal.aborted) throw new Error('请求已停止')
-        promptActive = true
-        const result = await acp.request('session/prompt', { sessionId, prompt }, 30 * 60 * 1000)
-        promptActive = false
+        const result = await withAcpSpeed(acp, sessionId, session, this.speed, async () => {
+          if (controller.signal.aborted) throw new Error('请求已停止')
+          promptActive = true
+          try { return await acp!.request('session/prompt', { sessionId, prompt }, 30 * 60 * 1000) }
+          finally { promptActive = false }
+        }, () => { delete this.sessionState.workbuddySession })
         if (fatal) throw fatal
 
         const usage = result?.usage
@@ -406,7 +411,7 @@ export class WorkBuddyAgent extends ApiAgent {
       model: target?.model ?? _settings.workbuddyModel?.trim() ?? this.profile.model,
       reasoningEffort: target?.reasoningEffort ?? _settings.workbuddyReasoningEffort ?? this.profile.reasoningEffort,
     }
-    return new WorkBuddyAdapter(profile, selector, session, call, this.clientOverrides)
+    return new WorkBuddyAdapter(profile, selector, session, call, this.clientOverrides, acpTurnSpeed(_settings, session.id, profile.model))
   }
 
   close (): void {
