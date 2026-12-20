@@ -1,5 +1,9 @@
 # 1.5.0 validation
 
+The [first Windows tag check](https://github.com/Hanlen/tabby-ai-tools/actions/runs/50625658505) for 1.5.0 reported `ECONNRESET` on a chunked upload larger than 1 MiB. A local regression held the final chunk until the HTTP response arrived and reproduced the adapter’s forced connection close. With the fix, the client receives HTTP 413, reads JSON-RPC error `-32000`, finishes sending the body and uses the same connection again. The declared-length limit also passed.
+
+In an isolated Linux Electron 43.7.0 utility process with Node 24.21.0 and no `node` on PATH, the client received a chunked 413 and then called `list_tabs` on the same connection. The fixture recorded one tool invocation. After a second 413 for a declared-length request, stopping the service closed the listener and the process exited.
+
 On Linux with Node 22.23.5, 1,351 tests passed and seven Windows-only cases were skipped. The report tests check that the full template and each section heading appear once. They cover key resources used in named tabs or without tabs, additional tabs, “all tabs”, scheduled summaries, saved rules and WorkBuddy's final reply.
 
 With the executable field blank, Codex CLI 0.179.0 ran against an isolated local Responses endpoint. One run retrieved a terminal result after tmux closed. A separate run reported a two-step plan and recovered the same 50% progress from history. Each run interrupted a later turn and continued on the same thread without repeating the tool call.

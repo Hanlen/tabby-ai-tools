@@ -251,22 +251,37 @@ test('HTTP gates reject invalid credentials, exact host/origin, body limits and 
   f.terminal.session.output$.next('release concurrent observations')
   await Promise.all(pending)
 })
-test('oversized chunked HTTP bodies return 413 without resetting the connection', async t => {
+test('oversized chunked HTTP bodies return 413 without resetting the connection', { timeout: 10000 }, async t => {
   const f = await httpFixture(t)
-  const status = await new Promise((resolve, reject) => {
-    const req = http.request(f.url, { method: 'POST', headers: { authorization: `Bearer ${f.grant.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' } }, res => {
-      res.resume(); res.once('end', () => resolve(res.statusCode))
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+  t.after(() => agent.destroy())
+  const response = await new Promise((resolve, reject) => {
+    const req = http.request(f.url, { agent, method: 'POST', headers: { authorization: `Bearer ${f.grant.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' } }, res => {
+      // Keep the upload incomplete until the server answers. A fixed delay
+      // can finish it before the limit is observed on a busy runner.
+      req.end('tail')
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', chunk => { body += chunk })
+      res.once('error', reject)
+      res.once('end', () => resolve({ status: res.statusCode, connection: res.headers.connection, body }))
     })
     req.once('error', reject)
     req.write('x'.repeat(512 * 1024))
     req.write('x'.repeat(512 * 1024))
     req.write('x')
-    // Leave the request incomplete when the adapter detects the limit. Its
-    // default async iterator otherwise destroys the socket before 413 flushes.
-    const finish = setTimeout(() => req.end('tail'), 30)
-    t.after(() => clearTimeout(finish))
   })
-  assert.equal(status, 413)
+  assert.equal(response.status, 413)
+  assert.equal(response.connection, 'keep-alive')
+  assert.equal(JSON.parse(response.body).error.code, -32000)
+  const next = await new Promise((resolve, reject) => {
+    const req = http.get(new URL('/missing', f.url), { agent }, res => {
+      res.resume()
+      res.once('end', () => resolve({ reused: req.reusedSocket, status: res.statusCode }))
+    })
+    req.once('error', reject)
+  })
+  assert.deepEqual(next, { reused: true, status: 404 })
   assert.equal(value(await f.client.callTool({ name: 'get_capabilities', arguments: {} })).mode, 'read_only')
 })
 

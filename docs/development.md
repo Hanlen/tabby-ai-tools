@@ -242,6 +242,10 @@ Windows 桌面 Codex 路径回归：`node --test test/executable.test.js test/wi
 
 Windows 默认启动还通过 `test/codex-version.test.js` 验证 PATH 旧版与桌面新版共存、文件时间与真实版本相反、多个 PATH 入口、预发布语义比较、超时/异常输出及取消清理。同步文件定位器保留原优先级，实际异步启动器收集候选并查询版本。`--version` 不启动模型；明确文件路径固定版本。
 
+## MCP request size checks
+
+The local MCP server limits requests to 1 MiB. Keep the SDK byte limit and response backpressure intact. For an oversized chunked POST, the server drains remaining input and lets Node apply the client’s connection policy. The regression in `test/mcp.test.js` sends the final chunk after receiving the 413 headers, checks the JSON error and verifies a subsequent request on the same connection.
+
 ## Interactive task plans
 
 `task-plan.ts` validates complete plan revisions, prerequisite order and evidence. Register `task_plan` only for interactive sessions. The panel handles the tool for the active turn without dispatching a terminal command. Keep the original question as the plan owner during steering. Restore only successful structured tool records. The panel counts the last step after both the turn and the goal succeed. Missing confirmation leaves the last check pending.

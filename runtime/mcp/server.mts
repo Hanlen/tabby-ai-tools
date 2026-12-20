@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createMcpHandler, McpServer, type ServerContext } from '@modelcontextprotocol/server'
-import { toNodeHandler } from '@modelcontextprotocol/node'
+import { toNodeHandler, type NodeServerResponseLike } from '@modelcontextprotocol/node'
 import * as z from 'zod/v4'
 import { tokenDigest, failure, LOCAL_CLIENT_ID } from './policy.cjs'
 declare const TABBY_MCP_VERSION: string
@@ -165,7 +165,24 @@ export async function startMcpServer (invoke: Invoke, initial: Snapshot, port = 
     // the adapter can flush its 413 response (notably on macOS). Drain unread
     // bytes afterward; the request timeout still bounds an unfinished upload.
     req[Symbol.asyncIterator] = () => req.iterator({ destroyOnReturn: false })
-    try { activity(client.id); await nodeHandler(req, res) } catch { if (!res.headersSent) answer(500); else res.destroy() }
+    // For chunked uploads the SDK discovers the limit mid-stream and sends
+    // Connection: close. Drain the tail instead, leaving Node to honor the
+    // client's connection policy and flush the complete JSON-RPC error.
+    const response: NodeServerResponseLike = req.method === 'POST' && req.headers['transfer-encoding'] ? {
+      get destroyed () { return res.destroyed },
+      on: (event, listener) => res.on(event, listener),
+      write: chunk => res.write(chunk),
+      end: chunk => res.end(chunk),
+      writeHead (status, headers) {
+        if (status === 413 && headers?.connection === 'close') {
+          req.resume()
+          const { connection, ...rest } = headers
+          return res.writeHead(status, rest)
+        }
+        return res.writeHead(status, headers)
+      },
+    } : res
+    try { activity(client.id); await nodeHandler(req, response) } catch { if (!res.headersSent) answer(500); else res.destroy() }
     finally { req.resume() }
   })
   http.headersTimeout = 5000; http.requestTimeout = 10000; http.timeout = 35000
