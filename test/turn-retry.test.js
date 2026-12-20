@@ -354,3 +354,50 @@ test('/compact uses a separate idle maintenance turn without creating or replaci
   await f.panel.runSlashCommand('/compact')
   assert.equal(f.started.length, 1, 'busy compaction cannot be queued or interleaved')
 })
+
+test('a stopped plan continues under the same goal without replay and a new goal starts independently', async t => {
+  const f = fixture(t)
+  await start(f)
+  const { panel, backend, event } = f
+  const receipts = []
+  backend.client.respond = (_, result) => receipts.push(result.success)
+  function report (revision) {
+    panel.handleEvent({ method: 'item/tool/call', id: revision, params: {
+      namespace: 'tabby_tabs', tool: 'task_plan', threadId: panel.threadId, turnId: panel.turnId,
+      arguments: { revision, complexity: 'medium', steps: [
+        { id: 'check', title: 'Inspect', check: 'Read status', status: 'done', evidence: 'Status verified' },
+        { id: 'report', title: 'Report', check: 'Deliver', status: 'running' },
+      ] },
+    } })
+  }
+  report(1)
+  const original = panel.livePlanEntry
+  assert.equal(original.plan.percent, 50)
+  panel.prompt = 'include the location'
+  await panel.send()
+  assert.equal(panel.livePlanEntry, original)
+  await panel.stop()
+  event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } })
+  event('turn/started', { turn: { id: 'turn-1' } })
+  assert.equal(panel.busy, false)
+  await panel.continueTask()
+  event('turn/started', { turn: { id: 'turn-2' } })
+  assert.equal(panel.livePlanEntry.plan.taskId, original.plan.taskId)
+  report(2)
+  assert.equal(original.outcome, 'stopped')
+  assert.equal(original.plan.report.revision, 1)
+  assert.equal(panel.livePlanEntry.plan.report.revision, 2)
+  backend.getGoal = async () => ({ status: 'complete' })
+  event('turn/completed', { turn: { id: 'turn-2', status: 'completed' } })
+  await new Promise(resolve => setImmediate(resolve))
+  panel.prompt = 'unrelated request'
+  await panel.send()
+  event('turn/started', { turn: { id: 'turn-3' } })
+  assert.equal(panel.livePlanEntry, undefined)
+  report(1)
+  assert.notEqual(panel.livePlanEntry.plan.taskId, original.plan.taskId)
+  assert.deepEqual(receipts, [true, true, true])
+  assert.equal(f.started.length, 3)
+  assert.equal(f.steered.length, 1)
+  assert.equal(f.interrupted.length, 1)
+})

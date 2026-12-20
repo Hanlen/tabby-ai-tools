@@ -2,6 +2,18 @@
 
 In Settings → AI Tools → Connections & models, select a connection and expand **Custom instructions** or **CLI session storage**. These settings have explicit Save / Discard actions. Saving does not run a model or interrupt an active task.
 
+## Plugin rules
+
+Open **Settings → AI Tools → General → Plugin rules · AGENTS.md**. Add your own rules at the end of the draft and click **Save instructions**. **Load defaults into draft** changes the editor only. **Discard draft and reload** fetches the current file. If another editor changed it, copy your draft before reloading, then merge the edits and save again.
+
+On first use the plugin creates `tabby-ai-tools/AGENTS.md` under the folder opened by **Settings → Plugins → Open Plugins Directory**. The editor shows its full path. Replacing the installed package under `node_modules` leaves the rules in place. Use a regular, nonempty UTF-8 file up to 32 KiB. If creation is unavailable on a read-only installation, the bundled rules apply. Repair an invalid file in an external editor before retrying.
+
+All connections share these rules, including scheduled tasks. The selected model receives the text, so keep credentials and private data out. Final answers and scheduled summaries include the outcome and any key resources the agent used. For example, if the agent reads a log in a tab you specified, the report identifies the terminal and the log. Tools and services also count, even when the agent uses no tabs. A `list_tabs` call counts as tool use without implying access to every tab listed. If the agent used no resources, you get just the result.
+
+If the agent reads or interacts with any tab you didn’t specify individually, the report also covers machine access and how the agent discovered and verified targets. This applies if you specified tab A and the agent also read tab B, or if you requested “all tabs” and the agent accessed any of them. The plugin repeats this condition and the redaction requirement after custom rules. Review generated reports before sharing them.
+
+API, Pi, Claude Code, Antigravity and WorkBuddy read the rules at the start of a turn. Codex sends them when opening or resuming a thread. Use `/new` to start with the latest rules. Saving does not restart ongoing work. The connection-specific instructions below have their own snapshots.
+
 ## Choose instructions
 
 Choose **AI Tools default** to edit the shared default, or **This connection** to override it. A connection can inherit the default, use inline text, bind an absolute local AGENTS.md/Markdown file, or disable the custom layer. The connection override replaces the shared custom layer.

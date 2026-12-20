@@ -101,6 +101,30 @@
 .codex-send-notice{align-self:stretch;flex:none;max-height:120px;overflow:auto;padding:6px 8px;border:1px solid #d28c27;border-radius:5px;background:rgba(210,140,39,.12);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .codex-retry-notice{max-height:180px}
 .codex-request-actions{display:flex;gap:6px;flex-wrap:wrap}
+.codex-plan{min-width:0;font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.codex-plan:not(.codex-plan-live){margin-top:6px}
+.codex-plan summary{display:block;cursor:pointer;padding:3px 2px;list-style:none}
+.codex-plan summary::-webkit-details-marker{display:none}
+.codex-plan-summary{display:flex;align-items:baseline;gap:6px}
+.codex-plan-summary::after{content:'⌄';margin-inline-start:auto}
+.codex-plan[open] .codex-plan-summary::after{content:'⌃'}
+.codex-plan-count,.codex-plan-percent{font-variant-numeric:tabular-nums;white-space:nowrap}
+.codex-plan-count{font-weight:600}
+.codex-plan-current{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.codex-plan-track,.codex-plan-track span{display:block;border-radius:3px;height:3px}
+.codex-plan-track{background:rgba(127,127,127,.22);margin-top:4px}
+.codex-plan-track span{background:var(--theme-accent,#359f89)}
+.codex-plan-body{max-height:180px;overflow:auto;overscroll-behavior:contain;padding-inline:3px}
+.codex-plan-live .codex-plan-body{max-height:min(18vh,160px)}
+.codex-plan-body ol{padding-inline-start:1.6em;margin:0}
+.codex-plan-body li{padding-block:4px}
+.codex-plan-state{font-weight:600;margin-inline-end:5px}
+.codex-plan-state span{margin-inline-end:3px}
+.codex-plan-body small{display:block;font-size:11px;opacity:.84}
+.codex-plan-body .codex-plan-evidence{opacity:1}
+.codex-plan-accepted .codex-plan-state{color:var(--theme-success,currentColor)}
+.codex-plan-error{color:var(--theme-error,currentColor)}
+@container (max-width:310px){.codex-plan-percent{display:none}.codex-plan-summary{gap:4px}}
 .codex-status-region{position:relative;display:grid;gap:6px;flex:none;min-width:0}
 .codex-status{
   display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:6px;

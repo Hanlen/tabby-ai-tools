@@ -34,6 +34,19 @@
           label(for='agent-show-terminal-commands') {{t("在目标终端显示 AI 命令")}}
           span#agent-show-terminal-commands-hint.settings-muted {{t("AI 提交命令时，在目标终端内显示命令，不切换标签。")}}
         input#agent-show-terminal-commands(type='checkbox', [ngModel]='settings.showTerminalCommands !== false', (ngModelChange)='settings.showTerminalCommands = $event; save()', aria-describedby='agent-show-terminal-commands-hint')
+      details.settings-disclosure.plugin-rules((toggle)='$any($event.target).open && loadPluginRules()')
+        summary
+          span.disclosure-title {{t("插件规则")}} · AGENTS.md
+          span.settings-muted {{t("所有连接")}}
+        .disclosure-body
+          p.settings-muted#plugin-rules-hint {{t("所有连接都会将规则发送给所选模型。请勿写入密码或密钥。使用 UTF-8，最多 32 KiB。")}}
+          label.plugin-rules-path(for='plugin-rules-draft', dir='ltr') {{pluginFile || "AGENTS.md"}}
+          textarea.form-control#plugin-rules-draft(rows='13', dir='auto', spellcheck='false', [(ngModel)]='pluginDraft', (ngModelChange)='pluginNotice = ""', [disabled]='pluginBusy || !pluginRules?.hash', aria-describedby='plugin-rules-hint', [attr.aria-invalid]='pluginRules && !pluginDraftValid ? "true" : null')
+          .memory-row
+            button.btn.btn-primary(type='button', (click)='savePluginRules()', [disabled]='pluginBusy || !pluginRules?.hash || !pluginDraftValid || pluginDraft === pluginRules?.text') {{t("Save instructions")}}
+            button.btn.btn-outline-secondary(type='button', (click)='loadPluginRules(true)', [disabled]='pluginBusy') {{t("放弃草稿并重新加载")}}
+            button.btn.btn-outline-secondary(type='button', (click)='pluginDraft = pluginDefaults; pluginNotice = ""', [disabled]='pluginBusy || !pluginRules?.hash || pluginDraft === pluginDefaults') {{t("恢复默认草稿")}}
+          p.settings-notice(*ngIf='pluginNotice', role='status') {{t(pluginNotice)}}
       details.settings-disclosure
         summary
           span.disclosure-title {{t("启动与日志")}}

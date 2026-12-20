@@ -131,6 +131,10 @@
 .disclosure-body > p:first-child { margin-top: 0; }
 .disclosure-body > :last-child { margin-bottom: 0; }
 .settings-general { padding: 4px 0; }
+.plugin-rules-path { display: block; font: 12px/1.5 monospace; overflow-wrap: anywhere; user-select: text; }
+.plugin-rules textarea { width: 100%; box-sizing: border-box; resize: vertical; font: 13px/1.55 monospace; }
+.plugin-rules textarea[aria-invalid=true] { border-color: var(--theme-error, #c44747); }
+.plugin-rules .memory-row { margin-top: 10px; }
 .settings-general > .section-heading { margin-bottom: 0; }
 .settings-default input[type='checkbox'] { flex: none; width: 18px; height: 18px; accent-color: var(--settings-focus); cursor: pointer; }
 .settings-default-label label { cursor: pointer; }

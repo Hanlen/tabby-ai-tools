@@ -67,6 +67,8 @@ Open an SSH tab in Tabby, then open **AI Tools**. Send a request like this, usin
 - **Keep tasks running after disconnects.** Leave **tmux** checked above the message box. On macOS, the plugin also checks both standard Homebrew locations. If the host has no tmux, tasks run in the selected shell. Reconnect to the same host with the same account and open **tmux tasks** to check progress. Tabby saves the final output and exit status before closing its dedicated session, including after a restart. [Setup and recovery](docs/guide.md#tmux-tasks)
 - **Schedule AI tasks.** Describe what to check, when to run it, and what to do if the check fails. Set up a one-time, interval, or daily task, then use **Scheduled tasks** above the message box or `/schedules` to see results, pause a task, or handle pending approval. Tasks run while Tabby is open. [Scheduled tasks](docs/scheduled-tasks.md)
 - **Review and resume work.** See submitted commands in their target terminal and expand tool calls for details. Use `/resume` to reopen a conversation for the current directory, and optionally save searchable terminal logs for tasks. [Terminal controls](docs/guide.md#标签访问与终端控制) · [Task logs](docs/terminal-logs.md)
+- **Track multi-step work.** When the model reports a plan, expand the sidebar progress bar to see each check, result or blocker. Final delivery waits for goal confirmation. [Task plans](docs/guide.md#任务计划与进度)
+- **Edit task reporting rules.** Open **Settings → AI Tools → General → Plugin rules · AGENTS.md** to add instructions for every connection. Reports include the outcome and any key resources the agent accessed. Machine access records and discovered targets appear only if the agent accesses a tab you didn’t specify individually. “All tabs” counts as unspecified. Keep secrets out of the file. [Plugin rules](docs/instructions-sessions.md#plugin-rules)
 - **Check context usage.** Open the sidebar status details to see the reported token count and context window for the active connection. [Sidebar status](docs/guide.md#模型状态与用量)
 - **Connect external AI clients over MCP.** Enable the local MCP service in AI Tools settings so a compatible client can read terminal output and send input to Tabby. [MCP setup](docs/mcp.md)
 
@@ -89,6 +91,8 @@ On Windows, the default Codex connection checks locally installed CLI versions i
 
 With the Codex or Claude Code shared-login option, the sidebar lists conversations from the selected Tabby space. Native transcripts can also appear in the original CLI's history. [Session spaces](docs/instructions-sessions.md)
 
+**New in 1.5.0.** Expand the sidebar plan to see which checks passed and what is blocking progress. Edit shared task rules in Settings. Reports now list the key resources the agent used, even if you named every tab. [1.5.0 release notes](docs/releases/1.5.0.md)
+
 **New in 1.4.2.** Use `/fast` on supported models, read another pane without switching tabs, and look up results after completed tmux sessions close. [1.4.2 release notes](docs/releases/1.4.2.md)
 
 **New in 1.4.1.** Send text and keys to a running program in a specific terminal, including over manual SSH. The **tmux** checkbox takes less space, and Tabby can find Homebrew tmux even when macOS leaves it out of the app’s PATH. [1.4.1 release notes](docs/releases/1.4.1.md)
@@ -99,4 +103,4 @@ With the Codex or Claude Code shared-login option, the sidebar lists conversatio
 
 In 1.3.1, WorkBuddy gained local CLI sign-in, shared Codex and Claude Code logins gained separate Tabby conversation lists, and AI-submitted commands became visible in their target pane. [1.3.1 release notes](docs/releases/1.3.1.md)
 
-[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.4.2) · [Development](docs/development.md)
+[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.5.0) · [Development](docs/development.md)

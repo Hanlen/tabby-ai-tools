@@ -1,4 +1,5 @@
-import { conversationOutcome, restoredOutcome, ConversationOutcome } from './agent-conversation-state'
+import { historyPlan, isPlanItem, planProgress, TASK_PLAN_TOOL, updatePlan } from './task-plan'
+import { conversationOutcome, restoredOutcome, ConversationOutcome, outcomeLabel } from './agent-conversation-state'
 import { isRateLimitError, retryDeadline, retryDuration } from './turn-retry'
 import { CLAUDE_CODE_ID } from './claude-code-profile'
 import { ANTIGRAVITY_ID } from './antigravity-profile'
@@ -744,6 +745,34 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     return this.t('{0} → {1} · 判定 {2} ms · {3} tokens', [this.t(COMPLEXITY_LABELS[route.classification.complexity]), target, route.classifierMs, route.classifierTokens ?? '—'])
   }
   get routeReason (): string { return this.taskRoute?.threadId === this.threadId ? this.taskRoute?.classification.reason || '' : '' }
+  readonly planComplexity = COMPLEXITY_LABELS
+  readonly planOutcome = outcomeLabel
+
+  // Steering messages share a turn. Only the original question owns that turn's plan.
+  get livePlanEntry (): ChatEntry | undefined {
+    if (!this.busy || !this.turnId) return
+    const entry = this.entries.find(item => item.kind === 'user' && item.turnId === this.turnId)
+    return entry?.plan || entry?.planError ? entry : undefined
+  }
+
+  private reportPlan (p: any): object {
+    if (this.panelDestroyed || !this.busy || !this.turnId || p.turnId !== this.turnId || this.cancelledTurnId || p.signal?.aborted) {
+      throw new Error('Task plan update outside the active turn.')
+    }
+    const entry = this.entries.find(item => item.kind === 'user' && item.turnId === this.turnId)
+    if (!entry) throw new Error('No active question for this plan.')
+    try {
+      const plan = updatePlan(entry.plan?.taskId || entry.routeTaskId || this.turnId, p.arguments, entry.plan, entry.routeComplexity)
+      entry.plan = plan
+      entry.planError = false
+      return { taskId: plan.taskId, revision: plan.report.revision, complexity: plan.report.complexity,
+        accepted: plan.done, total: plan.steps.length, awaitingGoal: plan.current?.status === 'verifying' }
+    } catch (error) {
+      entry.planError = true
+      throw error
+    }
+  }
+
   private sendAttempt = 0
   models: CodexModel[] = []
   effortModel?: CodexModel
@@ -2174,7 +2203,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     const entries: ChatEntry[] = []
     const sentByOwner = new Map<string, Map<string, ChatImage[]>>()
     const saved = this.savedOutcomes(threadId)
+    const confirmed = this.confirmedPlans(threadId)
     for (const turn of turns) {
+      let planOwner: ChatEntry | undefined
       const outcome = restoredOutcome(turn.status, saved[turn.id], turn)
       let firstUserMessage = true
       for (const item of turn.items || []) {
@@ -2196,6 +2227,15 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
           firstUserMessage = false
           entries.push({ id: item.id, kind: 'user', turnId: turn.id, outcome, text: visibleUserContent(item.content || []).map(part => part.text).join('\n'),
             ...(images.length ? { images } : {}) })
+          planOwner ||= entries[entries.length - 1]
+        } else if (isPlanItem(item)) {
+          if (!planOwner) continue
+          const plan = historyPlan(item)
+          if (plan && (!planOwner.plan || (plan.taskId === planOwner.plan.taskId && plan.report.revision > planOwner.plan.report.revision))) {
+            planOwner.plan = outcome === 'complete' && turn.status === 'completed' && !turn.sourceThreadId && confirmed.includes(turn.id)
+              ? planProgress(plan.taskId, plan.report, true) : plan
+            planOwner.planError = false
+          } else if (!plan && item.status === 'failed') planOwner.planError = true
         } else if (item.type === 'agentMessage' && item.text) {
           entries.push({ id: item.id, kind: 'agent', text: item.text })
         } else {
@@ -2637,6 +2677,18 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     if (!record) this.prompt = ''
     const displayText = attached ? [text, attachmentCaption(attached.payload)].join('\n') : text
     const navigationEntry: ChatEntry = { id: `user-${Date.now()}-${this.sendAttempt}`, kind: 'user', text: displayText, turnId: this.busy ? this.turnId : undefined, outcome: 'running' }
+    if (record) {
+      navigationEntry.routeComplexity = record.classification.complexity
+      navigationEntry.routeTaskId = record.taskId
+    } else if (!this.busy && this.goalStatus === 'active') {
+      const previous = [...this.entries].reverse().find(item => item.kind === 'user')?.turnId
+      const owner = previous && this.entries.find(item => item.kind === 'user' && item.turnId === previous)
+      if (owner) {
+        navigationEntry.plan = owner.plan
+        navigationEntry.routeComplexity = owner.routeComplexity
+        navigationEntry.routeTaskId = owner.routeTaskId
+      }
+    }
     this.entries.push(navigationEntry)
     const steering = this.busy && !!this.turnId
     try {
@@ -2962,6 +3014,14 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     if (event.id === undefined && p.turnId && this.turnId && p.turnId !== this.turnId) return
     if (event.id !== undefined) {
       if (event.method === 'item/tool/call') {
+        // A progress report is a display update, never a terminal/workflow operation.
+        if (p.namespace === 'tabby_tabs' && p.tool === TASK_PLAN_TOOL.name) {
+          let success = true, text: string
+          try { text = JSON.stringify(this.reportPlan(p)) }
+          catch (error: any) { success = false; text = error.message }
+          this.codex.client.respond(event.id, { success, contentItems: [{ type: 'inputText', text }] })
+          return
+        }
         this.clearRetryState()
         // A stopped tool can finish after the user has selected another backend.
         const client = this.codex.client
@@ -3078,10 +3138,18 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         break
       }
       case 'turn/started': {
+        if (p.turn.id === this.cancelledTurnId || (p.turn.id !== this.turnId && this.entries.some(entry =>
+          entry.kind === 'user' && entry.turnId === p.turn.id && entry.outcome && entry.outcome !== 'running'))) break
         this.navigationTurnId = p.turn.id
         const previousTurn = [...this.entries].reverse().find(entry => entry.kind === 'user' && entry.turnId)?.turnId
         const pendingInput = this.entries.some(entry => entry.kind === 'user' && entry.outcome === 'running' && !entry.turnId)
-        if (!pendingInput && previousTurn && this.goalStatus === 'active' && this.latestTurnStatus === 'completed') {
+        const owner = previousTurn && this.entries.find(item => item.kind === 'user' && item.turnId === previousTurn)
+        if (!pendingInput && owner && owner.plan && previousTurn !== p.turn.id && this.goalStatus === 'active' && this.busy &&
+            this.latestTurnStatus !== 'completed') {
+          // Explicit continuation after an interruption must not rewrite the stopped question's outcome.
+          this.entries.push({ id: 'continue-' + p.turn.id, turnId: p.turn.id, kind: 'user', text: this.t('继续当前目标'),
+            outcome: 'running', plan: owner.plan, routeComplexity: owner.routeComplexity, routeTaskId: owner.routeTaskId })
+        } else if (!pendingInput && previousTurn && this.goalStatus === 'active' && this.latestTurnStatus === 'completed') {
           for (const entry of this.entries) if (entry.kind === 'user' && entry.turnId === previousTurn) {
             entry.navigationTurnIds = [...new Set([...(entry.navigationTurnIds || []), previousTurn])]
             entry.turnId = p.turn.id
@@ -3341,6 +3409,13 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private updateActivity (item: any, running: boolean): void {
+    if (isPlanItem(item)) {
+      if (item.status === 'failed' && this.busy && this.turnId) {
+        const owner = this.entries.find(entry => entry.kind === 'user' && entry.turnId === this.turnId)
+        if (owner) owner.planError = true
+      }
+      return
+    }
     const activity = activityEntry(item, running)
     if (!activity) {
       // Codex can complete reasoning with no text, after streaming its summary.
@@ -3374,8 +3449,28 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     } catch { return {} }
   }
 
+  // Only confirmation IDs are cached. Titles, checks and evidence stay in the provider's scoped history.
+  private confirmedPlans (threadId = this.threadId): string[] {
+    try {
+      const ids = JSON.parse(localStorage.getItem(this.navigationKey(threadId) + ':plans') || '[]')
+      if (Array.isArray(ids)) return ids.filter(value => typeof value === 'string')
+    } catch { /* Missing metadata leaves the final step pending. */ }
+    return []
+  }
+
   private markNavigation (turnId: string, outcome: ConversationOutcome): void {
-    for (const entry of this.entries) if (entry.kind === 'user' && entry.turnId === turnId) entry.outcome = outcome
+    for (const entry of this.entries) if (entry.kind === 'user' && entry.turnId === turnId) {
+      entry.outcome = outcome
+      if (!entry.plan || !turnId) continue
+      const confirmed = !entry.planError && outcome === 'complete' && this.goalStatus === 'complete' &&
+        this.latestTurnStatus === 'completed' && this.cancelledTurnId !== turnId
+      entry.plan = planProgress(entry.plan.taskId, entry.plan.report, confirmed)
+      try {
+        const ids = this.confirmedPlans().filter(id => id !== turnId)
+        if (confirmed) ids.push(turnId)
+        localStorage.setItem(this.navigationKey() + ':plans', JSON.stringify(ids.slice(-1000)))
+      } catch { /* A failed cache write cannot block task completion. */ }
+    }
     if (!turnId || outcome === 'running') return
     try {
       const saved = this.savedOutcomes()

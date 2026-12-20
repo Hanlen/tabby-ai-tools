@@ -67,6 +67,8 @@
 - **断线后继续运行。** 保持消息框上方的 **tmux** 处于勾选状态。macOS 会额外检查 Homebrew 的两个常用安装目录。目标主机没有 tmux 时沿用原 Shell。用同一账号连回原主机后，打开 **tmux 任务** 即可查看进度。插件读回并保存任务结果后会自动关闭专用会话，重启恢复时也会清理已完成的任务。[使用与恢复](docs/guide.md#tmux-tasks)
 - **设置定时 AI 任务。** 在对话中说明执行时间、检查目标和异常处理规则，支持单次、按间隔或每日执行。用输入框上方的 **定时任务** 或 `/schedules` 查看记录、暂停任务或处理审批。任务在 Tabby 打开时运行。 [定时任务](docs/scheduled-tasks.md)
 - **查看记录并恢复会话。** 在目标终端内查看 AI 提交的命令，也可展开工具调用查看详情。用 `/resume` 恢复当前目录的历史会话，或开启可搜索的任务终端日志。 [终端控制](docs/guide.md#标签访问与终端控制) · [终端日志](docs/terminal-logs.md)
+- **查看多步任务进度。** 模型上报计划后，展开侧栏进度条，查看每一步的验收条件、结果和阻塞原因。目标确认完成后才计入最后一步。[任务计划](docs/guide.md#任务计划与进度)
+- **编辑任务报告规则。** 在 **设置 → AI Tools → 通用设置 → 插件规则 · AGENTS.md** 中为所有连接补充规则。报告包含操作结果，只要访问过关键资源就列出记录。只有实际访问了你未直接指明的 Tab，才补充机器访问记录和自主发现的目标。“所有 Tab”也算未指明具体 Tab。请勿将凭据写入规则。[插件规则](docs/guide.md#插件规则与任务报告)
 - **查看上下文用量。** 打开侧栏状态详情，查看当前连接上报的 token 数和上下文窗口。 [侧栏状态](docs/guide.md#模型状态与用量)
 - **通过 MCP 接入外部 AI。** 在 AI Tools 设置中启用本地 MCP 服务，兼容的客户端即可读终端输出并向 Tabby 发送输入。 [MCP 配置](docs/mcp.md)
 
@@ -89,6 +91,8 @@ Windows 上的默认 Codex 连接会在后台复查本机已安装版本，确�
 
 Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间的会话。原生对话也可能出现在对应 CLI 的历史记录里。 [会话空间](docs/instructions-sessions.md)
 
+**1.5.0 更新。** 展开侧栏任务计划，查看已通过的检查和阻塞原因。在设置中编辑插件共享规则。即使只访问了你指定的 Tab，报告也会列出实际使用的关键资源。[1.5.0 版本说明](docs/releases/1.5.0.md)
+
 **1.4.2 更新。** 支持的模型可用 `/fast` 提速。侧栏可以直接读取其他标签页或分屏，无需切换焦点。任务结束并关闭专用 tmux 会话后，仍可按任务 ID 查询结果。[1.4.2 版本说明](docs/releases/1.4.2.md)
 
 **1.4.1 更新。** 可向指定终端里运行的程序发送文本和按键，包括手动 SSH 登录后的远程程序。侧栏复选框简写为 **tmux**。macOS 图形界面的 PATH 缺少 Homebrew 时，插件也能找到常用目录下的 tmux。[1.4.1 版本说明](docs/releases/1.4.1.md)
@@ -99,4 +103,4 @@ Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间
 
 1.3.1 支持 WorkBuddy 本机 CLI 登录、用已有 Codex 或 Claude Code 登录管理独立的 Tabby 会话列表，以及在目标分屏查看 AI 提交的命令。 [1.3.1 版本说明](docs/releases/1.3.1.md)
 
-[界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.4.2) · [开发说明](docs/development.md)
+[界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.5.0) · [开发说明](docs/development.md)

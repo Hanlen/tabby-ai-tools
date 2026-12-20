@@ -17,6 +17,7 @@ import { Subscription } from 'rxjs'
 import { ScheduledTasksService } from './scheduled-tasks.service'
 import { ScheduleDocument, ScheduledTask, ScheduledRun, activeRun } from './scheduled-tasks'
 import { formatDateTime, getLanguage, SUPPORTED_LANGUAGES, textDirection, translate } from './i18n'
+import { DEFAULT_PLUGIN_AGENTS, pluginAgentsPath, PluginRules, readPluginRules, savePluginRules, validPluginDraft } from './plugin-agents'
 import { AgentInstructions, InstructionsSnapshot, resolveInstructions, validateInstructions } from './agent-instructions'
 import { NativeEngine, NativeSpaceChoice, SessionSpaceConfig, systemLoginSpaceField, systemLoginSpaceId, isSharedLoginSessionSpace, privateSpaceConfig, sharedLoginSpaceId, sessionSpaceConfig, resolveSessionSpace, prepareSessionSpace, sessionEnvironment, nativeLoginCommand } from './session-space'
 import { CodexClient } from './codex-client'
@@ -272,6 +273,49 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
   private testing = new Map<string, AbortController>()
   private destroyed = false
   get settings (): AgentSettings { return this.config.store.codexAgent as AgentSettings }
+  pluginRules?: PluginRules
+  pluginDraft = ''
+  pluginNotice = ''
+  pluginBusy = false
+  readonly pluginDefaults = DEFAULT_PLUGIN_AGENTS
+  readonly pluginFile = pluginAgentsPath(this.platform?.getConfigPath?.())
+  get pluginDraftValid (): boolean { return validPluginDraft(this.pluginDraft) }
+
+  async loadPluginRules (reload = false): Promise<void> {
+    if (this.pluginBusy || (!reload && this.pluginRules)) return
+    this.pluginBusy = true
+    this.pluginNotice = ''
+    try {
+      const rules = await readPluginRules(this.pluginFile)
+      this.pluginRules = rules
+      this.pluginDraft = rules.text
+      if (!rules.hash) this.pluginNotice = '插件目录不可写，正在使用内置规则。'
+    } catch {
+      this.pluginNotice = '无法读取 AGENTS.md，请检查文件格式与权限。'
+    } finally {
+      this.pluginBusy = false
+      if (!this.destroyed) this.changeDetector?.markForCheck()
+    }
+  }
+
+  async savePluginRules (): Promise<void> {
+    const file = this.pluginFile, hash = this.pluginRules?.hash
+    if (!file || !hash || this.pluginBusy || !this.pluginDraftValid || this.pluginDraft === this.pluginRules?.text) return
+    this.pluginBusy = true
+    try {
+      this.pluginRules = await savePluginRules(file, this.pluginDraft, hash)
+      this.pluginDraft = this.pluginRules.text
+      this.pluginNotice = '已保存。新建会话可应用最新规则。'
+    } catch (error: any) {
+      this.pluginNotice = error.message === 'Plugin instructions changed' || error.code === 'EEXIST'
+        ? '文件已被修改。请先复制草稿，再重新加载。'
+        : '保存失败，草稿已保留。请检查插件目录权限。'
+    } finally {
+      this.pluginBusy = false
+      if (!this.destroyed) this.changeDetector?.markForCheck()
+    }
+  }
+
   instructionScope = 'connection'
   instructionNotice = ''
   instructionPreview?: InstructionsSnapshot

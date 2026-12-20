@@ -177,6 +177,9 @@ test('scheduled workflow repeatedly observes output, branches, executes and save
   const calls = [], released = []
   const agent = backend(async ({ ask, event, text }) => {
     assert.match(text, /独立执行|本次定时任务/)
+    assert.match(text, /evidence 和最终回复.*AGENTS\.md.*只要访问过关键资源就列出关键资源访问记录/)
+    assert.match(text, /仅在实际访问了用户未直接指明的 Tab 时补充机器访问记录和自主发现的目标.*脱敏/)
+    assert.doesNotMatch(text, /四项报告要求/)
     const first = output(await ask('read_tab', { tabId: 'fresh' }))
     if (first.text === 'unhealthy') await ask('send_input', { tabId: 'fresh', text: 'systemctl restart app', submit: true })
     const verified = output(await ask('read_tab', { tabId: 'fresh' }))

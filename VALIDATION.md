@@ -1,3 +1,15 @@
+# 1.5.0 validation
+
+On Linux with Node 22.23.5, 1,351 tests passed and seven Windows-only cases were skipped. The report tests check that the full template and each section heading appear once. They cover key resources used in named tabs or without tabs, additional tabs, “all tabs”, scheduled summaries, saved rules and WorkBuddy's final reply.
+
+With the executable field blank, Codex CLI 0.179.0 ran against an isolated local Responses endpoint. One run retrieved a terminal result after tmux closed. A separate run reported a two-step plan and recovered the same 50% progress from history. Each run interrupted a later turn and continued on the same thread without repeating the tool call.
+
+Claude Code process and MCP fixtures cover plan updates, history, stopping, launcher replacement and missing flags. A separate npm launcher test checked target changes and recovery from a missing `--settings` option without sending a prompt.
+
+Chromium rendered the Angular plan at 220 and 420 pixels and the rules editor at 320 and 680 pixels in all 12 languages. Checks covered keyboard access, draft recovery and conflicting edits. Both READMEs selected the static images with reduced motion enabled and the GIFs otherwise.
+
+These tests verify instruction delivery and structured tool responses. Live model compliance, native desktop upgrades, real accounts and user SSH environments remain unverified.
+
 # 1.4.2 validation
 
 On Linux with Node 22.23.5, 1,339 tests passed and seven Windows-only cases were skipped. Skill checks, type checks and the production build passed.

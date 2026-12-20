@@ -23,6 +23,7 @@ require.extensions['.ts'] = (module, filename) => {
   } }).outputText, filename)
 }
 const { ApiAgent } = require('../src/api-agent.ts')
+const { updatePlan, planProgress, historyPlan } = require('../src/task-plan.ts')
 const { AgentStore, profileFingerprint } = require('../src/agent-store.ts')
 const { ApiProviderAdapter } = require('../src/api-provider.ts')
 const { normalizeApiProfile, PROVIDER_URLS, PROVIDER_ENV, PROVIDER_REGIONS } = require('../src/agent-types.ts')
@@ -2485,6 +2486,7 @@ for (const provider of ['openai', 'deepseek', 'glm', 'kimi', 'kimi-coding', 'bai
       const f = await fixture(t, provider, (req, res, round) => {
         const system = provider === 'openai' ? req.body.instructions : provider === 'claude' ? req.body.system : req.body.messages[0].content
         assert.ok(system.includes(require('../src/tabby-knowledge.json').skill))
+        assert.ok(system.includes(require('../src/tabby-knowledge.json').agents.trim()))
         const latest = feedbackResults(provider, req.body).at(-1)
         let next
         if (!latest || latest.sent) next = { name: 'read_tab', args: { tabId: 'agent', waitMs: 0 } }
@@ -2715,3 +2717,135 @@ test('/fast matches the exact highspeed sibling across pages and leaves the save
   }
   assert.equal(f.requests.filter(req => req.method === 'POST').length, 2)
 })
+
+function planReport (revision, statuses) {
+  return { revision, complexity: 'medium', steps: statuses.map((status, index) => ({
+    id: 'step-' + index, title: 'Step ' + index, check: 'Inspect output ' + index, status,
+    ...(['done', 'waiting', 'failed'].includes(status) ? { evidence: status + ' result ' + index } : {}),
+  })) }
+}
+
+test('milestones count verified results once, survive scope changes, and reserve final delivery for goal confirmation', () => {
+  let plan
+  const observe = (report, percent) => {
+    plan = updatePlan('goal', report, plan)
+    assert.equal(plan.percent, percent)
+    assert.equal(updatePlan('goal', report, plan), plan)
+  }
+  observe(planReport(1, ['running', 'pending', 'pending', 'pending']), 0)
+  observe(planReport(2, ['done', 'running', 'pending', 'pending']), 25)
+  observe(planReport(3, ['done', 'done', 'waiting', 'pending']), 50)
+  assert.equal(plan.current.evidence, 'waiting result 2')
+  observe(planReport(4, ['done', 'done', 'failed', 'pending']), 50)
+  observe(planReport(5, ['done', 'done', 'running', 'pending', 'pending']), 40)
+  observe(planReport(6, ['running', 'done', 'pending', 'pending', 'pending']), 20)
+  const reduced = planReport(7, ['done', 'done', 'done', 'running'])
+  assert.throws(() => updatePlan('goal', reduced, plan), /scope change/)
+  observe({ ...reduced, change: 'Combined verification and handoff' }, 75)
+  observe(planReport(8, ['done', 'done', 'done', 'done']), 75)
+  assert.equal(plan.steps.at(-1).accepted, false)
+  assert.equal(planProgress(plan.taskId, plan.report, true).percent, 100)
+  assert.equal(planProgress('goal', planReport(1, ['waiting', 'done']), true).percent, 0)
+})
+
+test('plan validation rejects stale revisions, missing evidence, duplicate IDs and invalid dependencies', () => {
+  const plan = updatePlan('a', planReport(1, ['running', 'pending']), undefined, 'hard')
+  assert.equal(plan.report.complexity, 'hard')
+  assert.equal(updatePlan('a', { revision: 1, complexity: 'simple', steps: [] }).percent, undefined)
+  assert.throws(() => updatePlan('a', planReport(1, [])))
+  assert.throws(() => updatePlan('other', planReport(2, ['done', 'running']), plan), /another goal/)
+  for (const revision of [0, 1, 3, 2.5]) assert.throws(() => updatePlan('a', planReport(revision, ['done', 'running']), plan))
+  for (const status of ['done', 'failed', 'waiting']) {
+    const report = planReport(2, [status, 'pending'])
+    report.steps[0].evidence = ' '
+    assert.throws(() => updatePlan('a', report, plan), /result or blocking reason/)
+  }
+  for (const patch of [{ id: 'step-0' }, { dependsOn: ['step-0'] }, { dependsOn: ['step-1'] }, { status: 'skipped' }, { title: 'x'.repeat(121) }]) {
+    const report = planReport(2, ['running', 'done'])
+    Object.assign(report.steps[1], patch)
+    assert.throws(() => updatePlan('a', report, plan))
+  }
+  assert.equal(plan.done, 0)
+  const item = { type: 'dynamicToolCall', namespace: 'tabby_tabs', tool: 'task_plan', success: true, status: 'completed',
+    arguments: plan.report, contentItems: [{ text: JSON.stringify({ revision: 1, complexity: 'hard', taskId: 'a' }) }] }
+  assert.equal(historyPlan(item).taskId, 'a')
+  for (const partial of [{ type: 'commandExecution' }, { success: false }, { status: 'inProgress' }, { contentItems: [] }, { arguments: planReport(2, ['running']) }]) {
+    assert.equal(historyPlan({ ...item, ...partial }), undefined)
+  }
+})
+
+test('sidebar plan belongs to the live turn, stays provisional on stop and cannot trigger a terminal action', () => {
+  const responses = []
+  const backend = { client: { respond: (_, response) => responses.push(response) } }
+  const panel = new CodexPanelComponent({ store: { codexAgent: {} } }, backend, zone, {}, panelTools)
+  const entry = { kind: 'user', turnId: 'current', routeComplexity: 'hard', routeTaskId: 'routed' }
+  Object.assign(panel, { threadId: 'chat', turnId: 'current', busy: true, goalStatus: 'active', entries: [entry, { kind: 'user', turnId: 'current' }] })
+  const submit = (revision, options) => panel.handleEvent({ id: revision, method: 'item/tool/call',
+    params: { threadId: 'chat', turnId: 'current', namespace: 'tabby_tabs', tool: 'task_plan', arguments: planReport(revision, ['done', 'done']), ...options } })
+  submit(1, { threadId: 'other' })
+  assert.equal(responses.length, 0)
+  submit(1, { turnId: 'other' })
+  submit(1, { signal: AbortSignal.abort() })
+  assert.deepEqual(responses.map(r => r.success), [false, false])
+  assert.equal(panel.livePlanEntry, undefined)
+  submit(1)
+  assert.equal(panel.livePlanEntry, entry)
+  assert.equal(entry.plan.taskId, 'routed')
+  assert.equal(entry.plan.report.complexity, 'hard')
+  assert.equal(entry.plan.percent, 50)
+  submit(3)
+  assert.equal(entry.planError, true)
+  submit(2)
+  assert.equal(entry.planError, false)
+  panel.cancelledTurnId = 'current'
+  submit(3)
+  assert.equal(responses.at(-1).success, false)
+  panel.handleEvent({ method: 'turn/completed', params: { threadId: 'chat', turn: { id: 'current', status: 'interrupted' } } })
+  panel.handleEvent({ method: 'thread/goal/updated', params: { threadId: 'chat', goal: { status: 'complete' } } })
+  submit(3)
+  assert.equal(entry.plan.report.revision, 2)
+  assert.equal(entry.plan.percent, 50)
+  assert.equal(entry.outcome, 'stopped')
+  assert.equal(panel.livePlanEntry, undefined)
+})
+
+for (const provider of ['openai', 'claude', 'custom']) {
+  test(provider + ' sidebar runs a read-only plan, confirms final delivery and restores structured history without replay', async t => {
+    const f = await fixture(t, provider, (req, res, round) => {
+      if (round === 1) assert.match(JSON.stringify(req.body.tools), /"task_plan"/)
+      const calls = [
+        { name: 'task_plan', args: planReport(1, ['running', 'pending']) },
+        { name: 'task_plan', args: planReport(2, ['done', 'done']) },
+        { name: 'agent_goal_update', args: { status: 'complete', evidence: 'Both checks passed' } },
+      ]
+      reply(provider, res, round, calls[round - 1])
+    })
+    const cache = new Map()
+    const original = global.localStorage
+    global.localStorage = { getItem: key => cache.get(key), setItem: (key, value) => cache.set(key, value) }
+    t.after(() => { global.localStorage = original })
+    const panel = new CodexPanelComponent({ store: { codexAgent: { ...settings, apiProfiles: [f.profile] } } }, f.agent, zone, {}, panelTools)
+    const entry = { id: 'input', kind: 'user', text: 'Inspect', outcome: 'running' }
+    Object.assign(panel, { threadId: f.id, profileId: f.profile.id, cwd: '/workspace', connected: true, loading: false, entries: [entry] })
+    const seen = []
+    f.agent.on('event', event => {
+      panel.handleEvent(event)
+      if (event.method === 'item/tool/call') seen.push(panel.livePlanEntry?.plan?.percent)
+    })
+    await f.agent.setGoal(f.id, 'Inspect', 0)
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'Inspect', '/workspace', { ...settings, sandbox: 'read-only' })
+    assert.equal((await done).status, 'completed')
+    await flush()
+    assert.deepEqual(seen, [0, 50])
+    assert.equal(entry.plan.percent, 100)
+    const history = await panel.readHistory(f.id)
+    assert.equal(history.entries.find(item => item.kind === 'user').plan.percent, 100)
+    assert.ok(!history.entries.some(item => item.title === 'task_plan'))
+    assert.doesNotMatch(JSON.stringify([...cache]), /Inspect|done result/)
+    panel.profileId = 'different'
+    assert.equal((await panel.readHistory(f.id)).entries.find(item => item.kind === 'user').plan.percent, 50)
+    assert.equal(f.requests.length, 4)
+    assert.equal(f.agent.definitions(true).some(tool => tool.name === 'task_plan'), false)
+  })
+}

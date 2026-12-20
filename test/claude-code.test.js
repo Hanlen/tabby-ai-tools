@@ -233,6 +233,7 @@ test('native Claude streams through authenticated loopback MCP and records tool 
   assert.ok(capture.args.includes('--disable-slash-commands'))
   assert.ok(capture.args.includes('--append-system-prompt-file'))
   assert.ok(capture.system.includes('agent_goal_update'))
+  assert.ok(capture.system.includes(require('../src/tabby-knowledge.json').agents.trim()))
   await assert.rejects(fs.promises.stat(capture.args[capture.args.indexOf('--mcp-config') + 1]), { code: 'ENOENT' })
   await assert.rejects(fetch(capture.config.url), /fetch failed/)
 })
@@ -986,4 +987,29 @@ test('Claude Code Fast is gated by model and CLI version and only changes the in
   await f.agent.startTurn(id, 'Do not submit', f.root, { ...f.settings, turnSpeed: { threadId: id, model: model.model, tier: 'fast' } })
   assert.match((await completion).error.message, /Fast/)
   assert.doesNotMatch(f.capture().input, /Do not submit/)
+})
+
+test('Claude local sends a structured sidebar plan through MCP and history restores it without another CLI invocation', async t => {
+  const f = await fixture(t, { tools: [
+    { name: 'task_plan', arguments: { revision: 1, complexity: 'medium', steps: [
+      { id: 'one', title: 'Check', check: 'Read status', status: 'done', evidence: 'OK' },
+      { id: 'two', title: 'Write', check: 'See the report', status: 'running', dependsOn: ['one'] },
+    ] } },
+  ] })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  const panel = new CodexPanelComponent({ store: { codexAgent: f.settings } }, f.agent, { run: fn => fn() }, {}, { releaseOwner: () => {} })
+  const question = { id: 'first', kind: 'user', text: 'Inspect', outcome: 'running' }
+  Object.assign(panel, { cwd: f.root, threadId: id, profileId: 'claude-code', loading: false, connected: true, entries: [question] })
+  const calls = []
+  f.agent.on('event', event => {
+    if (event.method === 'item/tool/call') calls.push(event.params.tool)
+    panel.handleEvent(event)
+  })
+  const finished = done(f.agent)
+  await f.agent.startTurn(id, question.text, f.root, f.settings)
+  assert.equal((await finished).status, 'completed')
+  assert.equal(question.plan.percent, 50)
+  assert.equal((await panel.readHistory(id)).entries.find(entry => entry.kind === 'user').plan.percent, 50)
+  assert.deepEqual(calls, ['task_plan'])
 })

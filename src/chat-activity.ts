@@ -2,6 +2,10 @@
 export type ChatImage = { name: string } & ({ src: string } | { owner: string; id: string })
 
 export interface ChatEntry {
+  plan?: import('./task-plan').TaskPlan
+  planError?: boolean
+  routeTaskId?: string
+  routeComplexity?: import('./task-routing').TaskComplexity
   navigationTurnIds?: string[]
   turnId?: string
   outcome?: import('./agent-conversation-state').ConversationOutcome

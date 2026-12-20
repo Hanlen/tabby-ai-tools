@@ -33,7 +33,7 @@ export async function resolveScheduledInput (backend: AgentBackend, task: Schedu
   })
   ports.signal.addEventListener('abort', stop, { once: true })
   const timeout = setTimeout(() => { error = '自动决策查找超过 60 秒'; stop() }, 60000)
-  const settings = { ...task.settings, sandbox: 'read-only' as const, approvalPolicy: 'never' as const, threads: {}, tabToolThreads: {}, tabToolVersions: {} }
+  const settings = { ...task.settings, sandbox: 'read-only' as const, approvalPolicy: 'never' as const, backgroundTask: 'input' as const, threads: {}, tabToolThreads: {}, tabToolVersions: {} }
   const event = (event: any) => {
     if (!threadId || event.params?.threadId !== threadId) return
     queue = queue.then(async () => {

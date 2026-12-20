@@ -2,7 +2,8 @@ import { Inject, NgModule, OnDestroy } from '@angular/core'
 import { CommonModule, DOCUMENT } from '@angular/common'
 import { FormsModule } from '@angular/forms'
 import { combineLatest, Subscription } from 'rxjs'
-import TabbyCoreModule, { ConfigProvider, ToolbarButtonProvider } from 'tabby-core'
+import { pluginAgentsPath, readPluginRules } from './plugin-agents'
+import TabbyCoreModule, { ConfigProvider, PlatformService, ToolbarButtonProvider } from 'tabby-core'
 import { SettingsTabProvider } from 'tabby-settings'
 import { CodexConfigProvider } from './config'
 import { CodexService } from './codex.service'
@@ -55,7 +56,9 @@ export default class CodexAgentModule implements OnDestroy {
   private readonly robotStyle: HTMLStyleElement
   private readonly scheduleStatus: Subscription
 
-  constructor (runtime: CodexRuntimeService, schedules: ScheduledTasksService, i18n: AgentI18nService, mcp: McpService, @Inject(DOCUMENT) private document: Document) {
+  constructor (runtime: CodexRuntimeService, schedules: ScheduledTasksService, i18n: AgentI18nService, mcp: McpService, @Inject(DOCUMENT) private document: Document, platform: PlatformService) {
+    // Best effort at startup. The editor and task dispatch surface file errors.
+    void readPluginRules(pluginAgentsPath(platform.getConfigPath())).catch(() => undefined)
     this.robotStyle = document.createElement('style')
     this.robotStyle.textContent = require('./robot-icon.css')
     document.head.appendChild(this.robotStyle)

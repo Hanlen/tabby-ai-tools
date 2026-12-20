@@ -15,6 +15,8 @@ export interface AgentSettings {
   spaceThreads?: Record<string, Record<string, string>>
   /** Internal isolated decision sessions have no native or Tabby write tools. */
   decisionOnly?: boolean
+  /** A scheduled execution has no interactive sidebar to receive task plans. */
+  backgroundTask?: 'run' | 'input'
   taskRouting?: TaskRoutingPolicy
   /** Per-turn overlay. Never saved as connection configuration. */
   turnSpeed?: { threadId: string; model: string; tier: import('./model-speed').TurnSpeed; apiFast?: import('./model-speed').ApiFast }

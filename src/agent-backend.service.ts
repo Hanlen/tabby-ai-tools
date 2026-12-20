@@ -2,6 +2,7 @@ import { persistInvalidCodexSelector } from './cli-selector-recovery'
 import { Injectable } from '@angular/core'
 import { ConfigService, PlatformService } from 'tabby-core'
 import * as path from 'path'
+import { pluginAgentsPath } from './plugin-agents'
 import * as os from 'os'
 import { promises as fs } from 'fs'
 import { AgentBackend, ApiProfile, apiPath, normalizeApiProfile } from './agent-types'
@@ -151,6 +152,12 @@ export class AgentBackendFactory {
   }
 
   create (id = '', isolated = false, override?: Pick<ApiProfile, 'model' | 'reasoningEffort'>, storeOverride?: AgentStore): AgentBackend {
+    const backend = this.createBackend(id, isolated, override, storeOverride)
+    backend.pluginAgentsFile = pluginAgentsPath(this.platform.getConfigPath())
+    return backend
+  }
+
+  private createBackend (id: string, isolated: boolean, override?: Pick<ApiProfile, 'model' | 'reasoningEffort'>, storeOverride?: AgentStore): ApiAgent | CodexService {
     const configPath = this.platform.getConfigPath()
     const store = storeOverride || (configPath ? new AgentStore(path.join(path.dirname(configPath), 'tabby-agent-sessions')) : undefined)
     if (!id) {

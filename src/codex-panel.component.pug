@@ -124,12 +124,38 @@
       button.btn.btn-outline-secondary.btn-sm(type='button', (click)='openWorkBuddyLogin()', [disabled]='workBuddyLoginOpening || authRecovering') {{t("打开 WorkBuddy 登录终端")}}
       button.btn.btn-outline-secondary.btn-sm(type='button', (click)='reconnectWorkBuddyAfterLogin()', [disabled]='loading || busy || !!request || authRecovering || workBuddyLoginOpening') {{t("检查登录并重连")}}
   small.codex-detail-error(*ngIf='!modelPicker && modelError', role='alert') {{t(modelError)}}
+  ng-template(#taskPlan='', let-owner='', let-live='live')
+    small.codex-plan-error(*ngIf='owner.planError', role='status') {{t("计划更新失败")}}
+    ng-container(*ngIf='owner.plan as plan')
+      small.codex-plan-simple(*ngIf='live && !plan.steps.length') {{t(planComplexity[plan.report.complexity])}} · {{t("进行中")}}
+      details.codex-plan(*ngIf='plan.steps.length', [open]='live', [class.codex-plan-live]='live')
+        summary([attr.title]='t("任务计划")')
+          span.codex-plan-summary(aria-live='polite', aria-atomic='true')
+            span {{t(planComplexity[plan.report.complexity])}}
+            bdi.codex-plan-count {{plan.done}}/{{plan.steps.length}}
+            bdi.codex-plan-percent {{plan.percent}}%
+            span.codex-plan-current(dir='auto', *ngIf='live && plan.current as current') {{t(current.label)}} · {{current.title}}
+            span.codex-plan-current(*ngIf='!live') {{t(planOutcome(owner.outcome))}}
+          span.codex-plan-track(role='progressbar', [attr.aria-label]='t("任务计划")', [attr.aria-valuenow]='plan.percent', [attr.aria-valuetext]='t("已验收 {0}/{1}", [plan.done, plan.steps.length])')
+            span([style.width.%]='plan.percent')
+        .codex-plan-body(tabindex='0', [attr.aria-label]='t("任务计划")')
+          small(*ngIf='plan.report.change', dir='auto') {{plan.report.change}}
+          ol
+            li(*ngFor='let step of plan.steps', [class.codex-plan-accepted]='step.accepted')
+              span.codex-plan-state
+                span(aria-hidden='true') {{step.icon}}
+                | {{t(step.label)}}
+              bdi {{step.title}}
+              small(dir='auto') {{step.check}}
+              small.codex-plan-evidence(*ngIf='step.evidence', dir='auto') {{step.evidence}}
   .codex-status-region
     button.codex-status(#statusToggle, type='button', [class.codex-done]='status === "任务已完成"', (click)='toggleStatus()', (keydown.escape)='statusOpen && $event.stopPropagation(); statusOpen && toggleStatus()', [attr.title]='t(status)', [attr.aria-expanded]='statusOpen', [attr.aria-label]='t("任务状态：{0}；展开或收起详情", [t(status) + (goalNeedsAttention ? " · " + t("目标：{0}", [t(goalLabel)]) : "")])')
       span.codex-status-indicator([class.codex-connection-ready]='connected && !connectionSelectionPending && !loading', [class.codex-connection-unavailable]='!loading && (!connected || connectionSelectionPending)', aria-hidden='true')
       span.codex-status-text {{t(status)}}
       span.codex-goal-status(*ngIf='goalNeedsAttention') {{t("目标：{0}", [t(goalLabel)])}}
       span.codex-status-chevron(aria-hidden='true')
+    ng-container(*ngIf='livePlanEntry as owner')
+      ng-container(*ngTemplateOutlet='taskPlan; context: { $implicit: owner, live: true }')
     .codex-control-summary(*ngIf='controlledTabs.length')
       span(role='status') {{t("已接管 {0} 个终端", [controlledTabs.length])}}
       button.codex-release-all(type='button', (click)='releaseControlledTabs(); statusToggle.focus()', [attr.title]='t("临时释放全部受控终端，取回输入权")', [attr.aria-label]='t("临时释放全部受控终端")') {{t("释放")}}
@@ -250,6 +276,8 @@
               button.btn.btn-link.btn-sm.codex-copy(type='button', (click)='copyEntry(entry)', [attr.aria-label]='t("复制{0}", [entry.kind === \'user\' ? t("你的消息") : t("Codex 消息")])') {{copiedEntryId === entry.id ? t("已复制") : t("复制")}}
             codex-markdown(*ngIf='entry.kind === "agent"', [text]='entry.text')
             .codex-text(*ngIf='entry.kind === "user" || entry.kind === "system"', dir='auto') {{entry.kind === "system" ? t(entry.text) : entry.text}}
+            ng-container(*ngIf='(entry.plan?.steps?.length || entry.planError) && (!busy || entry.turnId !== turnId)')
+              ng-container(*ngTemplateOutlet='taskPlan; context: { $implicit: entry, live: false }')
             .codex-message-images(*ngIf='entry.images?.length')
               button.codex-message-image.btn.btn-outline-secondary.btn-sm(*ngFor='let image of entry.images', type='button', (click)='openHistoryImage(entry, image)', [attr.aria-label]='t("预览图片：{0}", [image.name])', aria-haspopup='dialog')
                 i.far.fa-image(aria-hidden='true')

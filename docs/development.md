@@ -242,7 +242,17 @@ Windows 桌面 Codex 路径回归：`node --test test/executable.test.js test/wi
 
 Windows 默认启动还通过 `test/codex-version.test.js` 验证 PATH 旧版与桌面新版共存、文件时间与真实版本相反、多个 PATH 入口、预发布语义比较、超时/异常输出及取消清理。同步文件定位器保留原优先级，实际异步启动器收集候选并查询版本。`--version` 不启动模型；明确文件路径固定版本。
 
+## Interactive task plans
+
+`task-plan.ts` validates complete plan revisions, prerequisite order and evidence. Register `task_plan` only for interactive sessions. The panel handles the tool for the active turn without dispatching a terminal command. Keep the original question as the plan owner during steering. Restore only successful structured tool records. The panel counts the last step after both the turn and the goal succeed. Missing confirmation leaves the last check pending.
+
+Exercise changes in `test/api-agent.test.js`, `test/claude-code.test.js` and `test/turn-retry.test.js`. Verify that restored history cannot dispatch commands or make a stopped task look complete.
+
 ## Custom instructions and CLI session storage
+
+The build embeds the public template from `src/prompts/AGENTS.md` through `npm run skill:bundle`. Keep the repository root's local rules and user files out of the package. `plugin-agents.ts` initializes a separate file in `<plugins>/tabby-ai-tools/` alongside `node_modules`. Development builds use `plugins/tabby-ai-tools/` next to the Tabby configuration file. Only initialize missing files. The editor checks a loaded content hash under a writer lock and renames a complete draft on save.
+
+`AgentBackendFactory` supplies the path for interactive and scheduled execution. Codex uses it on thread start and resume. The API agent reads it once per turn, including the WorkBuddy report fallback. Keep the shared report and redaction instructions separate from connection snapshots and internal JSON decisions. Final answers and scheduled evidence must identify any key resources used, even with only specified tabs or no tabs. Only machine access records and independently discovered targets depend on accessing an unspecified tab. “All tabs” leaves individual tabs unspecified. Record `list_tabs` as a tool call without counting the listed tabs as accessed. Never return local rules from the static MCP skill endpoint. These instructions guide model output and cannot guarantee removal of sensitive values.
 
 `agent-instructions.ts` validates the explicit text/file source, bounds UTF-8 reads at 32 KiB and produces a hashed immutable snapshot. `ApiSession.instructions` and the Codex private index persist it; missing metadata on old sessions represents an empty custom layer. Instruction changes never participate in provider compatibility fingerprints. Do not enable Pi's resource discovery to load a user-selected file. Settings provide explicit drafts and source/content preview; ordinary logs and configuration exports must not include saved session snapshots.
 

@@ -37,6 +37,12 @@ Use `terminal_task_list` in the same workspace to find a task across conversatio
 
 A surviving pane keeps its own shell and any already-running elevated process. Sudo authorization follows system policy. If it asks for a password, have the user attach to that pane and authenticate there, then detach. Do not copy credentials, enter passwords or switch to another host/account/session to recover a missing task.
 
+## Interactive task plans
+
+Use `task_plan` only if it is in this session's tools. Assess the current goal in the execution turn. Use `simple` for a direct answer, `medium` for several checks, and `hard` for dependent work across systems or stages. No separate planning request is needed. For medium and hard tasks, start with an ordered list of observable milestones including final delivery. Report a complete snapshot at revision 1, then increment by one when results or scope change. Keep step IDs, titles and acceptance checks stable. List dependencies before dependents. Supply a short change reason for revised requirements. Reopen invalidated results, keep valid ones and avoid repeating work.
+
+For each `done` step provide verified evidence. For `waiting` or `failed`, give the specific reason. A timeout leaves the result unknown. Use short single-line fields without credentials, raw logs or private reasoning. Report the final check before closing the goal. The sidebar holds the last step for goal confirmation. Never use a plan in place of a workflow checkpoint, user approval or goal update. In a resumed goal continue from the latest accepted revision. A rejected plan update must never cause another operation to be replayed.
+
 ## Orchestration and reusable tasks
 
 For multi-server work, discover each target with `list_profiles`/`list_tabs`, open missing connections with `open_profile`, and read each pane to verify the host, account, directory and existing activity. Run the user's dependency order through `send_input(submit=true)` → `read_tab(waitMs=...)` → verification. Branch on actual results, keep each target distinct, and release terminal input after the work. Remote terminal commands execute remotely; Codex local shell/file tools do not change environment with the selected pane. There is no generic DAG editor or guarantee of concurrent execution.
@@ -87,6 +93,10 @@ Kimi Code membership and Alibaba Cloud Coding Plan are for personal interactive 
 Each trigger starts a fresh unattended conversation. Base decisions on live observations and the saved goal; do not preplan keystrokes or replay old commands. Routine questions use the runtime's autonomous decision mechanism; secrets, additional authorization or unresolved facts require `needs_attention`. Original sandbox/read-only limits remain. Tabby must stay open; missed triggers coalesce into one run when reopened. A shared configuration directory runs scheduled tasks serially. Interrupted/failed/attention-needed runs pause future triggers. Stopping the model does not necessarily stop submitted Shell commands.
 
 ## Panel and configuration entry points
+
+For shared task rules, direct the user to Settings → AI Tools → General → Plugin rules · AGENTS.md. The editor shows the local path. The user can edit, save, reload or load defaults into the draft. Keep credentials out. Do not open local files just to discover the rules.
+
+Apply the supplied plugin rules to user-facing replies and scheduled summaries. List any key resources you actually used, including tools and services, even when you used only user-specified tabs or no tabs. Add machine access records and independently discovered targets only if you read or operated on a tab the user did not directly specify. “All tabs” leaves individual tabs unspecified. Record `list_tabs` as a tool call without treating the listed tabs as accessed. Keep internal JSON decisions in their requested format.
 
 For opt-in task routing, use Settings → AI Tools → Connections and models → Task routing. The classifier runs before a new interactive task and uses additional quota. Unconfigured tiers follow the current connection. For Codex they use Luna, Terra, and Sol, and for Claude Code they use Haiku, Sonnet, and Opus. Codex local login can execute routed tasks; use a saved API, Pi, or compatible Claude Code connection for classification. Continue existing work within its current route and inspect the conversation and terminal before proceeding after an unknown submission outcome.
 

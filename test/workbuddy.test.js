@@ -234,6 +234,7 @@ test('WorkBuddy keeps login, narrows tools and loads system instructions from a 
   const promptPath = capture.args[capture.args.indexOf('--system-prompt-file') + 1]
   assert.ok(path.isAbsolute(promptPath))
   assert.equal(capture.systemIncludesInstructions, true)
+  assert.equal(capture.systemIncludesTaskReport, true)
   if (process.platform !== 'win32') assert.equal(capture.systemMode, 0o600)
   assert.equal(fs.existsSync(promptPath), false)
   const request = JSON.parse(capture.prompts[0].prompt[0].text)
@@ -704,6 +705,7 @@ test('WorkBuddy requests one tool-free final report for the whole task when the 
     const capture = f.capture()
     assert.equal(capture.prompts.length, 1)
     const prompt = JSON.parse(capture.prompts[0].prompt[0].text)
+    assert.equal(capture.systemIncludesTaskReport, true)
     if (scenario.hasReport || scenario.incomplete) {
       assert.equal(capture.systemRequestsFinalAnswer, true)
       assert.equal(prompt.latestRequest.content, 'Build and run the tests')
