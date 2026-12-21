@@ -7,7 +7,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/Hanlen/tabby-ai-tools?style=flat-square)](https://github.com/Hanlen/tabby-ai-tools/releases/latest)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-5b5bf7?style=flat-square)](#quick-start)
-[![License](https://img.shields.io/github/license/Hanlen/tabby-ai-tools?style=flat-square)](LICENSE)
+[![MITNC-1.0 license](https://img.shields.io/badge/license-MITNC--1.0-red.svg?style=flat-square)](LICENSE)
 
 [Demos](#demos) · [Quick start](#quick-start) · [Features](#features) · [Model connections](#model-connections) · [User guide](docs/guide.md) · [Release notes](https://github.com/Hanlen/tabby-ai-tools/releases) · [简体中文](README.zh-CN.md)
 
@@ -104,3 +104,9 @@ With the Codex or Claude Code shared-login option, the sidebar lists conversatio
 In 1.3.1, WorkBuddy gained local CLI sign-in, shared Codex and Claude Code logins gained separate Tabby conversation lists, and AI-submitted commands became visible in their target pane. [1.3.1 release notes](docs/releases/1.3.1.md)
 
 [Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.5.0) · [Development](docs/development.md)
+
+## License
+
+Tabby AI Tools uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). It permits commercial use, modification, and redistribution subject to its terms. Section 2 excludes Anthropic and the other parties it defines. If you redistribute the project or a derivative, keep the required notices and the Section 2 restrictions.
+
+Independent users may choose their own tools, including Claude Code, for their own purposes under Section 2(c). This grants Anthropic no rights to the project. Third-party components retain their original licenses.

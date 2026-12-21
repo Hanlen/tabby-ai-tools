@@ -7,7 +7,7 @@
 
 [![最新版本](https://img.shields.io/github/v/release/Hanlen/tabby-ai-tools?style=flat-square)](https://github.com/Hanlen/tabby-ai-tools/releases/latest)
 [![支持平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-5b5bf7?style=flat-square)](#快速开始)
-[![许可证](https://img.shields.io/github/license/Hanlen/tabby-ai-tools?style=flat-square)](LICENSE)
+[![MITNC-1.0 许可证](https://img.shields.io/badge/license-MITNC--1.0-red.svg?style=flat-square)](LICENSE)
 
 [操作演示](#操作演示) · [快速开始](#快速开始) · [主要功能](#主要功能) · [模型连接](#模型连接) · [使用指南](docs/guide.md) · [发布说明](https://github.com/Hanlen/tabby-ai-tools/releases) · [English](README.md)
 
@@ -104,3 +104,9 @@ Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间
 1.3.1 支持 WorkBuddy 本机 CLI 登录、用已有 Codex 或 Claude Code 登录管理独立的 Tabby 会话列表，以及在目标分屏查看 AI 提交的命令。 [1.3.1 版本说明](docs/releases/1.3.1.md)
 
 [界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.5.0) · [开发说明](docs/development.md)
+
+## 许可证
+
+Tabby AI Tools 采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。除第 2 条列明的 Anthropic 等主体外，其他人可按许可条款商用、修改和再分发。再分发本项目或衍生作品时，须保留规定的声明及第 2 条的限制。
+
+根据第 2(c) 条，独立用户可为自身目的自行选择工具，包括 Claude Code。Anthropic 不因此获得本项目的任何权利。第三方组件沿用各自的许可证。
