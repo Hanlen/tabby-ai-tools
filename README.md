@@ -8,6 +8,7 @@
 [![Latest release](https://img.shields.io/github/v/release/Hanlen/tabby-ai-tools?style=flat-square)](https://github.com/Hanlen/tabby-ai-tools/releases/latest)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-5b5bf7?style=flat-square)](#quick-start)
 [![MITNC-1.0 license](https://img.shields.io/badge/license-MITNC--1.0-red.svg?style=flat-square)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/Hanlen/tabby-ai-tools?style=flat-square)](https://github.com/Hanlen/tabby-ai-tools)
 
 [Demos](#demos) · [Quick start](#quick-start) · [Features](#features) · [Model connections](#model-connections) · [User guide](docs/guide.md) · [Release notes](https://github.com/Hanlen/tabby-ai-tools/releases) · [简体中文](README.zh-CN.md)
 
@@ -17,6 +18,9 @@
 </picture>
 <br>
 <sub>Illustrated multi-terminal workflow</sub>
+
+★ If Tabby AI Tools saves you time, consider [giving us a star on GitHub](https://github.com/Hanlen/tabby-ai-tools).<br>
+It helps more people discover the project and motivates us to keep improving it.
 
 </div>
 
