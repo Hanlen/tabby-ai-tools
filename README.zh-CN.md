@@ -8,7 +8,7 @@
 [![最新版本](https://img.shields.io/github/v/release/Hanlen/tabby-ai-tools?style=flat-square)](https://github.com/Hanlen/tabby-ai-tools/releases/latest)
 [![支持平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-5b5bf7?style=flat-square)](#快速开始)
 [![MITNC-1.0 许可证](https://img.shields.io/badge/license-MITNC--1.0-red.svg?style=flat-square)](LICENSE)
-[![GitHub Star 数量](https://img.shields.io/github/stars/Hanlen/tabby-ai-tools?style=flat-square)](https://github.com/Hanlen/tabby-ai-tools)
+[![GitHub Star 数量](https://img.shields.io/github/stars/Hanlen/tabby-ai-tools?style=flat-square&label=Stars)](https://github.com/Hanlen/tabby-ai-tools)
 
 [操作演示](#操作演示) · [快速开始](#快速开始) · [主要功能](#主要功能) · [模型连接](#模型连接) · [使用指南](docs/guide.md) · [发布说明](https://github.com/Hanlen/tabby-ai-tools/releases) · [English](README.md)
 
