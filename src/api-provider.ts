@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { ApiProfile, ModelContextUsage, apiKeySource, apiPath, usesResponsesApi, isKimiProvider, kimiAlwaysThinks } from './agent-types'
-import { apiUrl, streamApi } from './api-transport'
+import { ApiContextOverflow, apiUrl, contextOverflow, streamApi } from './api-transport'
 import type { ApiSpeedRequest } from './model-speed'
 import { modelReasoningEfforts } from './model-reasoning'
 import { anthropicAttachment, attachmentCaption, attachmentDataUrl, attachmentText, messageAttachments, ModelAttachment } from './model-attachments'
@@ -105,6 +105,7 @@ export class ApiProviderAdapter {
     }
     let inputTokens = 0, outputTokens = 0, totalTokens = 0
     let usageReported = false
+    let inputFilledWindow = false
     let stop = ''
     let text = '', reasoning = ''
     const calls = new Map<number, any>()
@@ -118,7 +119,7 @@ export class ApiProviderAdapter {
       else toolChars += delta.length
       onProgress?.({ phase, receivedChars: phase === 'thinking' ? reasoningChars : toolChars, ...(phase === 'thinking' ? { delta } : {}) })
     }
-    for await (const event of streamApi(apiUrl(p.baseUrl, path), headers, body, signal)) {
+    for await (const event of streamApi(apiUrl(p, path), headers, body, signal)) {
       if (openai) {
         if (event.type === 'response.output_text.delta') onText(event.delta || '')
         if (event.type === 'response.reasoning_summary_text.delta') progress('thinking', event.delta || '')
@@ -136,7 +137,10 @@ export class ApiProviderAdapter {
           responseOutput = event.response?.output
           stop = 'end'
         }
-        if (['response.failed', 'response.incomplete'].includes(event.type)) throw new Error('模型输出失败或达到输出上限；本轮未完成')
+        if (['response.failed', 'response.incomplete'].includes(event.type)) {
+          if (contextOverflow(event.response?.error ?? event.response?.incomplete_details)) throw new ApiContextOverflow()
+          throw new Error('模型输出失败或达到输出上限；本轮未完成')
+        }
       } else if (claude) {
         if (event.type === 'message_start') {
           const usage = event.message?.usage
@@ -168,6 +172,7 @@ export class ApiProviderAdapter {
         if (event.usage) {
           usageReported = true
           inputTokens = event.usage.prompt_tokens || 0; outputTokens = event.usage.completion_tokens || 0
+          inputFilledWindow = p.contextWindow > 0 && inputTokens >= p.contextWindow && event.usage.completion_tokens === 0
           totalTokens = event.usage.total_tokens ?? inputTokens + outputTokens
           onUsage?.(totalTokens)
         }
@@ -189,6 +194,8 @@ export class ApiProviderAdapter {
     }
     if (signal.aborted) throw new Error('请求已停止')
     if (claude && !claudeStopped) throw new Error('Claude 流意外中断')
+    // Some compatible endpoints truncate the input to the entire window and return an empty length stop.
+    if (contextOverflow({ code: stop }) || (stop === 'length' && inputFilledWindow && !text && !reasoning && !calls.size)) throw new ApiContextOverflow()
     if (!['end', 'stop', 'tool_calls', 'end_turn', 'tool_use', 'stop_sequence'].includes(stop)) throw new Error(`模型回复未正常完成（${stop || '流中断'}）`)
     let output: any[], toolCalls: ModelToolCall[]
     if (openai) {

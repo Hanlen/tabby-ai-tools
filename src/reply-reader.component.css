@@ -1,0 +1,87 @@
+:host {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+  overflow: hidden;
+}
+.reader {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  container-type: inline-size;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--theme-fg-more, #667284);
+  border-radius: 10px;
+  box-shadow: 0 14px 38px rgba(0,0,0,.36);
+  background: var(--theme-bg, #1b1f27);
+  color: var(--theme-fg, #e6edf3);
+  font-size: 13px;
+  line-height: 1.5;
+  --line: rgba(127,127,127,.3);
+}
+.reader:focus-within { border-color: rgba(79,156,249,.85) }
+.reader :focus { outline: none; box-shadow: none }
+.reader :focus-visible { outline: 1px solid currentColor; outline-offset: -2px }
+header, footer, .handle, button {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  user-select: none;
+}
+header {
+  padding: 0 9px;
+  flex: 0 0 42px;
+  background: var(--theme-bg-more, rgba(127,127,127,.1));
+  border-bottom: 1px solid var(--line);
+}
+.handle { flex: 1; height: 100%; gap: 7px; cursor: grab; touch-action: none }
+.handle:active { cursor: grabbing }
+.handle strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px }
+.handle small { font-size: 11px; white-space: nowrap; padding: 1px 6px; border-radius: 4px; background: rgba(127,127,127,.16) }
+.wide .handle, .collapsed .handle { cursor: default }
+.wide .handle svg, .collapsed .handle svg, .collapsed .contents, .collapsed footer { display: none }
+.collapsed header { border: none }
+svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-linejoin: round }
+svg:not([stroke-width]) { stroke-width: 1.7 }
+button {
+  justify-content: center;
+  padding: 0 6px;
+  min-height: 28px;
+  border: none;
+  border-radius: 5px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+header button { padding: 0; flex: 0 0 28px }
+button:not(:disabled):hover { background: rgba(127,127,127,.18) }
+button:disabled { opacity: .45; cursor: default }
+button.toc[aria-expanded=true] { background: rgba(80,150,240,.24) }
+button.dismiss:hover { background: #b23b46; color: white }
+.contents { position: relative; flex: 1; display: flex; min-height: 0 }
+nav, .body { overflow: auto; overscroll-behavior: contain; scrollbar-width: thin }
+nav { flex: 0 0 158px; box-sizing: border-box; background: var(--theme-bg-more, #222732); border-inline-end: 1px solid var(--line); padding: 12px 7px }
+nav small { display: block; padding: 4px 8px 8px; opacity: .8 }
+nav button { display: block; width: 100%; padding: 6px 8px; text-align: start }
+.body { flex: 1; min-width: 0; user-select: text; -webkit-user-select: text }
+article { box-sizing: border-box; max-width: 800px; padding: 20px 24px 26px; margin: auto }
+footer { flex: none; min-height: 35px; font-size: 12px; padding: 2px 9px; padding-right: 19px; border-top: 1px solid var(--line) }
+footer span { flex: 1; text-align: center; overflow-wrap: anywhere }
+footer button { max-width: 46% }
+.corner { position: absolute; bottom: 0; right: 0; display: grid; place-items: center; width: 19px; height: 19px; cursor: nwse-resize; touch-action: none }
+@container (max-width: 478px) {
+  nav { position: absolute; inset-block: 0; inset-inline-start: 0; width: 62%; z-index: 1; box-shadow: 0 6px 18px #0003 }
+  .handle small, .handle svg { display: none }
+  header { gap: 1px; padding: 0 5px }
+  header button { flex-basis: 25px }
+  article { padding: 14px }
+  footer { font-size: 11px; padding-inline-start: 3px }
+  footer svg { display: none }
+}

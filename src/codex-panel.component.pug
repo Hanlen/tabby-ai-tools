@@ -273,6 +273,10 @@
                 .codex-text(dir='auto') {{entry.text}}
             .codex-entry-header(*ngIf='entry.kind !== "tool" && entry.kind !== "thinking"')
               .codex-role {{entry.kind === 'user' ? t("你") : entry.kind === 'tool' ? t("工具输出") : entry.kind === 'system' ? t("系统") : t("助手")}}
+              button.btn.btn-link.btn-sm.codex-read(*ngIf='entry.kind === "agent" && entry.replyReady', type='button', (click)='readRequested.emit(entry)', aria-haspopup='dialog', [attr.aria-pressed]='isReading(entry)', [attr.title]='t("浮窗阅读")')
+                svg(viewBox='0 0 24 24', fill='none', stroke='currentColor', stroke-width='1.7', stroke-linejoin='round', aria-hidden='true')
+                  path(d='M6 17H3V4h15v3M9 10h12v10H9zM9 13h12')
+                | {{t(isReading(entry) ? "浮窗中" : "浮窗阅读")}}
               button.btn.btn-link.btn-sm.codex-copy(type='button', (click)='copyEntry(entry)', [attr.aria-label]='t("复制{0}", [entry.kind === \'user\' ? t("你的消息") : t("Codex 消息")])') {{copiedEntryId === entry.id ? t("已复制") : t("复制")}}
             codex-markdown(*ngIf='entry.kind === "agent"', [text]='entry.text')
             .codex-text(*ngIf='entry.kind === "user" || entry.kind === "system"', dir='auto') {{entry.kind === "system" ? t(entry.text) : entry.text}}

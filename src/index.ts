@@ -11,6 +11,7 @@ import { CodexRuntimeService } from './codex-runtime.service'
 import { CodexPanelComponent } from './codex-panel.component'
 import { AgentConversationNavigationComponent } from './agent-conversation-navigation'
 import { MarkdownComponent } from './markdown.component'
+import { ReplyReaderComponent } from './reply-reader.component'
 import { CodexToolbarButtonProvider } from './button'
 import { CodexSettingsComponent, CodexSettingsTabProvider } from './settings'
 import { CodexTerminalOutputService } from './terminal-output.service'
@@ -30,8 +31,8 @@ import { WorkBuddyLoginService } from './workbuddy-login.service'
 
 @NgModule({
   imports: [CommonModule, FormsModule, TabbyCoreModule],
-  declarations: [TerminalTaskScreenComponent, TerminalTaskTabComponent, CodexPanelComponent, CodexSettingsComponent, MarkdownComponent, AgentConversationNavigationComponent, McpSettingsComponent],
-  entryComponents: [TerminalTaskScreenComponent, TerminalTaskTabComponent, CodexPanelComponent, CodexSettingsComponent],
+  declarations: [TerminalTaskScreenComponent, TerminalTaskTabComponent, CodexPanelComponent, CodexSettingsComponent, MarkdownComponent, ReplyReaderComponent, AgentConversationNavigationComponent, McpSettingsComponent],
+  entryComponents: [TerminalTaskScreenComponent, TerminalTaskTabComponent, CodexPanelComponent, CodexSettingsComponent, ReplyReaderComponent],
   providers: [
     WorkBuddyLoginService,
     McpService,

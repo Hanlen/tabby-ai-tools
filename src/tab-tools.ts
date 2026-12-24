@@ -23,6 +23,7 @@ import { TERMINAL_INPUT_MAX_LENGTH } from './terminal-limits'
 import { createHash, randomBytes } from 'crypto'
 import { mcpSftpTransfer, mcpSshExec } from './mcp-ssh'
 import { TerminalCommandNotices } from './terminal-command-notices'
+import { prefixShellCommand, shellLine, ShellLine } from './terminal-command-line'
 import { idleHopPrompt } from './terminal-hop'
 import { isSSHClient, localSSH } from './local-ssh'
 import { TerminalTaskViews } from './terminal-task-views'
@@ -97,6 +98,12 @@ interface ControlState extends ControlledTab {
   completion?: 'running' | 'ended' | 'prompt'
   exitObservation?: { marker?: string; exitCode?: number; complete: (code: number | null) => void }
   automaticCompletion: boolean
+  /** Only the original shell with tmux explicitly off keeps ownership across commands. */
+  shellTask?: {
+    phase: 'preparing' | 'sent' | 'ready'
+    start: number
+    observed?: { cursor: number; prompt: string }
+  }
   subscriptions: Subscription
   hopMarker?: string
   localHop?: string
@@ -129,7 +136,7 @@ export class TabbyTabToolsService implements OnDestroy {
   private hopSnapshots = new WeakMap<BaseTerminalTabComponent<any>, { session: any; owner: string; cursor: number }>()
   private terminalSnapshots = new WeakMap<BaseTerminalTabComponent<any>, { owner: string; scope?: string; target: TerminalTarget }>()
   private hopExits = new WeakMap<BaseTerminalTabComponent<any>, { session: any; owner: string; code: number }>()
-  private shellIntegration = new WeakSet<BaseTerminalTabComponent<any>>()
+  private shellIntegration = new WeakMap<BaseTerminalTabComponent<any>, 'busy' | 'prompt'>()
   private routingTabs = new WeakSet<BaseTerminalTabComponent<any>>()
   private captures = new Map<string, { owner: string; tab: BaseTerminalTabComponent<any>; stream: string; logId: string; canCapture: () => boolean }>()
   private taskOutputs = new WeakMap<BaseTerminalTabComponent<any>, TaskOutput>()
@@ -146,6 +153,7 @@ export class TabbyTabToolsService implements OnDestroy {
   private completionRevisions = new WeakMap<BaseTerminalTabComponent<any>, number>()
   private completedCommands = new WeakMap<BaseTerminalTabComponent<any>, any>()
   private sshPrompts = new WeakMap<BaseTerminalTabComponent<any>, any>()
+  private lastInput = new WeakMap<BaseTerminalTabComponent<any>, { editingPrompt: boolean; editRow?: number }>()
   private completionWatchers = new Map<BaseTerminalTabComponent<any>, Subscription>()
   private ids = new WeakMap<BaseTabComponent, string>()
   private nextId = 0
@@ -212,6 +220,7 @@ export class TabbyTabToolsService implements OnDestroy {
         this.commandNotices.remove(terminal)
         this.completedCommands.delete(terminal)
         this.sshPrompts.delete(terminal)
+        this.lastInput.delete(terminal)
         let pending = ''
         sessionWatcher = new Subscription()
         const ended = () => {
@@ -226,8 +235,17 @@ export class TabbyTabToolsService implements OnDestroy {
         sessionWatcher.add(session?.destroyed$?.subscribe(ended))
         if (session?.middleware?.outputToSession$) {
           let phase = '', tail = ''
-          sessionWatcher.add(session.middleware.outputToSession$.subscribe(() => {
+          sessionWatcher.add(session.middleware.outputToSession$.subscribe(data => {
             // A shell can consume typeahead into the next prompt after D/A/B.
+            // Keep a separate hint for plain edits at a verified prompt. Never
+            // use it to authorize a tmux probe, MCP write or file transfer.
+            const previous = this.lastInput.get(terminal)
+            const editing = !this.controlled.has(terminal) && !/[\x00-\x07\x09-\x1f]/.test(String(data).replace(/\x1b\[[CDHF]/g, ''))
+            const buffer = (terminal.frontend as any)?.xterm?.buffer?.active
+            this.lastInput.set(terminal, {
+              editingPrompt: editing && (this.sshPrompts.get(terminal) === session || !!previous?.editingPrompt),
+              editRow: editing && buffer ? previous?.editRow ?? buffer.baseY + buffer.cursorY : undefined,
+            })
             this.sshPrompts.delete(terminal)
             this.terminalSnapshots.delete(terminal)
             this.hopSnapshots.delete(terminal)
@@ -239,9 +257,10 @@ export class TabbyTabToolsService implements OnDestroy {
             const marks = /\x1b\]133;([ABCD])(?:;[^\x07\x1b]*)?(?:\x07|\x1b\\)/g
             let match: RegExpExecArray | null, consumed = 0
             while ((match = marks.exec(tail))) {
-              this.shellIntegration.add(terminal)
               consumed = marks.lastIndex
               const mark = match[1]
+              this.shellIntegration.set(terminal, mark === 'C' || mark === 'D' ? 'busy' : 'prompt')
+              this.lastInput.delete(terminal)
               if (mark === 'C') { this.sshPrompts.delete(terminal); phase = 'C' }
               else if (mark === 'D' && phase === 'C') phase = 'D'
               else if (mark === 'A' && phase === 'D') phase = 'A'
@@ -314,7 +333,7 @@ export class TabbyTabToolsService implements OnDestroy {
       const cleanup = () => {
         if (tab.session !== entry.session || !entry.session?.open) return
         if (this.controlled.has(tab)) return
-        tab.sendInput(entry.lease.cleanup() + '\r')
+        tab.sendInput(prefixShellCommand(entry.lease.cleanup()) + '\r')
       }
       // Never put cleanup text into a foreground process or a different SSH session.
       if (state?.completion === 'prompt') { this.release(tab); cleanup(); continue }
@@ -363,6 +382,12 @@ export class TabbyTabToolsService implements OnDestroy {
     tab.sendInput = state.originalSendInput
     this.controlled.delete(tab)
     this.terminalSnapshots.delete(tab)
+    if (state.shellTask?.phase !== 'ready') this.finishCommand(state)
+    this.publishControls()
+  }
+
+  private finishCommand (state: ControlState): void {
+    const tab = state.tab
     const taskOutput = this.taskOutputs.get(tab)
     if (taskOutput && taskOutput.end === undefined) taskOutput.end = this.output.cursor(tab)
     for (const [key, capture] of this.captures) if (capture.tab === tab && !capture.canCapture()) {
@@ -373,7 +398,26 @@ export class TabbyTabToolsService implements OnDestroy {
       this.completedCommands.set(tab, state.session)
       this.completionRevisions.set(tab, (this.completionRevisions.get(tab) || 0) + 1)
     }
+  }
+
+  private atPrompt (state: ControlState): void {
+    if (!state.shellTask) return this.release(state.tab)
+    if (state.shellTask.phase !== 'sent') return
+    state.shellTask.phase = 'ready'
+    this.finishCommand(state)
     this.publishControls()
+  }
+
+  private canContinueShell (state: ControlState, context?: TabToolContext): boolean {
+    const task = state.shellTask
+    if (context?.preferTmux !== false || context.owner !== state.owner || !task || task.phase === 'preparing' ||
+        !state.automaticCompletion || this.alternateScreen(state.tab)) return false
+    if (task.phase === 'ready') return state.completion === 'prompt'
+    // Without OSC 133 only the owner can proceed, after reading the returned
+    // prompt. A childless process or elapsed time alone never makes it ready.
+    if (state.completion || !task.observed || task.observed.cursor !== this.output.cursor(state.tab)) return false
+    const line = shellLine(state.tab)
+    return line?.prompt === task.observed.prompt && !line.dirty
   }
 
   private lock (tab: BaseTerminalTabComponent<any>, owner: string, command: string): ControlState {
@@ -424,7 +468,10 @@ export class TabbyTabToolsService implements OnDestroy {
         } else if (match[1] === 'A' && state.completion === 'ended') {
           state.completion = 'prompt'
           if (observation && !observation.marker) observation.complete(observation.exitCode ?? null)
-          if (state.automaticCompletion && !this.alternateScreen(tab)) { ended(); break }
+          if (state.automaticCompletion && !this.alternateScreen(tab)) {
+            this.atPrompt(state)
+            if (!state.shellTask) break
+          }
         }
       }
       pending = pending.slice(Math.max(consumed, pending.length - 1024))
@@ -455,11 +502,14 @@ export class TabbyTabToolsService implements OnDestroy {
     context?.beforeInput?.()
     if (context?.signal?.aborted) throw new Error('Input cancelled before send')
     if (this.controlled.get(state.tab) !== state || state.tab.session !== state.session || !state.session?.open ||
+        state.shellTask?.phase === 'ready' ||
         state.directTarget && !this.sameTerminal(state.tab, state.directTarget)) throw new Error('The terminal session or input owner changed; input was not sent')
     // Include output that arrives between sending input and the model's next read.
     state.observedCursor = this.output.cursor(state.tab)
     this.terminalSnapshots.delete(state.tab)
     this.sshPrompts.delete(state.tab)
+    this.lastInput.delete(state.tab)
+    if (state.shellTask) state.shellTask.observed = undefined
     state.allowInput = true
     try {
       context?.onInput?.()
@@ -471,9 +521,28 @@ export class TabbyTabToolsService implements OnDestroy {
     } finally { state.allowInput = false }
   }
 
+  private async clearShellLine (state: ControlState, line: ShellLine, context: TabToolContext): Promise<void> {
+    const tab = state.tab
+    const target = this.terminalTarget(tab)
+    // Move to the end before killing the line so text to the right of the
+    // cursor cannot survive. Never use Enter or an interrupt as a reset.
+    this.sendControlled(state, line.clear, context)
+    const input = this.lastInput.get(tab)
+    const deadline = Date.now() + 1500
+    do {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      if (context.signal?.aborted || this.controlled.get(tab) !== state || !this.sameTerminal(tab, target) ||
+          this.lastInput.get(tab) !== input || state.completion || this.alternateScreen(tab)) break
+      const current = shellLine(tab)
+      if (current?.prompt === line.prompt && !current.dirty) return
+    } while (Date.now() < deadline)
+    throw new Error('Could not verify a clean shell prompt. The command was not sent. Read the terminal again.')
+  }
+
   private async verifyInteraction (tab: BaseTerminalTabComponent<any>, owner: string, checkStopped: () => void): Promise<ControlState> {
     const state = this.controlled.get(tab)
     if (!state || state.owner !== owner) throw new Error('Interactive input requires a process owned by this task; launch it or use attach_process first')
+    if (state.shellTask && state.shellTask.phase !== 'sent') throw new Error('There is no running command to receive interactive input')
     if (state.directTarget) throw new Error('Use terminal_input with a fresh read_tab snapshot for this terminal')
     if (state.expectedProcess) {
       if (state.localHop) {
@@ -610,7 +679,11 @@ export class TabbyTabToolsService implements OnDestroy {
         else this.pollControl(state)
         return
       }
-      if (state.automaticCompletion && state.completion === 'prompt' && !this.alternateScreen(state.tab)) { this.release(state.tab); return }
+      if (state.automaticCompletion && state.completion === 'prompt' && !this.alternateScreen(state.tab)) {
+        this.atPrompt(state)
+        if (this.controlled.get(state.tab) === state) this.pollControl(state)
+        return
+      }
       try {
         const processes = await this.processes(state.tab)
         if (this.controlled.get(state.tab) !== state) return
@@ -686,9 +759,15 @@ export class TabbyTabToolsService implements OnDestroy {
     finally { if (this.controlled.get(tab) === state) this.release(tab) }
   }
 
-  private checkTaskPrompt (tab: BaseTerminalTabComponent<any>, session: BaseTerminalTabComponent<any>['session']): asserts session is NonNullable<typeof session> {
-    if (!session?.open || tab.session !== session || this.controlled.has(tab) ||
-        (this.shellIntegration.has(tab) && this.sshPrompts.get(tab) !== session)) {
+  private editablePrompt (tab: BaseTerminalTabComponent<any>, context?: TabToolContext): boolean {
+    const input = this.lastInput.get(tab)
+    return context?.preferTmux === false && !!input?.editingPrompt && !!shellLine(tab, input.editRow)?.dirty
+  }
+
+  private checkTaskPrompt (tab: BaseTerminalTabComponent<any>, session: BaseTerminalTabComponent<any>['session'], context?: TabToolContext): asserts session is NonNullable<typeof session> {
+    const state = this.controlled.get(tab)
+    if (!session?.open || tab.session !== session || state && !this.canContinueShell(state, context) ||
+        (this.shellIntegration.has(tab) && this.sshPrompts.get(tab) !== session && !this.editablePrompt(tab, context))) {
       throw new Error('The target shell is busy or its prompt cannot be verified. Inspect the tab or continue its existing process.')
     }
   }
@@ -831,7 +910,7 @@ export class TabbyTabToolsService implements OnDestroy {
     const fallback = async (reason: string, probe?: TerminalRouteProbe) => {
       // Windows and disabled tmux skip the probe. Check before reserving the
       // key so a partial line or a shell builtin cannot consume the command.
-      this.checkTaskPrompt(tab, session)
+      this.checkTaskPrompt(tab, session, context)
       const cwd = args.cwd || probe?.cwd || (await this.serverIdentity(tab)).cwd || context.workspace
       const task = await this.terminalTasks!.call('terminal_task_start', { ...args, cwd, tabId: tab.profile?.type === 'ssh' ? tabId : undefined },
         { ...ports, shellFallback: true, expectedHost: probe?.hostIdentity })
@@ -905,7 +984,7 @@ export class TabbyTabToolsService implements OnDestroy {
       const normal = (probe?: TerminalRouteProbe) => this.call('send_input', args,
         { ...context, terminalTaskScope: undefined, allowTakeover: false, verifiedShell: probe && this.shellIntegration.has(tab) ? session : undefined })
       const originalShell = async (probe: TerminalRouteProbe | undefined, reason: string) => {
-        this.checkTaskPrompt(tab, session)
+        this.checkTaskPrompt(tab, session, context)
         return { ...(await normal(probe)), execution: 'shell', executionReason: reason }
       }
       let nextKey: string | undefined
@@ -1088,7 +1167,7 @@ export class TabbyTabToolsService implements OnDestroy {
           if (settle) clearTimeout(settle)
           settle = setTimeout(() => finish('output'), Math.max(0, Math.min(50, 200 - (Date.now() - firstOutput), deadline - Date.now())))
         }
-        else if (mode !== 'output' && (this.completionRevisions.get(tab) || 0) > baselineRevision && this.completedCommands.get(tab) === session && !this.controlled.has(tab)) finish('completion')
+        else if (mode !== 'output' && (this.completionRevisions.get(tab) || 0) > baselineRevision && this.completedCommands.get(tab) === session) finish('completion')
       }
       signal?.addEventListener('abort', abort, { once: true })
       subscriptions.add(this.output.updates$.subscribe(check))
@@ -1106,7 +1185,7 @@ export class TabbyTabToolsService implements OnDestroy {
     const terminal = tab instanceof BaseTerminalTabComponent ? tab : undefined
     const session = terminal?.session
     const start = sinceCursor ?? (terminal ? this.output.cursor(terminal) : 0)
-    const completed = () => !!terminal && !!session?.open && terminal.session === session && this.completedCommands.get(terminal) === session && !this.controlled.has(terminal)
+    const completed = () => !!terminal && !!session?.open && terminal.session === session && this.completedCommands.get(terminal) === session
     return new Promise<string>((resolve, reject) => {
       const subscriptions = new Subscription()
       let done = false, firstOutput: number | undefined, lastCursor = start
@@ -1601,7 +1680,19 @@ export class TabbyTabToolsService implements OnDestroy {
         const observedCursor = access?.end ?? this.output.cursor(tab)
         const nextCursor = scope && observedStream ? this.streamTokens.encode(scope, observedStream, Math.min(baseline, observedCursor), this.completionRevisions.get(tab) || 0) : undefined
         const observed = () => {
-          if (state?.owner === (context?.owner || 'legacy')) state.observedCursor = Math.max(state.observedCursor, observedCursor)
+          if (state?.owner !== (context?.owner || 'legacy')) return
+          state.observedCursor = Math.max(state.observedCursor, observedCursor)
+          const task = state.shellTask
+          if (task?.phase === 'sent' && !state.completion && !context?.recheckingInput &&
+              !runningProcesses?.length && observedCursor > task.start && !this.shellIntegration.has(tab)) {
+            const current = shellLine(tab)
+            // xterm may still be showing the old prompt while the echo of
+            // the command is arriving. Match the tail of the new output too.
+            const tail = this.output.readSince(tab, Math.max(task.start, observedCursor - 1024), 1024).text.trimEnd()
+            if (current && !current.dirty && tail.endsWith(current.prompt)) {
+              task.observed = { cursor: observedCursor, prompt: current.prompt }
+            }
+          }
         }
         const xterm = (tab.frontend as any)?.xterm
         const buffer = xterm?.buffer?.active
@@ -1657,17 +1748,23 @@ export class TabbyTabToolsService implements OnDestroy {
         return { sent: true, tabId: args.tabId, submitted: !!args.submit, mode: 'stdin' }
       }
       if (args.mode && args.mode !== 'command') throw new Error('Unknown input mode')
-      if (existing) return { sent: false, blocked: true, reason: 'A command already owns this tab. Use stdin mode to interact with it, or wait for it to finish before starting another command.' }
+      const original = context?.preferTmux === false && args.submit === true
+      const input = this.lastInput.get(tab)
+      const previous = existing?.shellTask
+      if (existing && (!original || !this.canContinueShell(existing, context))) return { sent: false, blocked: true, reason: 'A command already owns this tab. Use stdin mode to interact with it, or wait for it to finish before starting another command.' }
+      const changed = () => this.controlled.get(tab) !== existing || existing?.shellTask !== previous ||
+        !!existing && !this.canContinueShell(existing, context)
       const session = tab.session
       const running = await this.processes(tab)
       checkStopped()
       const routedPrompt = context?.verifiedShell === session
-      const verifiedPrompt = () => this.sshPrompts.get(tab) === session
+      const verifiedPrompt = () => this.sshPrompts.get(tab) === session || original && this.editablePrompt(tab, context)
       const lostTaskPrompt = () => (routedPrompt || context?.allowTakeover === false && this.shellIntegration.has(tab)) && !verifiedPrompt()
       const sameSshShell = context?.allowTakeover === false && tab.profile?.type === 'ssh' && !!(tab as any).sshSession?.open &&
-        this.sshPrompts.get(tab) === session && !this.alternateScreen(tab)
+        verifiedPrompt() && !this.alternateScreen(tab)
       if (!routedPrompt && (running?.length || running === null && !sameSshShell)) {
         if (running?.some(isSSHClient)) return { sent: false, blocked: true, reason: 'Preserved the SSH connection. For the user-requested foreground interaction, read this terminal and use mode=terminal_input.' }
+        if (existing && running?.length) return { sent: false, blocked: true, reason: 'A foreground process is running. Read the terminal again.' }
         if (context?.allowTakeover === false) return { sent: false, blocked: true, reason: 'Foreground process is running or cannot be verified idle; no automatic interruption is allowed.' }
         if (args.foregroundTaskNeeded === true) return { sent: false, blocked: true, reason: 'Existing foreground task is needed; wait for it or interact using stdin mode if this session owns it.', runningProcesses: running }
         if (running?.length && args.foregroundTaskNeeded !== false) return { sent: false, blocked: true, reason: 'Inspect the existing process and decide whether the current task needs it before sending a new command.', runningProcesses: running }
@@ -1689,18 +1786,35 @@ export class TabbyTabToolsService implements OnDestroy {
         }
       }
       checkStopped()
-      if (this.controlled.has(tab)) throw new Error('The terminal was taken by another command during takeover')
+      if (changed()) throw new Error('The terminal was taken by another command during takeover')
       if (tab.session !== session) throw new Error('The terminal session changed before the command was sent')
       if (!tab.session?.open) throw new Error('The terminal session closed before the command was sent')
       const server = await this.serverIdentity(tab)
       checkStopped()
-      if (tab.session !== session || this.controlled.has(tab)) throw new Error('Terminal changed while reading its identity')
-      const sshPromptValid = () => this.sshPrompts.get(tab) === session && !this.alternateScreen(tab) && !!(tab as any).sshSession?.open
+      if (tab.session !== session || changed()) throw new Error('Terminal changed while reading its identity')
+      if (original && (this.alternateScreen(tab) || !running?.length && this.lastInput.get(tab) !== input)) {
+        return { sent: false, blocked: true, reason: 'The terminal is in an interactive screen or received other input. Read it again before sending a command.' }
+      }
+      const sshPromptValid = () => verifiedPrompt() && !this.alternateScreen(tab) && !!(tab as any).sshSession?.open
       if (sameSshShell && !sshPromptValid()) {
         return { sent: false, blocked: true, reason: 'The target shell prompt is no longer verified idle.' }
       }
       if (lostTaskPrompt()) return { sent: false, blocked: true, reason: 'The target shell prompt is no longer verified idle.' }
-      const state = this.lock(tab, owner, args.text.slice(0, 120))
+      if (original && (this.shellIntegration.get(tab) === 'busy' || input?.editingPrompt && !verifiedPrompt())) {
+        return { sent: false, blocked: true, reason: 'Cannot verify that the current line belongs to the shell. No input was sent.' }
+      }
+      const command = args.text.slice(0, 120)
+      const state = existing || this.lock(tab, owner, command)
+      if (original) {
+        state.shellTask = { phase: 'preparing', start: this.output.cursor(tab) }
+        if (existing) {
+          this.completedCommands.delete(tab)
+          state.completion = undefined
+          state.command = command
+          state.startedAt = Date.now()
+          this.publishControls()
+        }
+      }
       // A prompt between pasted lines does not prove the entire batch finished.
       // Multiline submissions require explicit release after inspecting their results.
       state.automaticCompletion = !/[\r\n]/.test(args.text)
@@ -1720,15 +1834,27 @@ export class TabbyTabToolsService implements OnDestroy {
       }
       const exit = args.waitForExitMs ? this.observeExit(state, args.waitForExitMs, exitMarker, context?.signal) : undefined
       if (sameSshShell && !sshPromptValid() || lostTaskPrompt()) {
-        this.release(tab)
+        if (this.controlled.get(tab) === state) this.release(tab)
         return { sent: false, blocked: true, reason: 'The target shell prompt is no longer verified idle.' }
       }
-      try { this.sendControlled(state, commandText + (args.submit ? '\r' : ''), context, !!args.submit) } catch (error) { this.release(tab); throw error }
+      try {
+        if (original && context && state.shellTask) {
+          const line = shellLine(tab, input?.editRow)
+          if (line?.dirty) await this.clearShellLine(state, line, context)
+          state.shellTask.phase = 'sent'
+          state.shellTask.start = this.output.cursor(tab)
+        }
+        this.sendControlled(state, args.submit ? prefixShellCommand(commandText) + '\r' : commandText, context, !!args.submit)
+      } catch (error) {
+        if (this.controlled.get(tab) === state) this.release(tab)
+        throw error
+      }
       if (args.submit && tab.session === session && session.open && this.config?.store?.codexAgent?.showTerminalCommands !== false) {
-        try { this.commandNotices.show(tab, state, args.text, this.controlled.get(tab) === state) } catch { /* UI feedback must not change the command's send result. */ }
+        try { this.commandNotices.show(tab, state, args.text, this.controlled.get(tab) === state && state.shellTask?.phase !== 'ready') } catch { /* UI feedback must not change the command's send result. */ }
       }
       if (!args.submit) this.release(tab)
-      if (!exit) return { sent: true, tabId: args.tabId, server, submitted: !!args.submit, userInputLocked: !!args.submit }
+      if (!exit) return { sent: true, tabId: args.tabId, server, submitted: !!args.submit, userInputLocked: !!args.submit,
+        ...(original && { note: 'Read the result and verify the prompt. Keep control for the next command in this task without release_tab. Input unlocks at task end.' }) }
       const exitCode = await exit
       return { sent: true, tabId: args.tabId, server, submitted: true, userInputLocked: this.controlled.get(tab) === state, exitCode }
     }

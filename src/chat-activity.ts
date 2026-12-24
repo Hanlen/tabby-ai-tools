@@ -8,6 +8,9 @@ export interface ChatEntry {
   routeComplexity?: import('./task-routing').TaskComplexity
   navigationTurnIds?: string[]
   turnId?: string
+  sourceThreadId?: string
+  /** Only a finished assistant message can be opened in the reader. */
+  replyReady?: boolean
   outcome?: import('./agent-conversation-state').ConversationOutcome
   id: string
   kind: 'user' | 'agent' | 'tool' | 'system' | 'thinking'

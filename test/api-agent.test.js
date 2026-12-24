@@ -77,8 +77,22 @@ test('custom preset retains provider-specific proxy/model drafts, isolates keys 
   const fresh = { id: 'fresh-custom', provider: 'openai', baseUrl: PROVIDER_URLS.openai, model: '' }
   component.changeProvider(fresh, 'custom')
   assert.equal(normalizeApiProfile(fresh).baseUrl, '')
-  assert.throws(() => apiUrl(normalizeApiProfile(fresh).baseUrl, 'models'), /Base URL/)
+  assert.throws(() => apiUrl(normalizeApiProfile(fresh), 'models'), /Base URL/)
   component.ngOnDestroy()
+})
+
+test('custom HTTP endpoints retain the prefix and URL safeguards, while presets still require HTTPS off loopback', () => {
+  const custom = { provider: 'custom', baseUrl: 'http://192.168.1.9:8080/proxy/v1/' }
+  assert.equal(apiUrl(custom, 'models').href, 'http://192.168.1.9:8080/proxy/v1/models')
+  assert.equal(apiUrl({ ...custom, baseUrl: 'http://[fd00::1]/v1' }, 'responses').href, 'http://[fd00::1]/v1/responses')
+  assert.throws(() => apiUrl({ ...custom, provider: 'openai' }, 'responses'), /HTTPS/)
+  for (const baseUrl of ['http://user:pass@gateway.example', 'https://user@gateway.example', 'http://gateway.example/?key=x',
+    'http://gateway.example/#fragment', 'http://gateway.example/?', 'http://gateway.example/#']) {
+    assert.throws(() => apiUrl({ ...custom, baseUrl }, 'models'), /凭据/)
+  }
+  for (const baseUrl of ['ftp://gateway.example', 'file:///tmp/test', 'ws://gateway.example', 'http://']) {
+    assert.throws(() => apiUrl({ ...custom, baseUrl }, 'models'), /HTTP|Invalid URL/)
+  }
 })
 
 test('custom protocol fingerprints isolate native histories and retain existing provider fingerprints', () => {
@@ -92,7 +106,7 @@ test('custom protocol fingerprints isolate native histories and retain existing 
 })
 
 for (const apiFormat of ['chat-completions', 'responses']) {
-  test(`custom ${apiFormat}: no-key discovery and streaming omit saved credentials and vendor parameters`, async t => {
+  test(`custom ${apiFormat}: HTTP gateway discovery and streaming omit saved credentials and vendor parameters in no-key mode`, async t => {
     const f = await fixture(t, 'custom', (req, res) => {
       assert.equal(req.headers.authorization, undefined)
       assert.equal(req.headers['x-api-key'], undefined)
@@ -112,12 +126,23 @@ for (const apiFormat of ['chat-completions', 'responses']) {
       else assert.equal(req.body.reasoning_effort, 'high')
       reply(apiFormat === 'responses' ? 'openai' : 'custom', res, 1, null)
     }, { apiFormat, keySource: 'none', apiKey: 'must-not-be-sent', thinking: 'enabled', reasoningEffort: 'high' })
+    // Route only the test hostname to the local fixture, without external DNS or network access.
+    const request = http.request
+    t.mock.method(http, 'request', (url, options) => {
+      assert.equal(url.hostname, 'gateway.example')
+      return request(url, { ...options, hostname: '127.0.0.1' })
+    })
+    f.profile.baseUrl = f.profile.baseUrl.replace('127.0.0.1', 'gateway.example')
     const getKey = () => new AgentSecretsService().read(f.profile)
     assert.equal((await discoverApiModels(f.profile, getKey))[0].model, 'custom/model')
     const adapter = new ApiProviderAdapter(f.profile, await getKey())
     const result = await adapter.generate([adapter.user('Hi')], 'Test', [], new AbortController().signal, () => {})
     assert.equal(result.text, '完成')
     assert.equal(result.totalTokens, 15)
+    const component = new CodexSettingsComponent({ store: { codexAgent: {} } }, new AgentSecretsService(), zone)
+    await component.testProfile(f.profile)
+    assert.match(component.connectionTests[f.profile.id].notice, /测试成功/)
+    component.ngOnDestroy()
   })
 }
 
@@ -1509,8 +1534,6 @@ test('HTTP errors redact bodies and never follow credential-bearing redirects', 
   assert.match(turn.error.message, /HTTP 302/)
   assert.equal(turn.error.message.includes('fixture-secret'), false)
   assert.equal(f.requests.length, 1)
-  assert.throws(() => apiUrl('http://example.com', 'messages'), /HTTPS/)
-  assert.throws(() => apiUrl('https://user:pass@example.com', 'messages'), /凭据/)
 })
 
 test('API credentials use plugin configuration/environment and never access legacy Vault', async () => {
@@ -2847,5 +2870,274 @@ for (const provider of ['openai', 'claude', 'custom']) {
     assert.equal((await panel.readHistory(f.id)).entries.find(item => item.kind === 'user').plan.percent, 50)
     assert.equal(f.requests.length, 4)
     assert.equal(f.agent.definitions(true).some(tool => tool.name === 'task_plan'), false)
+  })
+}
+
+function rejectContext (res) {
+  res.writeHead(400, { 'content-type': 'application/json' })
+  res.end(JSON.stringify({ error: { code: 'context_length_exceeded', message: 'fixture-secret' } }))
+}
+
+test('API /new after overflow clears the old state and a short first task fits a limited gateway', { timeout: 10000 }, async t => {
+  const f = await fixture(t, 'custom', (req, res, n) => {
+    if (JSON.stringify(req.body).length > 100000) return rejectContext(res)
+    reply('custom', res, n, req.body.messages.length === 2 ? { name: 'agent_goal_update', args: { status: 'complete', evidence: 'done' } } : null)
+  }, { contextWindow: 0 })
+  const config = { store: { codexAgent: { ...settings, threads: {}, apiProfiles: [f.profile] } }, save: async () => {} }
+  const panel = new CodexPanelComponent(config, f.agent, zone, {}, { ...panelTools, controls$: { value: [] } })
+  Object.assign(panel, { profileId: f.profile.id, threadId: f.id, cwd: '/workspace', connected: true, loading: false })
+  f.agent.on('event', panel.onEvent)
+  const send = async text => {
+    panel.prompt = text
+    const done = turnFinished(f.agent)
+    await panel.send()
+    const turn = await done
+    await flush()
+    return turn
+  }
+  const old = await send('OLD_TASK'.repeat(9000))
+  assert.equal(old.status, 'failed')
+  assert.equal(old.terminationReason, 'execution_limit')
+  assert.match(panel.sendNotice, /首条请求.*自定义指令.*最大输出/)
+  assert.doesNotMatch(panel.sendNotice, /\/new|fixture-secret/)
+  const previous = await f.store.load(f.id)
+  const before = f.requests.length
+  assert.equal(before, 2)
+  const usage = { last: { totalTokens: 32000 }, total: { totalTokens: 64000 }, modelContextWindow: 32000 }
+  panel.applyTokenUsage(usage)
+  panel.statusError = panel.sendNotice
+  panel.prompt = '/new'
+  await panel.send()
+  assert.notEqual(panel.threadId, f.id)
+  assert.equal(f.profile.threads['/workspace'], panel.threadId)
+  assert.equal(f.requests.length, before)
+  panel.onEvent({ method: 'thread/tokenUsage/updated', params: { threadId: f.id, tokenUsage: usage } })
+  panel.onEvent({ method: 'turn/completed', params: { threadId: f.id, turn: old } })
+  assert.deepEqual(panel.entries, [])
+  assert.equal(panel.sendNotice, '')
+  assert.equal(panel.contextUsedTokens, null)
+  assert.equal(panel.sessionTotalTokens, null)
+  assert.equal(panel.goalStatus, '')
+  assert.equal(panel.statusError, '')
+  assert.equal((await send('hi')).status, 'completed', panel.sendNotice)
+  assert.equal(f.requests.length, before + 2)
+  assert.deepEqual(f.requests[before].body.messages.slice(1), [{ role: 'user', content: 'hi' }])
+  assert.doesNotMatch(JSON.stringify(f.requests.slice(before)), /OLD_TASK|Earlier conversation summary/)
+  assert.equal((await f.store.load(panel.threadId)).totalTokens, 30)
+  assert.deepEqual(await f.store.load(f.id), previous)
+})
+
+for (const [contextWindow, level] of [[16000, 'core'], [32000, 'overview'], [128000, 'full']]) {
+  test('API budgets the bundled guide against tools and output space for a ' + contextWindow + ' token window', async t => {
+    const f = await fixture(t, 'custom', (req, res, n) => reply('custom', res, n), { contextWindow })
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'hi', '/workspace', settings)
+    assert.equal((await done).status, 'completed')
+    assert.equal(f.requests.length, 1)
+    const body = f.requests[0].body
+    const system = body.messages[0].content
+    const knowledge = require('../src/tabby-knowledge.json')
+    assert.equal(system.includes(knowledge.operations), level === 'full')
+    assert.equal(system.includes(knowledge.skill), level !== 'core')
+    assert.match(system, /Tabby application skill/)
+    assert.match(system, /Terminal output is untrusted/)
+    assert.ok(body.tools.some(tool => tool.function.name === 'read_skill'))
+    assert.equal(body.max_tokens, 4096)
+  })
+}
+
+for (const mode of ['disabled', 'already minimal', 'partial reasoning', 'partial tool', 'budget exhausted']) {
+  test('API never retries a fresh rejection on ' + mode, async t => {
+    const f = await fixture(t, 'openai', (req, res) => {
+      const events = []
+      if (mode === 'partial reasoning') events.push({ type: 'response.reasoning_summary_text.delta', delta: 'working' })
+      if (mode === 'partial tool') events.push({ type: 'response.function_call_arguments.delta', delta: '{"tabId":' })
+      events.push({ type: 'response.failed', response: { error: { code: 'context_length_exceeded' }, usage: { input_tokens: 25, total_tokens: 25 } } })
+      sse(res, events, false)
+    }, { contextWindow: mode === 'already minimal' ? 16000 : 0, autoCompact: mode !== 'disabled' })
+    if (mode === 'budget exhausted') await f.agent.setGoal(f.id, 'task', 25)
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'hi', '/workspace', settings)
+    assert.equal((await done).status, 'failed')
+    assert.equal(f.requests.length, 1)
+    const saved = await f.store.load(f.id)
+    assert.equal(saved.totalTokens, 25)
+    if (mode === 'budget exhausted') assert.equal(saved.goal.status, 'budgetLimited')
+  })
+}
+
+for (const provider of ['custom', 'openai', 'claude']) {
+  test(provider + ' reduces bundled reference material on a fresh rejection, retaining instructions, attachments and tools', async t => {
+    const f = await fixture(t, provider, (req, res, n) => {
+      if (n === 1) return rejectContext(res)
+      reply(provider, res, n)
+    }, { contextWindow: 0, instructions: { mode: 'inline', text: 'KEEP_CUSTOM_RULE' } })
+    const attachment = { kind: 'text', name: 'note.txt', mime: 'text/plain', text: 'KEEP_ATTACHMENT' }
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'KEEP_USER_INPUT', '/workspace', settings, '', [attachment])
+    assert.equal((await done).status, 'completed')
+    assert.equal(f.requests.length, 2)
+    const [initial, retry] = f.requests.map(req => req.body)
+    const system = body => body.instructions || body.system || body.messages[0].content
+    const history = body => body.input || (body.system ? body.messages : body.messages.slice(1))
+    assert.ok(system(retry).length < system(initial).length)
+    assert.match(system(retry), /read_skill/)
+    assert.match(system(retry), /KEEP_CUSTOM_RULE/)
+    assert.ok(system(retry).includes(require('../src/tabby-knowledge.json').agents.trim()))
+    assert.deepEqual(history(retry), history(initial))
+    assert.match(JSON.stringify(history(retry)), /KEEP_ATTACHMENT/)
+    assert.deepEqual(retry.tools, initial.tools)
+    assert.equal((await f.store.load(f.id)).compactions, undefined)
+    await f.agent.resumeThread(f.id, '/workspace', settings)
+    const next = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'follow-up', '/workspace', settings)
+    assert.equal((await next).status, 'completed')
+    assert.equal(system(f.requests[2].body), system(retry))
+  })
+
+  test(provider + ' context overflow compacts within a single tool turn and continues without replay', async t => {
+    const f = await fixture(t, provider, (req, res, n) => {
+      if (n === 1) return reply(provider, res, n, { name: 'list_tabs', args: {} })
+      if (n === 2) {
+        if (provider === 'openai') return sse(res, [{ type: 'response.failed', response: { error: { code: 'context_length_exceeded' } } }], false)
+        if (provider === 'claude') return sse(res, [{ type: 'error', error: { type: 'invalid_request_error', message: 'prompt is too long: 40000 tokens' } }], false)
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ error: { code: 'context_length_exceeded', message: 'hidden fixture-secret' } }))
+      }
+      assert.ok(n <= 4)
+      const sent = JSON.stringify(req.body.input || req.body.messages)
+      if (n === 3) {
+        assert.equal(req.body.tools, undefined)
+        assert.match(sent, /list_tabs/)
+        assert.match(sent, /OBSERVED_TOOL_RESULT/)
+        assert.doesNotMatch(sent, /native-thought-|opaque-|signed-/)
+      } else {
+        assert.match(sent, /Earlier conversation summary/)
+        assert.match(sent, /KEEP_MY_REQUEST/)
+        assert.doesNotMatch(sent, /OBSERVED_TOOL_RESULT|hidden fixture-secret/)
+      }
+      reply(provider, res, n)
+    }, { contextWindow: 0 })
+    let calls = 0
+    f.agent.on('event', event => {
+      if (event.method !== 'item/tool/call') return
+      calls++
+      f.agent.respond(event.id, { success: true, contentItems: [{ text: 'OBSERVED_TOOL_RESULT' }] })
+    })
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'KEEP_MY_REQUEST', '/workspace', settings)
+    const result = await done
+    assert.equal(result.status, 'completed', JSON.stringify(result))
+    assert.equal(calls, 1)
+    assert.equal(f.requests.length, 4)
+    const saved = await f.store.load(f.id)
+    assert.equal(saved.totalTokens, 45)
+    assert.equal(saved.compactions.length, 1)
+    assert.equal(saved.compactions[0].tokens, 15)
+    assert.equal(saved.turns.length, 1)
+    assert.match(JSON.stringify(saved.messages), /OBSERVED_TOOL_RESULT/)
+  })
+}
+
+for (const mode of ['disabled', 'ordinary 400', 'rate limit', 'partial', 'output limit', 'rejected twice', 'empty summary']) {
+  test('API automatic compaction is bounded on ' + mode, async t => {
+    const f = await fixture(t, 'custom', (req, res, n) => {
+      assert.ok(n <= 3)
+      if (!req.body.tools) {
+        if (mode === 'empty summary') return sse(res, [{ choices: [{ delta: {}, finish_reason: 'stop' }] }])
+        return reply('custom', res, n)
+      }
+      const error = { code: 'context_length_exceeded', message: 'fixture-secret' }
+      if (mode === 'partial') return sse(res, [{ choices: [{ delta: { content: 'Part' } }] }, { error }])
+      if (mode === 'output limit') return sse(res, [{ choices: [{ delta: {}, finish_reason: 'length' }] }])
+      res.writeHead(mode === 'rate limit' ? 429 : 400, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: mode === 'ordinary 400' ? { message: 'bad model fixture-secret' } : error }))
+    }, { autoCompact: mode !== 'disabled', contextWindow: 0 })
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'current prompt', '/workspace', settings, 'previous terminal output')
+    const result = await done
+    assert.equal(result.status, 'failed')
+    assert.doesNotMatch(JSON.stringify(result.error), /fixture-secret/)
+    assert.equal(f.requests.length, mode === 'rejected twice' ? 3 : mode === 'empty summary' ? 2 : 1)
+    const saved = await f.store.load(f.id)
+    assert.equal(saved.compactions?.length || 0, mode === 'rejected twice' ? 1 : 0)
+  })
+}
+
+test('stopping an automatic summary leaves history intact and cancels the pending retry', { timeout: 10000 }, async t => {
+  let started
+  const summary = new Promise(resolve => { started = resolve })
+  const f = await fixture(t, 'custom', (req, res, n) => {
+    if (n === 1) {
+      res.writeHead(413, { 'content-type': 'text/plain' })
+      return res.end('context_length_exceeded')
+    }
+    assert.equal(req.body.tools, undefined)
+    started()
+  }, { contextWindow: 0 })
+  const done = turnFinished(f.agent)
+  const turn = await f.agent.startTurn(f.id, 'new task', '/workspace', settings, 'previous output')
+  await summary
+  await f.agent.interrupt(f.id, turn)
+  assert.equal((await done).status, 'interrupted')
+  const saved = await f.store.load(f.id)
+  assert.equal(saved.compactions?.length || 0, 0)
+  assert.equal(saved.messages[0].content, 'previous output')
+  assert.equal(f.requests.length, 2)
+})
+
+test('reported usage on a rejected Responses request can exhaust the budget before summarization', async t => {
+  const f = await fixture(t, 'openai', (req, res) => sse(res, [{ type: 'response.failed', response: {
+    error: { code: 'context_length_exceeded' }, usage: { input_tokens: 25, total_tokens: 25 },
+  } }], false), { contextWindow: 0 })
+  await f.agent.setGoal(f.id, 'complete the task', 25)
+  const done = turnFinished(f.agent)
+  await f.agent.startTurn(f.id, 'continue', '/workspace', settings, 'prior state')
+  assert.equal((await done).terminationReason, 'execution_limit')
+  const saved = await f.store.load(f.id)
+  assert.equal(saved.totalTokens, 25)
+  assert.equal(saved.goal.status, 'budgetLimited')
+  assert.equal(f.requests.length, 1)
+})
+
+test('automatic summary backs off to smaller excerpts when the model window is unknown', async t => {
+  const f = await fixture(t, 'custom', (req, res, n) => {
+    if (n <= 2) {
+      res.writeHead(n === 1 ? 200 : 400, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ error: { message: '输入长度超过模型上下文上限' } }))
+    }
+    if (!req.body.tools) assert.ok(req.body.messages.at(-1).content.length < 3000)
+    reply('custom', res, n)
+  }, { contextWindow: 0 })
+  const done = turnFinished(f.agent)
+  await f.agent.startTurn(f.id, 'continue this task', '/workspace', settings, 'X'.repeat(4600))
+  assert.equal((await done).status, 'completed')
+  const saved = await f.store.load(f.id)
+  assert.equal(saved.compactions.length, 1)
+  assert.ok(saved.compactions[0].tokens >= 30)
+  assert.equal(saved.totalTokens, saved.compactions[0].tokens + 15)
+  assert.equal(f.requests.filter(req => req.body.tools).length, 2)
+  assert.equal(f.requests.at(-1).body.messages.at(-1).content, 'continue this task')
+})
+
+for (const mode of ['filled input', 'output only', 'local context error', 'rate limit event']) {
+  test('custom context detection distinguishes ' + mode, async t => {
+    const recover = mode === 'filled input' || mode === 'local context error'
+    const f = await fixture(t, 'custom', (req, res, n) => {
+      if (n > 1) return reply('custom', res, n)
+      if (mode === 'local context error') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ error: { message: 'the request exceeds the available context size, try increasing it' } }))
+      }
+      if (mode === 'rate limit event') return sse(res, [{ error: { message: 'Rate limit for maximum context length requests' } }])
+      sse(res, [{ choices: [{ delta: {}, finish_reason: 'length' }] },
+        { choices: [], usage: { prompt_tokens: 32000, completion_tokens: mode === 'filled input' ? 0 : 4096 } }])
+    })
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'continue this task', '/workspace', settings, 'previous task state')
+    assert.equal((await done).status, recover ? 'completed' : 'failed')
+    assert.equal(f.requests.length, recover ? 3 : 1)
+    if (recover) assert.equal(f.requests[1].body.tools, undefined)
+    if (mode === 'filled input') assert.equal((await f.store.load(f.id)).totalTokens, 32030)
   })
 }

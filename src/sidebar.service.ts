@@ -1,6 +1,8 @@
 import { ApplicationRef, ComponentFactoryResolver, ComponentRef, Injectable, Injector, OnDestroy } from '@angular/core'
 import { BaseTerminalTabComponent } from 'tabby-terminal'
 import { CodexPanelComponent } from './codex-panel.component'
+import { ReplyReaderComponent } from './reply-reader.component'
+import type { ChatEntry } from './chat-activity'
 import { clampSidebarWidth } from './sidebar-sizing'
 import { findSidebarMount } from './sidebar-mount'
 import { isolateSidebarKeyboard } from './sidebar-keyboard'
@@ -17,6 +19,7 @@ export class CodexSidebarService implements OnDestroy {
   private style?: HTMLStyleElement
   private stopKeyboardIsolation?: () => void
   private panels = new Map<string, ComponentRef<CodexPanelComponent>>()
+  private reader?: { view: ComponentRef<ReplyReaderComponent>; owner: CodexPanelComponent }
   private activeCwd = ''
   private width = 420
   private dragStartX = 0
@@ -44,6 +47,8 @@ export class CodexSidebarService implements OnDestroy {
       panel.instance.cwd = cwd
       if (source) panel.instance.sourceTerminal = source
       panel.instance.closeRequested.subscribe(() => this.hide())
+      const owner = panel.instance
+      owner.readRequested.subscribe(entry => this.openReader(cwd, owner, entry))
       this.application.attachView(panel.hostView)
       this.host!.insertBefore(panel.location.nativeElement, this.grip!)
       this.panels.set(cwd, panel)
@@ -51,13 +56,54 @@ export class CodexSidebarService implements OnDestroy {
     } else if (source) {
       panel.instance.bindSource(source)
     }
+    this.revealPanel(cwd)
+    if (!panel.instance.connected && !panel.instance.loading) void panel.instance.reconnect()
+  }
+
+  private revealPanel (cwd: string): void {
     this.activeCwd = cwd
     for (const [key, item] of this.panels) {
       item.location.nativeElement.style.display = key === cwd ? '' : 'none'
     }
     this.host!.hidden = false
     this.host!.style.width = `${clampSidebarWidth(this.width, window.innerWidth)}px`
-    if (!panel.instance.connected && !panel.instance.loading) void panel.instance.reconnect()
+  }
+
+  private openReader (cwd: string, owner: CodexPanelComponent, entry: ChatEntry): void {
+    if (!this.workspace || entry.kind !== 'agent' || !entry.replyReady || !owner.entries.includes(entry)) return
+    if (this.reader?.owner === owner && owner.isReading(entry)) {
+      this.reader.view.instance.reveal()
+      return
+    }
+    this.closeReader(false)
+    const view = this.resolver.resolveComponentFactory(ReplyReaderComponent).create(this.injector)
+    this.reader = { view, owner }
+    owner.setReading(entry)
+    view.instance.text = entry.text
+    view.instance.close = () => this.closeReader(true)
+    view.instance.locate = () => {
+      // A stale snapshot must never reopen a session, reconnect or send a request.
+      const button = owner.readerButton()
+      if (!button) return false
+      this.revealPanel(cwd)
+      owner.revealReply(button)
+      return true
+    }
+    this.application.attachView(view.hostView)
+    this.workspace.appendChild(view.location.nativeElement)
+    view.changeDetectorRef.detectChanges()
+  }
+
+  private closeReader (restoreFocus: boolean): void {
+    if (!this.reader) return
+    const { view, owner } = this.reader
+    const button = restoreFocus && owner.readerButton()
+    this.reader = undefined
+    owner.setReading()
+    this.application.detachView(view.hostView)
+    view.destroy()
+    view.location.nativeElement.remove()
+    if (button && button.getClientRects().length) button.focus({ preventScroll: true })
   }
 
   hide (): void {
@@ -98,6 +144,7 @@ export class CodexSidebarService implements OnDestroy {
       mount.container.insertBefore(this.host, mount.main)
     }
     for (const panel of this.panels.values()) this.host.insertBefore(panel.location.nativeElement, this.grip)
+    if (this.reader) this.workspace?.appendChild(this.reader.view.location.nativeElement)
   }
 
   private updateLabels (): void {
@@ -138,6 +185,7 @@ export class CodexSidebarService implements OnDestroy {
   }
 
   ngOnDestroy (): void {
+    this.closeReader(false)
     this.stopKeyboardIsolation?.()
     this.stopLanguageUpdates()
     this.stopResize()

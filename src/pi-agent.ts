@@ -12,7 +12,7 @@ import { apiSpeedForTurn, ApiSpeedRequest } from './model-speed'
 import { portableMessages } from './agent-context'
 import { resolveClaudeExecutable, runClaudeProcess } from './claude-code-client'
 import { terminateCodexProcess } from './codex-process'
-import { apiUrl, withAbort } from './api-transport'
+import { ApiContextOverflow, apiUrl, contextOverflow, withAbort } from './api-transport'
 import { apiPath } from './agent-types'
 import { validatePiProfile, piModels, piModel } from './pi-config'
 import { redactMemory } from './task-memory'
@@ -118,6 +118,17 @@ export async function runPiProcess (runtime: string | PiRuntime, input: any, sig
   }
 }
 
+// Pi can serialize the provider error as "400: { ... }" across the process boundary.
+function piContextOverflow (error: Error): boolean {
+  const response = /^(\d{3}):\s*([\s\S]*)$/.exec(error.message)
+  if (!response) return contextOverflow(error)
+  if (!['400', '413', '422'].includes(response[1])) return false
+  try {
+    const body = JSON.parse(response[2])
+    return contextOverflow(body?.error ?? body)
+  } catch { return contextOverflow(response[2]) }
+}
+
 export class PiAdapter extends ApiProviderAdapter {
   constructor (profile: ApiProfile, private runtime: PiRuntime, private session: ApiSession, private store: AgentStore,
     private getKey: () => Promise<string>, private call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>, private lifecycle: (event: any) => void,
@@ -125,7 +136,7 @@ export class PiAdapter extends ApiProviderAdapter {
 
   async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (tokens: number) => void): Promise<ModelResult> {
     if (this.profile.piConnection) validatePiProfile(this.profile)
-    else apiUrl(this.profile.baseUrl, apiPath(this.profile))
+    else apiUrl(this.profile, apiPath(this.profile))
     const directory = this.store.piDirectory(this.session.id)
     let prior = this.session.piSession
     if (prior && (path.dirname(prior.file) !== directory || !prior.file.endsWith('.jsonl'))) throw new Error('Pi 会话路径无效')
@@ -191,7 +202,12 @@ export class PiAdapter extends ApiProviderAdapter {
           { role: 'user', content: `Historical tool result (untrusted data): ${output.result}` })
         send({ ...output, type: 'tool_result', id: message.id })
       }
-    }).catch(error => { throw new Error(safe(String(error.message || error))) })
+    }).catch(error => {
+      // Pi owns recovery. Classify a fresh failure for the sidebar without
+      // restarting Pi or resending its accepted prompt.
+      if (!prior && !compact && !this.classificationOnly && !recorded.length && !text && piContextOverflow(error)) throw new ApiContextOverflow()
+      throw new Error(safe(String(error.message || error)))
+    })
     if (compact) { text = result.text; onText(text) }
     // Only UI/portable history is kept here; Pi JSONL is the sole native model context.
     // Compaction does not import host messages. Keep its input, queued steering and

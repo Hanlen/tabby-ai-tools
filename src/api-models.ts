@@ -14,7 +14,7 @@ export async function discoverApiModels (configured: ApiProfile, getKey: () => P
   if (signal?.aborted) abort()
   const timeout = setTimeout(abort, 30000)
   try {
-    const url = apiUrl(profile.baseUrl, 'models')
+    const url = apiUrl(profile, 'models')
     const key = await withAbort(getKey(), controller.signal)
     const headers = apiHeaders(profile, key)
     const models = new Map<string, { item: ApiModelSpeedMetadata; model: CodexModel }>()

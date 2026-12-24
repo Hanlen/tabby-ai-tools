@@ -38,13 +38,15 @@ export interface ApiSession {
   turns: ApiTurn[]
   totalTokens: number
   lastInputTokens?: number
+  lastInputMessageCount?: number
+  compactSkill?: boolean
   nativeContextUsage?: ModelContextUsage
   claudeSession?: { id: string; messageCount: number }
   antigravitySession?: { id: string; messageCount: number }
   workbuddySession?: { id: string; messageCount: number }
   piSession?: { file: string; messageCount: number }
   piRouted?: boolean
-  compactions?: { summary: string; firstKeptIndex: number; sourceHash: string; createdAt: number; tokens: number }[]
+  compactions?: { summary: string; firstKeptIndex: number; requestIndex?: number; sourceHash: string; createdAt: number; tokens: number }[]
   actions?: Record<string, { signature: string; status: 'pending' | 'completed'; result?: { id: string; result: string; error?: boolean } }>
   toolLoopState?: ToolLoopState
   goal?: { objective: string; status: string; tokenBudget: number; usedTokens: number }

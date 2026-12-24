@@ -292,7 +292,11 @@ test('real Linux PTY base64 upload/download preserves all bytes without model re
   child.stderr.on('data', () => {})
   t.after(async () => { controller.abort(); try { process.kill(-child.pid, 'SIGKILL') } catch {} })
   await new Promise(resolve => setTimeout(resolve, 100))
-  dest.pty = (script, signal, sink, input) => runAttachmentPty(dest, script, signal, text => child.stdin.write(text), sink, input)
+  dest.pty = (script, signal, sink, input) => runAttachmentPty(dest, script, signal, text => {
+    if (text.endsWith('\r')) assert.match(text, /^ \/bin\/sh -c /)
+    else assert.ok(!text.startsWith(' '), 'transfer frames must remain literal')
+    child.stdin.write(text)
+  }, sink, input)
   const remotePath = path.join(root, 'pty', 'image.bin')
   const source = async function* () { for (let i = 0; i < bytes.length; i += 49152) yield bytes.subarray(i, i + 49152) }
   const timeout = setTimeout(() => controller.abort(), 10000)

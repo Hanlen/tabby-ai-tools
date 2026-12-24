@@ -171,7 +171,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
       if (edit) profile.instructions = this.instructionValue(edit)
       validateInstructions(profile.instructions)
       if (profile.piConnection) validatePiProfile(profile)
-      else apiUrl(profile.baseUrl, apiPath(profile))
+      else apiUrl(profile, apiPath(profile))
     } catch (error: any) {
       const message = String(error.message)
       const field = /name/i.test(message) ? 'api-name-' + profile.id : /Model ID/i.test(message) ? 'api-model-' + profile.id : /protocol/i.test(message) ? 'pi-protocol' : /context/i.test(message) ? 'pi-model-context' : /maximum output capability/i.test(message) ? 'pi-model-maximum' : /output budget/i.test(message) ? 'api-output-' + profile.id : /thinking/i.test(message) ? 'api-effort-' + profile.id : /URL|HTTPS|endpoint/i.test(message) ? 'api-url-' + profile.id : 'pi-provider'
@@ -882,7 +882,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
       Object.assign(snapshot, normalizeApiProfile(snapshot))
       if (!snapshot.model.trim()) throw new Error('请填写模型 ID')
       if (snapshot.piConnection) validatePiProfile(snapshot)
-      else apiUrl(snapshot.baseUrl, apiPath(snapshot))
+      else apiUrl(snapshot, apiPath(snapshot))
       if (snapshot.runtime === 'pi') {
         await probePiModel(snapshot, () => this.secrets.read(snapshot), controller.signal, () => {})
         update(`测试成功：${snapshot.model} · ${Date.now() - started} ms · SSE 响应完成`, false)

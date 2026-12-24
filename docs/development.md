@@ -10,6 +10,8 @@ v0.4.1 已优先加入 `provider: custom`：可选 `apiFormat: chat-completions 
 
 `test/api-agent.test.js` 覆盖自定义 Chat Completions 的现有 Agent 回归、Responses 连续工具往返与恢复、协议切换、无密钥模型发现与流式回复、配置失效及原供应商指纹兼容。全部使用本地 HTTP/SSE 夹具；真实第三方服务和桌面端需另行验证。协议参考：[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Responses 迁移与原生历史](https://developers.openai.com/api/docs/guides/migrate-to-responses)。
 
+自定义连接允许 HTTP 和 HTTPS。插件的 `src/api-transport.ts` 与 Pi 进程的 `runtime/pi/resolver.mts` 都优先判断 `piConnection.mode`，仅旧配置按 `provider` 判断。Pi 原生连接也可能保存 `provider: custom`，不能因此放宽其地址限制。`test/pi-settings.test.js`、`test/api-agent.test.js` 和 `test/pi-agent.test.js` 分别覆盖保存、模型发现与流式请求、SDK 解析后的地址复核。
+
 ## Fast 档位
 
 `src/model-speed.ts` 识别 Fast 或 Priority，并核对会话与实际执行模型。Codex 0.151.0 起通过 `turn/start.serviceTierForTurn` 申请单回合提速，旧版用 `serviceTier` 并在离开该模型时清理覆盖。Claude Code 用独立进程设置。Antigravity 与 WorkBuddy 共用 `src/acp-speed.ts`，仅识别当前模型的显式速度选择器，先核对模型、速度和推理强度，再提交一次提示，最后恢复会话选项。
@@ -54,6 +56,10 @@ Claude 的 connect、设置检查、模型探针和认证恢复不再读取或�
 
 `markdown.ts` 使用固定版本的 `markdown-it` 解析正文，禁用原始 HTML。表格的列对齐转为 CSS class，以保留 Angular 15 清理后的排版；图片转为文字链接，外部 URL 只允许 HTTP、HTTPS 和 mailto。原文留在 `ChatEntry.text`，不把渲染 HTML 写入历史或模型上下文。
 
+主侧栏按消息完成事件或历史回合状态设置 `replyReady`。恢复运行中的回合若错过单条完成事件，只在对应回合成功结束时补全。不要按全局忙闲、回复长度或标题关键词判断。历史与实时回复共用标题行按钮。
+
+`CodexSidebarService` 在 `.codex-agent-workspace` 下挂载单个 `ReplyReaderComponent`，与按目录复用的侧栏面板分离。阅读窗只接收内存文本快照和界面回调，沿用 `codex-markdown`、宿主剪贴板与键盘隔离。定位原文前匹配来源面板、会话空间、连接、目录、线程、回合、消息和原文。定位不触发连接或会话恢复。组件销毁时释放指针捕获、监听器、计时器和 ResizeObserver。回归用例见 `test/reply-reader.test.js`。
+
 `MarkdownComponent` 以动画帧合并文本变化，按顶层块绑定经过 Angular 清理的 HTML；未变化的块保留 DOM，更新时恢复表格／代码横向位置。HTML 后代不会获得 Angular 的模拟样式属性，因此样式使用 `ViewEncapsulation.None`，每条规则均限定在 `.codex-markdown` 内。复制按钮是清理后由 `Renderer2` 创建的固定控件，不编译模型 HTML、不绕过清理；嵌套代码同样可复制。复制和链接打开复用 Tabby `PlatformService`，组件卸载时取消帧、反馈计时器和语言监听。
 
 语法高亮使用固定版本 `highlight.js/lib/common` 加 PowerShell／Dockerfile 语法，只对显式语言及别名着色；不自动猜测语言。HTML 中仅增加 token span/class，仍经过 Angular 清理。单块超过 20,000 字符或语法不可用时退回安全转义，最多缓存 32 个代码结果以避免流式追加时反复着色完整块。代码区使用固定深色背景和限定在 `.codex-markdown pre` 的配色，避免宿主深浅主题或全局高亮样式影响可读性。
@@ -84,6 +90,10 @@ CI 使用 Node.js 22.19.0，在 Ubuntu、macOS 和 Windows 上运行类型检查
 ### 普通终端工具与流程回归
 
 启用流程库但没有活动录制／别名执行时，当前令牌和工具捕获的令牌都可能为 `undefined`。读取流程运行状态前必须要求令牌存在且与当前令牌一致；普通任务仍经过终端适配器的只读、所有权和进程核验。`test/task-memory-panel.test.js` 覆盖 Codex／API 下流程关闭／idle 时的命令、stdin、按键与进程接管，以及活动流程的辅助 token 预算和取消后失效令牌隔离。
+
+直连和 Pi 未设置 `autoCompact` 时默认开启，显式 `false` 保留。直连按上报输入量、新消息估算和输出预留判断阈值，超限恢复仅重试被拒绝的请求一次。摘要可按段缩小输入，最多尝试 16 次，全部成功后才保存摘要和来源哈希。单轮工具任务用 `requestIndex` 保留当前请求。运行 `test/api-agent.test.js` 和 `test/pi-agent.test.js` 覆盖三种直连协议、Pi 原生恢复、预算、停止、截断、重载和不重放工具。
+
+API 和 Pi 按上下文窗口减去输出预留、工具定义及必要指令的估算开销，选择完整手册、技能概览或核心说明。窗口未知时先发概览。直连首请求明确超限且没有部分输出时，可在同一次恢复中切换到核心说明。会话内保存 `compactSkill`，后续回合和恢复继续沿用，`/new` 重新计算。工具定义、插件规则和自定义指令始终保留。Pi 只由 SDK 重试，宿主负责显示最终错误。
 
 Pi 连续压缩回归包含十轮独立 sidecar 启动，统一使用 90 秒时限。Windows Node 22.19.0 的外部实测在约 33.4 秒完成全部断言，超过原来的 30 秒；此调整保留原始历史、两次压缩、摘要成本及恢复断言，不改变产品压缩实现。此处耗时证据不代表本机已完成 Windows 复测。
 
@@ -152,7 +162,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\validate-windows.ps1 -Executa
 
 `TabbyCapabilitiesService` 通过公开的 `CommandProvider`、`ToolbarButtonProvider`、`TabContextMenuItemProvider`、`ProfilesService` 与设置提供者发现当前可用功能。未导出的 `CommandService` 不能作为插件依赖。第三方功能只有注册命令、配置档或可访问的标签控件时才能操作。所有修改工具共享只读检查，API 模式继续走已有审批流程。
 
-终端输入锁由 `TabbyTabToolsService` 管理。`TerminalTabLockBadges` 按顶层标签汇总受控分屏，使用 Tabby 标签栏的原生顺序绘制图标。验证时检查多窗格释放、标签重排、会话失效和标签栏重新挂载。
+终端输入锁由 `TabbyTabToolsService` 管理。仅在 `preferTmux === false` 的原 Shell 命令中保留任务输入锁。单条命令的完成信号仍唤醒读屏、结束该条输出范围并更新完成序号。没有 OSC 133 时，同一任务需要重新读到与输出尾部相符的当前提示符，才能继续。新命令提交前只检查 xterm 当前逻辑行，清理后重新核对提示符、会话和控制权。`TerminalTabLockBadges` 按顶层标签汇总受控分屏，使用 Tabby 标签栏的原生顺序绘制图标。验证时检查多窗格释放、标签重排、会话失效和标签栏重新挂载。
 
 ```bash
 npm run skill:update # 联网获取官方固定提交的功能摘要、公开 API 签名和快捷键
@@ -208,7 +218,7 @@ Codex send recovery is exercised through the sidebar in `test/user-input.test.js
 
 `PiBackend` reuses the host's API thread/UI/tool-policy port, while `PiAdapter` delegates the complete native loop to the SDK. The pipe acknowledges persisted session setup and accepted input before inference. Host action intents/results are stored before/after execution; repeated IDs use the saved result or return unknown-state evidence. Process exit aborts pending host tool waits. No process auto-restart or whole-prompt retry is allowed. `agent/lifecycle` carries structured retry, compaction and settled events; the panel clock only displays the supplied delay.
 
-`api-context.ts` owns immutable API request projections. Summaries record source hashes/ranges and retain whole batches from a user-turn boundary; private reasoning is not passed to the summarizer. Pi session JSONL is the authority for Pi model context, with the Tabby store used for UI, goals, journals and portable migrations. The existing structured workflow state and checkpoint enforcement stay in the host.
+`api-context.ts` owns immutable API request projections. Summaries record source hashes and message ranges. The projection preserves whole tool batches and can pin the current request during a long tool loop. The summarizer receives portable messages without private reasoning. Pi session JSONL is the authority for Pi model context, with the Tabby store used for UI, goals, journals and portable migrations. The existing structured workflow state and checkpoint enforcement stay in the host.
 
 `test/pi-agent.test.js` uses actual local HTTP streaming fixtures, without credentials or real model calls. Validate persistence, retry-after-tool, cancellation, budget/quota, repeated compaction and raw entry retention. The isolated Linux desktop fixture additionally loaded the plugin in official Tabby 1.0.238 (Electron 43.7.0 / Node 24.21.0), rendered runtime settings and exercised the sidebar → Node 22.19 Pi → host list_tabs → verified Goal flow. It used Xvfb and no real model. Windows/macOS, SSH/PTY mutations and real-provider execution still require their actual environments. See [runtime details](pi.md) and the [unreleased change note](releases/pi-runtime.md).
 

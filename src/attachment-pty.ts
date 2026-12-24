@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from 'crypto'
 import { Subscription } from 'rxjs'
+import { prefixShellCommand } from './terminal-command-line'
 import { AttachmentError, ATTACHMENT_LIMIT, checkTransfer } from './attachments'
 import { TransferTarget, TransferData, attachmentShellQuote as q, attachmentDigestScript as digest, attachmentDecoderScript as decoder } from './attachment-transport'
 
@@ -49,7 +50,7 @@ export async function runAttachmentPty (target: TransferTarget, script: string, 
     if (signal.aborted) { cancel(); return }
     // trap restores echo even when the receiver fails; a foreground Agent is never interrupted.
     const wrapped = `saved=$(stty -g) || exit 70; stty -echo || exit 70; trap 'stty "$saved"' EXIT; /bin/sh -c ${q(body)}; code=$?; printf '\\n${done}:%s\\n' "$code"`
-    try { send('/bin/sh -c ' + q(wrapped) + '\r') } catch (error) { finish(error as Error); return }
+    try { send(prefixShellCommand('/bin/sh -c ' + q(wrapped)) + '\r') } catch (error) { finish(error as Error); return }
     void (async () => {
       await prepared
       if (settled || !input) return

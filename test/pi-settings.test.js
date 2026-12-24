@@ -46,6 +46,16 @@ test('saving writes a detached connection; failure retains draft and original co
   assert.equal(f.config.store.codexAgent.apiProfiles[0].name, 'saved name')
   assert.equal(c.selectedProfile.name, 'draft after save'); assert.match(c.draftNotice, /retained/)
 })
+test('custom connections save HTTP LAN addresses in direct, legacy Pi and Pi custom modes', async () => {
+  for (const mode of [{}, { runtime: 'pi' }, { runtime: 'pi', piConnection: { version: 1, mode: 'custom', api: 'openai-completions', maxTokens: 1024 } }]) {
+    const { component: c, config } = fixture()
+    const draft = Object.assign(c.selectedProfile, mode, { baseUrl: 'http://192.168.1.9:8080/v1' })
+    await c.saveDraft(draft)
+    assert.deepEqual(c.draftErrors, [])
+    assert.equal(config.store.codexAgent.apiProfiles[0].baseUrl, draft.baseUrl)
+    c.ngOnDestroy()
+  }
+})
 test('copy isolates ID, history and test status; SDK catalog needs no credential or HTTP request', async () => {
   const { component: c, config } = fixture()
   c.connectionTests.existing = { running: false, notice: 'previous success' }

@@ -1,7 +1,7 @@
 import { createInterface } from 'node:readline'
 import { mkdir, chmod } from 'node:fs/promises'
 import path from 'node:path'
-import { createAssistantMessageEventStream, getSupportedThinkingLevels, type AssistantMessage, type ImageContent } from '@earendil-works/pi-ai'
+import { createAssistantMessageEventStream, getSupportedThinkingLevels, isContextOverflow, type AssistantMessage, type ImageContent } from '@earendil-works/pi-ai'
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession } from '@earendil-works/pi-coding-agent'
 import { applySpeed, providerPayload } from './provider.mjs'
 import { resolveConnection, createRuntime, catalogDTO } from './resolver.mjs'
@@ -69,7 +69,8 @@ async function run (input: any) {
     // The packaged runtime has no Pi image-resize worker. Forward the verified
     // raster directly so normalization cannot replace it with an omission note.
     images: { autoResize: false },
-    compaction: { enabled: !!profile.autoCompact, reserveTokens: profile.maxOutputTokens, keepRecentTokens: Math.min(20000, Math.floor(model.contextWindow / 4)) },
+    compaction: { enabled: profile.autoCompact !== false && !input.classificationOnly && !input.compact,
+      reserveTokens: profile.maxOutputTokens, keepRecentTokens: Math.min(20000, Math.floor(model.contextWindow / 4)) },
     retry: { enabled: !input.classificationOnly, maxRetries: 2, baseDelayMs: 2000, maxAgentDelayMs: 60000, provider: { maxRetries: 0, timeoutMs: 120000 } } })
   const loader = new DefaultResourceLoader({ cwd: directory, agentDir: directory, settingsManager: settings,
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, systemPrompt: input.system })
@@ -180,6 +181,9 @@ async function run (input: any) {
     }
     if (event.type === 'message_end' && event.message.role === 'assistant') {
       const message = event.message as AssistantMessage
+      // The SDK may also retry a short output-limit stop. Only recover a rejected input.
+      if ((message.stopReason === 'length' && !isContextOverflow(message, model.contextWindow)) ||
+        (['length', 'error'].includes(message.stopReason) && message.content.length)) settings.setCompactionEnabled(false)
       lastError = message.stopReason === 'length' ? 'Pi response reached the output token limit; the reply is incomplete.'
         : message.stopReason === 'error' ? message.errorMessage || 'Pi inference failed' : ''
       lastText = message.content.filter(part => part.type === 'text').map(part => part.text).join('')

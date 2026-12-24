@@ -160,6 +160,25 @@ test('a managed shell can draw its first prompt after the initial blank snapshot
   assert.equal(await fs.readFile(path.join(workspace, 'count'), 'utf8'), 'once\n')
 })
 
+test('tmux submits the whole wrapper with a leading space so zsh can filter AI commands', {
+  skip: !hasTmux || spawnSync('zsh', ['--version']).status !== 0,
+}, async t => {
+  const { workspace, call } = await fixture(t)
+  const route = { managedShell: true }
+  const task = await call('start', { key: 'history', title: 'History',
+    command: 'export HOME="$PWD" ZDOTDIR="$PWD"; exec zsh -dfi -o HIST_IGNORE_SPACE' }, route)
+  const id = task.id
+  await call('run_command', { id, command: 'print -r -- from-ai > result' }, route)
+  await until(() => call('read', { id }), value => value.commandExit === 0)
+  assert.equal(await fs.readFile(path.join(workspace, 'result'), 'utf8'), 'from-ai\n')
+  // With startup files disabled zsh defaults to SAVEHIST=0.
+  const file = path.join(workspace, 'history')
+  await fs.writeFile(file, '')
+  assert.equal(session(task, 'send-keys', '-t', '%0', 'print -r -- manual', 'Enter', 'SAVEHIST=30; fc -W history', 'Enter').status, 0)
+  const history = await until(() => fs.readFile(file, 'utf8'), text => text.includes('manual'))
+  assert.doesNotMatch(history, /from-ai|TABBY_TASK_BEGIN_/)
+})
+
 test('commands in one managed shell retain working directory and environment', { skip: !hasTmux }, async t => {
   const { workspace, call } = await fixture(t)
   await fs.mkdir(path.join(workspace, 'child'))
@@ -416,6 +435,7 @@ test('a nested SSH task inherits its remote directory without recording the loca
   let launches = 0
   const hop = { launchInPane: async line => {
     launches++
+    assert.match(line, /^ \/bin\/sh -c /)
     assert.ok(!line.includes(workspace))
     return undefined
   } }

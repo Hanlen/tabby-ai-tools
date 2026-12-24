@@ -274,8 +274,8 @@
                 button.btn.btn-outline-secondary(type='button', (click)='copyProfile(profile)', [disabled]='draftSaving') {{t("Copy as new connection")}}
                 span.settings-muted {{dirty ? t("Unsaved draft — retained when switching connections") : t("Saved locally — reconnect when idle to apply")}}
               div#connection-draft-status.field-notice(tabindex='-1', *ngIf='draftNotice', [attr.role]='draftErrors.length ? "alert" : "status"')
-                span {{draftNotice}}
-                a(*ngFor='let error of draftErrors', [attr.href]='"#" + error.field') {{error.message}}
+                span {{t(draftNotice)}}
+                a(*ngFor='let error of draftErrors', [attr.href]='"#" + error.field') {{t(error.message)}}
               section.settings-section(aria-labelledby='api-basic-heading')
                 h5#api-basic-heading.section-heading
                   span.section-dot(aria-hidden='true')
@@ -338,11 +338,12 @@
                     small.settings-muted([id]='"api-region-hint-" + profile.id') {{t("按购买平台与区域选择端点和 Key。切换区域后请核对密钥；也可手动修改 Base URL。")}}
                   .settings-field.settings-field-wide
                     label([attr.for]='"api-url-" + profile.id') {{t("Base URL")}}
-                    small.field-notice([id]='"api-url-error-" + profile.id', *ngIf='fieldError("api-url-" + profile.id)') {{fieldError("api-url-" + profile.id)}}
+                    small.field-notice([id]='"api-url-error-" + profile.id', *ngIf='fieldError("api-url-" + profile.id)') {{t(fieldError("api-url-" + profile.id))}}
                     input.form-control([id]='"api-url-" + profile.id', [(ngModel)]='profile.baseUrl', (ngModelChange)='modelConnectionChanged(profile)', [attr.aria-describedby]='"api-url-hint-" + profile.id + " api-url-error-" + profile.id', spellcheck='false')
-                    small.settings-muted(*ngIf='!profile.piConnection', [id]='"api-url-hint-" + profile.id') {{t("填写基础地址，不含 /responses、/messages 或 /chat/completions。支持代理地址；GLM 按套餐选择端点。")}}
-                    small.settings-muted(*ngIf='profile.provider === "custom" && !profile.piConnection') {{t("示例：https://gateway.example/v1 或 http://localhost:1234/v1。保留服务要求的 /v1 等路径；HTTP 仅限本地回环地址。")}}
-                    small.settings-muted(*ngIf='profile.piConnection') {{t("Native: leave empty for the SDK endpoint. Custom: enter the protocol base URL. HTTP is limited to loopback.")}}
+                    small.settings-muted([id]='"api-url-hint-" + profile.id', [ngSwitch]='profile.piConnection?.mode || profile.provider')
+                      ng-container(*ngSwitchCase='"custom"') {{t("支持 HTTP 和 HTTPS。保留服务要求的路径，如 http://192.168.1.10:8000/v1。HTTP 会明文传输密钥和对话内容。")}}
+                      ng-container(*ngSwitchCase='"native"') {{t("留空使用 SDK 默认地址。HTTP 仅限本地回环地址。")}}
+                      ng-container(*ngSwitchDefault='') {{t("填写基础地址，不含 /responses、/messages 或 /chat/completions。支持代理地址；GLM 按套餐选择端点。")}}
                     small.settings-muted(*ngIf='profile.provider === "kimi"') {{t("Kimi API 使用开放平台 Key，按量计费。海外端点：https://api.moonshot.ai/v1")}}
                     small.settings-muted(*ngIf='profile.provider === "kimi-coding"') {{t("使用 Kimi Code 控制台的套餐 Key，与普通 API Key 不通用。海外端点：https://api.kimi.ai/coding/v1。套餐限个人交互使用；定时任务请使用普通 API。")}}
                     small.settings-muted(*ngIf='profile.provider === "bailian-coding"') {{t("使用百炼 Coding Plan 专用 Key（sk-sp-），与按量 API Key 不通用。套餐限交互式编程；定时任务请使用按量 API。")}}
@@ -396,9 +397,9 @@
                     input.form-control([id]='"pi-node-" + profile.id', [(ngModel)]='profile.piNodeExecutable', (ngModelChange)='modelConnectionChanged(profile)', [attr.placeholder]='t("留空使用 Tabby 内置运行时")', spellcheck='false')
                   .settings-field.settings-field-wide
                     label.settings-checkbox-label([attr.for]='"api-compact-" + profile.id')
-                      input(type='checkbox', [id]='"api-compact-" + profile.id', [(ngModel)]='profile.autoCompact', (ngModelChange)='draftChanged(profile)')
+                      input(type='checkbox', [id]='"api-compact-" + profile.id', [ngModel]='profile.autoCompact !== false', (ngModelChange)='profile.autoCompact = $event; draftChanged(profile)')
                       span {{t("自动压缩上下文")}}
-                    small.settings-muted {{t("默认关闭；可先用 /compact 手动压缩。摘要会消耗模型额度，原始历史保留。")}}
+                    small.settings-muted {{t("默认开启。接近上下文上限时自动压缩并继续，保留原始历史。摘要会消耗模型额度。也可手动使用 /compact。")}}
               .settings-advanced
                 button.advanced-toggle(type='button', (click)='advancedOpen = !advancedOpen', [attr.aria-expanded]='advancedOpen', aria-controls='api-advanced-fields')
                   span.advanced-chevron(aria-hidden='true') {{advancedOpen ? '−' : '+'}}
@@ -425,7 +426,7 @@
                   .settings-field(*ngIf='!profile.piConnection')
                     label([attr.for]='"api-context-" + profile.id') {{t("上下文窗口 tokens")}}
                     input.form-control(type='number', [id]='"api-context-" + profile.id', min='0', [(ngModel)]='profile.contextWindow', (ngModelChange)='draftChanged(profile)')
-                    small.settings-muted {{t("0 表示未知，用于显示使用占比，不代表账户额度。")}}
+                    small.settings-muted {{t("填写模型的上下文窗口以便提前压缩。0 表示未知。")}}
                   .settings-field
                     label([attr.for]='"api-output-" + profile.id') {{t("单次最大输出 tokens")}}
                     small.field-notice([id]='"api-output-error-" + profile.id', *ngIf='fieldError("api-output-" + profile.id)') {{fieldError("api-output-" + profile.id)}}

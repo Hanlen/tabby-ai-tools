@@ -80,13 +80,13 @@ test('Tabby tools list, read, select, and operate every open terminal pane', asy
     await tools.call('select_tab', { tabId: listed[1].id })
     assert.equal(split.focused, second)
     await tools.call('send_input', { tabId: listed[1].id, text: 'pwd', submit: true })
-    assert.deepEqual(second.sent, ['pwd\r'])
+    assert.deepEqual(second.sent, [' pwd\r'])
     assert.equal(tools.controls$.value[0].tabId, listed[1].id)
     second.sendInput('user input')
-    assert.deepEqual(second.sent, ['pwd\r'])
+    assert.deepEqual(second.sent, [' pwd\r'])
     tools.releaseOwner('legacy')
     second.sendInput('user input')
-    assert.deepEqual(second.sent, ['pwd\r', 'user input'])
+    assert.deepEqual(second.sent, [' pwd\r', 'user input'])
     await assert.rejects(tools.call('send_input', { tabId: listed[2].id, text: 'pwd' }), /not a terminal/)
     app.tabs = [settings]
     tabsChanged$.next()
@@ -162,6 +162,193 @@ test('Codex dynamic tool definitions contain the Tabby operations', () => {
 function idleTaskPrompt (tab) {
   tab.session.output$.next('\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07')
 }
+
+function originalShell (t, line = 'user@host:~$ ') {
+  const tab = new FakeTerminal('Target', [])
+  tab.session.middleware = { outputToSession$: new Subject() }
+  const buffer = tab.frontend.xterm.buffer.active
+  const draw = (text, cursorX = text.length) => Object.assign(buffer, {
+    baseY: 0, cursorY: 0, cursorX, length: 1, getLine: i => i === 0
+      ? { translateToString: (trim, start = 0, end) => text.slice(start, end) } : undefined,
+  })
+  draw(line)
+  const app = { tabs: [tab], tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app))
+  const context = { owner: 'turn', preferTmux: false, terminalContext: () => tab }
+  const tabId = tools.attachmentTabId(tab)
+  const send = (text, args = {}, caller = context) => tools.call('send_input', { tabId, text, submit: true, ...args }, caller)
+  const read = (args = {}) => tools.call('read_tab', { tabId, waitMs: 0, ...args }, context)
+  t.after(() => tools.ngOnDestroy())
+  return { tab, tools, context, tabId, send, read, draw }
+}
+
+test('only submitted shell commands get a leading space and here-document content stays literal', async t => {
+  const { tab, send, tools, context } = originalShell(t, 'me@mac ~ % ')
+  await send('draft', { submit: false })
+  for (const text of [' pwd', '  pwd', '', "cat <<'EOF'\n  indented\nplain\nEOF"]) {
+    await send(text, { mode: 'command' })
+    assert.equal(tools.getControl(context.owner).command, text)
+    tools.releaseOwner(context.owner)
+  }
+  assert.deepEqual(tab.sent, ['draft', ' pwd\r', '  pwd\r', '\r', " cat <<'EOF'\n  indented\nplain\nEOF\r"])
+})
+
+test('tmux off retains one input lock across commands, preserves completion waits and releases on task end', async t => {
+  const { tab, tools, context, send, read } = originalShell(t)
+  const original = tab.sendInput
+  await send('pwd')
+  const locked = tab.sendInput
+  const counts = []
+  const sub = tools.controls$.subscribe(entries => counts.push(entries.length))
+  t.after(() => sub.unsubscribe())
+  const base = await read({ mode: 'delta' })
+  const waiting = read({ mode: 'delta', cursor: base.nextCursor, waitFor: 'completion', waitMs: 2000 })
+  idleTaskPrompt(tab)
+  assert.equal((await waiting).wakeReason, 'completion')
+  const first = await read({ waitMs: 2000 })
+  assert.equal(first.wakeReason, 'completion')
+  assert.equal(first.controlledByAI, true)
+  assert.equal(first.commandState, 'prompt')
+  tab.sendInput('user edit')
+  await assert.rejects(send('other', {}, { ...context, owner: 'second' }), /another Codex session/)
+  await assert.rejects(send('answer', { mode: 'stdin' }), /no running command/)
+  assert.equal((await send('date')).sent, true)
+  assert.equal(tab.sendInput, locked)
+  assert.equal(tools.getControl(context.owner).command, 'date')
+  assert.equal((await read({ waitMs: 10 })).wakeReason, 'timeout')
+  assert.equal((await send('too early')).blocked, true)
+  idleTaskPrompt(tab)
+  assert.ok(counts.every(n => n === 1))
+  tools.releaseOwner(context.owner)
+  assert.equal(tab.sendInput, original)
+  tab.sendInput('manual')
+  assert.deepEqual(tab.sent, [' pwd\r', ' date\r', 'manual'])
+})
+
+test('original shell without OSC needs fresh output and an owner snapshot of the returned prompt', async t => {
+  const { tab, tools, context, tabId, send, read, draw } = originalShell(t)
+  await send('pwd')
+  tab.session.output$.next('pwd\r\n')
+  await read()
+  assert.equal((await send('too early')).blocked, true)
+  draw('Password: ')
+  tab.session.output$.next('Password: ')
+  await read()
+  assert.equal((await send('still early')).blocked, true)
+  draw('user@host:~$ ')
+  tab.session.output$.next('\r\nuser@host:~$ ')
+  assert.equal((await send('before snapshot')).blocked, true)
+  assert.equal((await read()).commandState, 'unknown')
+  assert.equal((await send('date')).sent, true)
+  assert.deepEqual(tab.sent, [' pwd\r', ' date\r'])
+  assert.equal((await tools.call('release_tab', { tabId }, context)).released, true)
+})
+
+test('original shell does not treat a busy shell, partial batch or alternate screen as an editable prompt', async t => {
+  const { tab, send, draw } = originalShell(t, '$ stale')
+  tab.session.output$.next('\x1b]133;C\x07')
+  assert.equal((await send('busy')).blocked, true)
+  tab.session.output$.next('\x1b]133;D;0\x07\x1b]133;A\x07')
+  tab.frontend.xterm.buffer.active.type = 'alternate'
+  assert.equal((await send('tui')).blocked, true)
+  tab.frontend.xterm.buffer.active.type = 'normal'
+  tab.sendInput = data => {
+    tab.sent.push(data)
+    if (data === '\x05\x15') draw('user@mac ~ % ')
+  }
+  draw('user@mac ~ % stale')
+  await send('pwd\nsleep 1')
+  idleTaskPrompt(tab)
+  assert.equal((await send('intermediate')).blocked, true)
+  assert.deepEqual(tab.sent, ['\x05\x15', ' pwd\nsleep 1\r'])
+})
+
+test('a concurrent command cannot reuse the same completion twice or reclaim a manually released lock', async t => {
+  const { tab, tools, context, tabId, send } = originalShell(t)
+  await send('first')
+  idleTaskPrompt(tab)
+  const attempts = await Promise.allSettled([send('left'), send('right')])
+  assert.equal(attempts.filter(item => item.value?.sent).length, 1)
+  idleTaskPrompt(tab)
+  tab.session.getWorkingDirectory = async () => { tools.releaseTab(context.owner, tabId); return '/tmp' }
+  await assert.rejects(send('late'), /Terminal changed/)
+  assert.equal(tab.sent.length, 2)
+  assert.equal(tools.getControl(context.owner), undefined)
+})
+
+test('tmux off clears both sides of the cursor, checks the redraw and never clears stdin or typed text', async t => {
+  const { tab, send, draw } = originalShell(t)
+  idleTaskPrompt(tab)
+  tab.session.middleware.outputToSession$.next(Buffer.from('残留 abc'))
+  draw('user@host:~$ 残留 abc', 15)
+  tab.sendInput = data => {
+    tab.sent.push(data)
+    tab.session.middleware.outputToSession$.next(Buffer.from(data))
+    if (data === '\x05\x15') setTimeout(() => draw('user@host:~$ '), 40)
+  }
+  assert.equal((await send('pwd')).sent, true)
+  assert.deepEqual(tab.sent, ['\x05\x15', ' pwd\r'])
+  draw('user@host:~$ answer')
+  await send('raw', { mode: 'stdin' })
+  assert.deepEqual(tab.sent, ['\x05\x15', ' pwd\r', 'raw\r'])
+  const typed = originalShell(t, '$ unfinished')
+  await typed.send(' only type', { submit: false })
+  assert.deepEqual(typed.tab.sent, [' only type'])
+  const direct = originalShell(t, '$ message')
+  await direct.read({ mode: 'terminal' })
+  await direct.send('literal', { mode: 'terminal_input' })
+  assert.deepEqual(direct.tab.sent, ['literal\r'])
+})
+
+test('an unverifiable redraw or release during cleanup never submits a new command', async t => {
+  const { tab, tools, context, send } = originalShell(t, '$ stale')
+  const pending = send('pwd')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(tab.sent, ['\x05\x15'])
+  tools.releaseOwner(context.owner)
+  await assert.rejects(pending, /not sent/)
+  assert.deepEqual(tab.sent, ['\x05\x15'])
+  const stuck = originalShell(t, 'PS C:\\work> garbage')
+  await assert.rejects(stuck.send('date'), /clean shell prompt/)
+  assert.deepEqual(stuck.tab.sent, ['\x1b'])
+  assert.equal(stuck.tools.controls$.value.length, 0)
+})
+
+async function submitAfterZshRedraw (t, inputs, rows, cols) {
+  const { tab, send, draw } = originalShell(t, 'me@mac ~ % ')
+  for (const text of inputs) tab.session.middleware.outputToSession$.next(Buffer.from(text))
+  const xterm = tab.frontend.xterm
+  xterm.cols = cols
+  Object.assign(xterm.buffer.active, { cursorY: rows.length - 1, cursorX: rows.at(-1).length, length: rows.length,
+    getLine: row => rows[row] && { isWrapped: false, getCell: col => ({ getChars: () => rows[row][col] }),
+      translateToString: (_, start = 0, end) => rows[row].slice(start, end) } })
+  tab.sendInput = data => {
+    tab.sent.push(data)
+    if (data === '\x05\x15') draw('me@mac ~ % ')
+  }
+  await send('pwd')
+  return tab.sent
+}
+
+test('a Zsh redraw can span physical rows without xterm wrap flags, but unrelated scrollback is ignored', async t => {
+  const rows = ['me@mac ~ % left', 'over']
+  assert.deepEqual(await submitAfterZshRedraw(t, ['leftover'], rows, rows[0].length), ['\x05\x15', ' pwd\r'])
+  assert.deepEqual(await submitAfterZshRedraw(t, [], rows, rows[0].length), [' pwd\r'])
+})
+
+test('typeahead before a zsh redraw cannot join manual text to the next AI command', async t => {
+  const rows = ['me@mac ~ % echo first', 'first', 'me@mac ~ % unfinished']
+  const sent = await submitAfterZshRedraw(t, ['echo first\r', 'unfinished'], rows, 80)
+  assert.deepEqual(sent, ['\x05\x15', ' pwd\r'])
+})
+
+test('tmux-enabled shell fallback retains its single-command behavior and sends no editing keys', async t => {
+  const { tab, tools, context, send } = originalShell(t, '$ untouched')
+  await send('pwd', {}, { ...context, preferTmux: true, terminalTaskScope: undefined })
+  idleTaskPrompt(tab)
+  assert.deepEqual(tab.sent, [' pwd\r'])
+  assert.equal(tools.getControl(context.owner), undefined)
+})
 
 test('task routing never probes a local shell with an unfinished input line or a running builtin', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-unverified-prompt-'))
@@ -265,11 +452,15 @@ test('tmux off can dispatch through a verified SSH shell with exec disabled', as
   idleTaskPrompt(tab)
   const routed = await tools.call('send_input', { tabId, text: 'echo workflow', submit: true }, context)
   assert.equal(routed.execution, 'shell')
-  tools.releaseOwner(context.owner)
   idleTaskPrompt(tab)
+  assert.ok(tools.getControl(context.owner))
   const start = await tools.call('terminal_task_start', { tabId, key: 'direct', title: 'Direct', command: 'echo direct', cwd: '/remote' }, context)
   assert.equal(start.execution, 'shell')
-  assert.deepEqual(tab.sent, ['echo workflow\r', 'echo direct\r'])
+  idleTaskPrompt(tab)
+  const next = await tools.call('send_input', { tabId, text: 'echo next', submit: true }, context)
+  assert.equal(next.execution, 'shell')
+  tools.releaseOwner(context.owner)
+  assert.deepEqual(tab.sent, [' echo workflow\r', ' echo direct\r', ' echo next\r'])
   assert.equal(execCalls, 0)
 })
 
@@ -287,7 +478,7 @@ test('task dispatch falls back to the selected shell once when tmux is absent or
   tab.session.getWorkingDirectory = async () => root
   let noTmux = true
   tab.sendInput = value => {
-    if (value.startsWith('/bin/sh /tmp/tabby-route-')) {
+    if (value.startsWith(' /bin/sh /tmp/tabby-route-')) {
       execFileSync('/bin/sh', ['-c', value.trim()], { cwd: root, env: noTmux ? { ...process.env, PATH: limited, TMUX: '' } : { ...process.env, TMUX: '' } })
       idleTaskPrompt(tab)
     } else tab.sent.push(value)
@@ -306,11 +497,11 @@ test('task dispatch falls back to the selected shell once when tmux is absent or
   tools.releaseOwner(context.owner)
   idleTaskPrompt(tab)
   assert.equal((await tools.call('terminal_task_start', args, context)).state, 'already_recorded')
-  assert.deepEqual(tab.sent, ['echo hello\r'])
+  assert.deepEqual(tab.sent, [' echo hello\r'])
   noTmux = false
   const disabled = await tools.call('terminal_task_start', { ...args, key: 'disabled' }, { ...context, preferTmux: false })
   assert.equal(disabled.execution, 'shell')
-  assert.deepEqual(tab.sent, ['echo hello\r', 'echo hello\r'])
+  assert.deepEqual(tab.sent, [' echo hello\r', ' echo hello\r'])
   tools.releaseOwner(context.owner)
   const tabId = tools.attachmentTabId(tab)
   const submit = () => tools.call('send_input', { tabId, text: 'echo sidebar', submit: true }, context)
@@ -323,7 +514,7 @@ test('task dispatch falls back to the selected shell once when tmux is absent or
   // Probe failure after a successful fallback cannot authorize another raw command.
   tools.terminalTasks.probeShell = async () => { throw new Error('cannot verify target') }
   await assert.rejects(submit(), /cannot verify target/)
-  assert.deepEqual(tab.sent, ['echo hello\r', 'echo hello\r', 'echo sidebar\r'])
+  assert.deepEqual(tab.sent, [' echo hello\r', ' echo hello\r', ' echo sidebar\r'])
 })
 
 test('foreground tmux view follows the current command without stealing input or resurrecting stale replies', async t => {
@@ -519,7 +710,7 @@ test('workflow and scheduled command scope uses the saved tmux route for reads a
   tab.session.middleware = { outputToSession$: new Subject() }
   tab.session.getWorkingDirectory = async () => root
   tab.sendInput = value => {
-    assert.match(value, /^\/bin\/sh \/tmp\/tabby-route-/)
+    assert.match(value, /^ \/bin\/sh \/tmp\/tabby-route-/)
     execFileSync('/bin/sh', ['-c', value.trim()], { cwd: root, env: { ...process.env, TMUX: '', TMUX_PANE: '' } })
     idleTaskPrompt(tab)
   }
@@ -758,7 +949,7 @@ test('submitted commands show only in their target pane and the toggle clears th
   assert.deepEqual(panes[1].children, [])
   const command = 'DEMO_TOKEN=example-value printf "<demo>"'
   assert.equal((await run(command)).sent, true)
-  assert.equal(second.sent.at(-1), command + '\r')
+  assert.equal(second.sent.at(-1), ' ' + command + '\r')
   assert.equal(first.sent.length, 0)
   assert.equal(split.getFocusedTab(), first)
   assert.equal(panes[0].children.length, 0)
@@ -773,7 +964,7 @@ test('submitted commands show only in their target pane and the toggle clears th
   config.changed$.next()
   assert.equal(panes[1].children.length, 0)
   assert.equal((await run('echo hidden')).sent, true)
-  assert.equal(second.sent.at(-1), 'echo hidden\r')
+  assert.equal(second.sent.at(-1), ' echo hidden\r')
   assert.equal(panes[1].children.length, 0)
   assert.equal(tools.controls$.value[0].tabId, target.id)
   tools.releaseOwner('review')
@@ -826,7 +1017,7 @@ test('SSH send_input uses the actual pane only after a current OSC prompt and no
   assert.equal((await run()).blocked, true)
   prompt()
   assert.equal((await run()).sent, true)
-  assert.deepEqual(terminal.sent, ['pwd\r'])
+  assert.deepEqual(terminal.sent, [' pwd\r'])
 })
 
 test('external Tabby management uses native APIs and omits renderer IDs and profile options', async t => {
@@ -871,7 +1062,7 @@ test('exit observation associates split shell events with this single submission
   const result = await tools.callTerminal('send_input', { text: 'false', submit: true, waitForExitMs: 5000 }, terminal, { owner: 'mcp:fixture' })
   assert.equal(result.exitCode, 1)
   assert.equal(result.userInputLocked, false)
-  assert.deepEqual(terminal.sent, ['false\r'])
+  assert.deepEqual(terminal.sent, [' false\r'])
 })
 
 test('waiting for a missing exit code returns null and leaves the command owned', async t => {
@@ -879,10 +1070,10 @@ test('waiting for a missing exit code returns null and leaves the command owned'
   const result = await tools.callTerminal('send_input', { text: 'sleep 1', submit: true, waitForExitMs: 10 }, terminal, { owner: 'mcp:fixture' })
   assert.equal(result.exitCode, null)
   assert.equal(result.userInputLocked, true)
-  assert.deepEqual(terminal.sent, ['sleep 1\r'])
+  assert.deepEqual(terminal.sent, [' sleep 1\r'])
   tools.releaseOwner('mcp:fixture')
   terminal.sendInput('user')
-  assert.deepEqual(terminal.sent, ['sleep 1\r', 'user'])
+  assert.deepEqual(terminal.sent, [' sleep 1\r', 'user'])
 })
 
 test('release settles a pending exit observation without sending more terminal input', async t => {
@@ -895,7 +1086,7 @@ test('release settles a pending exit observation without sending more terminal i
   await sent
   tools.releaseOwner('mcp:fixture')
   assert.equal((await pending).exitCode, null)
-  assert.deepEqual(terminal.sent, ['sleep 10\r'])
+  assert.deepEqual(terminal.sent, [' sleep 10\r'])
 })
 
 test('POSIX exit observation runs the actual wrapper in sh and preserves quoting and exit status', { skip: process.platform === 'win32' }, async t => {
@@ -904,6 +1095,7 @@ test('POSIX exit observation runs the actual wrapper in sh and preserves quoting
   const outputs = []
   terminal.sendInput = value => {
     send(value)
+    assert.match(value, /^ eval '/)
     const output = execFileSync('/bin/sh', ['-c', value.slice(0, -1)], { encoding: 'utf8' })
     outputs.push(output)
     terminal.session.output$.next(output)
@@ -934,7 +1126,7 @@ for (const beforeRead of [false, true]) test(`snapshot wakes on unread output wi
   assert.equal(quiet.wakeReason, 'timeout', 'already observed output cannot repeatedly wake a read')
   assert.ok(quiet.waitedMs >= 80)
   assert.equal(f.output.updates$.observers.length, 0)
-  assert.deepEqual(f.terminal.sent, ['pwd\r'], 'observing never replays input')
+  assert.deepEqual(f.terminal.sent, [' pwd\r'], 'observing never replays input')
 })
 
 test('multiline output returns promptly while retaining the batch lock after intermediate prompts', { timeout: 3000 }, async t => {
@@ -948,7 +1140,7 @@ test('multiline output returns promptly while retaining the batch lock after int
   assert.ok(view.waitedMs < 1000)
   assert.equal(view.controlledByAI, true)
   assert.equal((await f.tools.call('send_input', { tabId, text: 'do not run', submit: true }, f.context)).blocked, true)
-  assert.deepEqual(f.terminal.sent, ['echo first\nsleep 3600\r'])
+  assert.deepEqual(f.terminal.sent, [' echo first\nsleep 3600\r'])
 })
 
 test('continuous output has a bounded snapshot render delay', { timeout: 3000 }, async t => {
@@ -980,7 +1172,7 @@ test('snapshot observation remains isolated by owner and rearms after stdin', { 
   f.emit('Accepted')
   const next = await f.tools.call('read_tab', { tabId, waitMs: 10000 }, f.context)
   assert.equal(next.wakeReason, 'output')
-  assert.deepEqual(f.terminal.sent, ['read answer\r', 'answer\r'])
+  assert.deepEqual(f.terminal.sent, [' read answer\r', 'answer\r'])
 })
 
 test('private output cannot wake default snapshots and cancellation removes listeners', { timeout: 3000 }, async t => {
@@ -1001,7 +1193,7 @@ test('private output cannot wake default snapshots and cancellation removes list
   assert.equal(f.output.updates$.observers.length, 0)
   assert.equal(f.output.lifecycle$.observers.length, lifecycle)
   assert.equal(f.tools.controls$.observers.length, controls)
-  assert.deepEqual(f.terminal.sent, ['pwd\r'])
+  assert.deepEqual(f.terminal.sent, [' pwd\r'])
 })
 
 test('snapshot reads cwd and process metadata concurrently', async t => {
@@ -1030,7 +1222,7 @@ test('a failed snapshot does not consume unread output', { timeout: 3000 }, asyn
   const recovered = await f.tools.call('read_tab', { tabId, waitMs: 10000 }, f.context)
   assert.equal(recovered.wakeReason, 'output')
   assert.equal(recovered.text, 'workspace')
-  assert.deepEqual(f.terminal.sent, ['pwd\r'])
+  assert.deepEqual(f.terminal.sent, [' pwd\r'])
 })
 
 test('overlapping snapshots never move the observation baseline backwards', { timeout: 3000 }, async t => {
@@ -1062,7 +1254,7 @@ test('changing terminal sessions stops snapshot waits and discards old observati
   assert.equal(view.controlledByAI, false)
   assert.equal(view.commandState, 'unknown')
   assert.equal(f.output.updates$.observers.length, 0)
-  assert.deepEqual(f.terminal.sent, ['pwd\r'])
+  assert.deepEqual(f.terminal.sent, [' pwd\r'])
 })
 
 test('terminal transport sends a 10000-character command intact and rejects larger input before writing', async () => {
@@ -1074,9 +1266,9 @@ test('terminal transport sends a 10000-character command intact and rejects larg
     const [{ id: tabId }] = await tools.call('list_tabs', {})
     const command = 'install-app ' + 'x'.repeat(10000 - 'install-app '.length)
     assert.equal((await tools.call('send_input', { tabId, text: command, submit: true })).submitted, true)
-    assert.deepEqual(terminal.sent, [command + '\r'])
+    assert.deepEqual(terminal.sent, [' ' + command + '\r'])
     await assert.rejects(tools.call('send_input', { tabId, text: command + 'x', submit: true }), /10,000/)
-    assert.deepEqual(terminal.sent, [command + '\r'])
+    assert.deepEqual(terminal.sent, [' ' + command + '\r'])
   } finally { tools.ngOnDestroy() }
 })
 
@@ -1196,7 +1388,7 @@ test('existing foreground process is preserved when needed and unrelated tasks a
     assert.deepEqual(terminal.sent, [])
     const sent = await tools.call('send_input', { tabId, text: 'pwd', submit: true, foregroundTaskNeeded: false }, context)
     assert.equal(sent.sent, true)
-    assert.deepEqual(terminal.sent, ['\x03', 'pwd\r'])
+    assert.deepEqual(terminal.sent, ['\x03', ' pwd\r'])
     assert.equal(tools.getControl('thread-1').title, 'Build')
     await tools.call('release_tab', { tabId }, context)
     assert.equal(tools.getControl('thread-1'), undefined)
@@ -1215,12 +1407,12 @@ test('unknown remote terminal state takes over automatically and releases after 
     const sent = await tools.call('send_input', { tabId, text: 'ls', submit: true, foregroundTaskNeeded: false, purpose: 'List files' }, context)
     assert.equal(sent.userInputLocked, true)
     terminal.sendInput('user input')
-    assert.deepEqual(terminal.sent, ['ls\r'])
+    assert.deepEqual(terminal.sent, [' ls\r'])
     await tools.call('send_input', { tabId, text: 'yes', submit: true, mode: 'stdin' }, context)
-    assert.deepEqual(terminal.sent, ['ls\r', 'yes\r'])
+    assert.deepEqual(terminal.sent, [' ls\r', 'yes\r'])
     tools.releaseOwner('thread-remote')
     terminal.sendInput('user input')
-    assert.deepEqual(terminal.sent, ['ls\r', 'yes\r', 'user input'])
+    assert.deepEqual(terminal.sent, [' ls\r', 'yes\r', 'user input'])
   } finally { tools.ngOnDestroy() }
 })
 
@@ -1262,7 +1454,7 @@ test('local command waits for shell completion even after its child process exit
     terminal.session.output$.next('\x1b]133;D;0\x07\x1b]133;A\x07')
     assert.equal(tools.controls$.value.length, 0)
     terminal.sendInput('user input')
-    assert.deepEqual(terminal.sent, ['sleep 1\r', 'answer\r', 'user input'])
+    assert.deepEqual(terminal.sent, [' sleep 1\r', 'answer\r', 'user input'])
   } finally { tools.ngOnDestroy() }
 })
 
@@ -1420,7 +1612,7 @@ test('SSH placeholder [] allows commands without confirmation and cannot auto-at
     assert.equal((await f.tools.call('read_tab', { tabId })).runningProcesses, null)
     await assert.rejects(f.tools.call('attach_process', { tabId, expectedProcess: 'codex', purpose: 'inspect' }, f.context), /Cannot verify/)
     assert.equal((await f.tools.call('send_input', { tabId, text: 'pwd', submit: true }, { owner: 'task' })).sent, true)
-    assert.deepEqual(f.terminal.sent, ['pwd\r'])
+    assert.deepEqual(f.terminal.sent, [' pwd\r'])
   } finally { f.tools.ngOnDestroy() }
 })
 
@@ -1442,7 +1634,7 @@ for (const type of ['ssh', 'local']) {
       await assert.rejects(f.tools.call('send_keys', { tabId, key: 'Enter' }, { owner: 'other' }), /owned/)
       await f.tools.call('send_input', { tabId, mode: 'stdin', text: 'q', submit: false }, f.context)
       f.terminal.sendInput('blocked user input')
-      assert.deepEqual(f.terminal.sent, ['git log\r', 'q'])
+      assert.deepEqual(f.terminal.sent, [' git log\r', 'q'])
       // Leaving alternate screen is insufficient: the outer command may still be running.
       f.terminal.frontend.xterm.buffer.active.type = 'normal'
       f.terminal.session.output$.next('shell-like text $ \x1b]133;A\x07')
@@ -1451,7 +1643,7 @@ for (const type of ['ssh', 'local']) {
       f.terminal.session.output$.next('3;A\x1b\\')
       assert.equal(f.tools.getControl('task'), undefined)
       f.terminal.sendInput('user input')
-      assert.deepEqual(f.terminal.sent, ['git log\r', 'q', 'user input'])
+      assert.deepEqual(f.terminal.sent, [' git log\r', 'q', 'user input'])
       assert.equal(f.terminal.session.output$.observers.length, outputWatchers, 'only the terminal completion monitor remains')
     } finally { f.tools.ngOnDestroy() }
   })
@@ -1467,7 +1659,7 @@ for (const type of ['ssh', 'local']) {
       await new Promise(resolve => setTimeout(resolve, 1200))
       assert.ok(f.tools.getControl('task'))
       await f.tools.call('send_keys', { tabId, key: 'c', ctrl: true }, f.context)
-      assert.deepEqual(f.terminal.sent, ['sleep 3600\r', '\x03'])
+      assert.deepEqual(f.terminal.sent, [' sleep 3600\r', '\x03'])
       assert.equal((await f.tools.call('release_tab', { tabId }, f.context)).released, true)
       await assert.rejects(f.tools.call('send_input', { tabId, mode: 'stdin', text: 'q' }, f.context), /owned/)
     } finally { f.tools.ngOnDestroy() }
@@ -1494,7 +1686,7 @@ for (const lifecycle of ['user-release', 'owner-release', 'closed', 'destroyed',
       assert.equal(session.output$.observers.length, monitoring ? outputWatchers : 0)
       assert.equal(session.closed$.observers.length, monitoring ? lifecycleWatchers : 0)
       f.terminal.sendInput('user input')
-      assert.deepEqual(f.terminal.sent, ['agent\r', 'user input'])
+      assert.deepEqual(f.terminal.sent, [' agent\r', 'user input'])
     } finally { f.tools.ngOnDestroy() }
   })
 }
@@ -1539,7 +1731,7 @@ test('unknown local enumeration does not require takeover confirmation or send C
     const tabId = (await f.tools.call('list_tabs', {}))[0].id
     f.terminal.frontend.xterm.buffer.active.type = 'alternate'
     assert.equal((await f.tools.call('send_input', { tabId, text: 'pwd', submit: true }, { owner: 'task' })).sent, true)
-    assert.deepEqual(f.terminal.sent, ['pwd\r'])
+    assert.deepEqual(f.terminal.sent, [' pwd\r'])
   } finally { f.tools.ngOnDestroy() }
 })
 
@@ -1563,14 +1755,14 @@ test('sudo workflow preflight is injected into its target terminal and cleaned u
   try {
     const [{ id }] = await tools.call('list_tabs', {})
     await tools.call('send_input', { tabId: id, text: 'sudo ls', submit: true }, { owner: 'sudo-task', sudoLease: true })
-    assert.match(tab.sent[0], /if sudo -n -v; then/)
+    assert.match(tab.sent[0], /^ if sudo -n -v; then/)
     assert.match(tab.sent[0], /sudo ls/)
     assert.match(tab.sent[0], /sleep 30/)
     tab.session.output$.next('\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07')
     tools.releaseOwner('sudo-task')
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(tab.sent.length, 2)
-    assert.match(tab.sent[1], /unset __tabby_sudo_/)
+    assert.match(tab.sent[1], /^ if .*unset __tabby_sudo_/)
   } finally { tools.ngOnDestroy() }
 })
 
@@ -1591,7 +1783,7 @@ test('sudo cleanup waits for a remote shell prompt and never enters a foreground
     assert.equal(tab.sent.length, 1, 'a bare prompt is insufficient')
     tab.session.output$.next('\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07')
     assert.equal(tab.sent.length, 2)
-    assert.match(tab.sent[1], /unset __tabby_sudo_/)
+    assert.match(tab.sent[1], /^ if .*unset __tabby_sudo_/)
   } finally { tools.ngOnDestroy() }
 })
 
@@ -1787,11 +1979,11 @@ test('MCP and the sidebar share atomic input ownership and explicit Ctrl+C never
     await tools.callTerminal('send_input', { text: 'sleep 30', submit: true }, terminal, { owner: 'sidebar' })
     await assert.rejects(tools.callTerminal('send_input', { text: 'pwd', submit: true }, terminal, { owner: 'mcp:lease', allowTakeover: false }), /another/)
     await assert.rejects(tools.callTerminal('send_keys', { key: 'c', ctrl: true }, terminal, { owner: 'mcp:lease', allowTakeover: false }), /owned/)
-    assert.deepEqual(terminal.sent, ['sleep 30\r'])
+    assert.deepEqual(terminal.sent, [' sleep 30\r'])
     tools.releaseOwner('sidebar')
     await tools.callTerminal('send_input', { text: 'read answer', submit: true }, terminal, { owner: 'mcp:lease', allowTakeover: false })
     await tools.callTerminal('send_keys', { key: 'c', ctrl: true }, terminal, { owner: 'mcp:lease', allowTakeover: false })
-    assert.deepEqual(terminal.sent, ['sleep 30\r', 'read answer\r', '\x03'])
+    assert.deepEqual(terminal.sent, [' sleep 30\r', ' read answer\r', '\x03'])
     tools.releaseOwner('mcp:lease');terminal.sendInput('manual');assert.equal(terminal.sent.at(-1),'manual')
   } finally { tools.ngOnDestroy() }
 })
@@ -1852,7 +2044,7 @@ function sshRouteFixture (t, native = false) {
   let instance
   tab.sendInput = line => {
     tab.sent.push(line)
-    if (!line.startsWith('/bin/sh')) return
+    if (!line.startsWith(' /bin/sh')) return
     assert.ok(!line.includes(root))
     instance = line.match(/tabby-hop-exit;([a-f0-9]{32})/)[1]
     tab.session.output$.next('\x1b]777;tabby-hop;' + instance + ';' + host + ';L2lubmVyCg==\x07')

@@ -380,6 +380,8 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
   @Input() cwd = ''
   @Input() sourceTerminal?: BaseTerminalTabComponent<any>
   @Output() closeRequested = new EventEmitter<void>()
+  @Output() readRequested = new EventEmitter<ChatEntry>()
+  private reading?: { scope: string; id: string; turnId?: string; sourceThreadId?: string; text: string }
   entries: ChatEntry[] = []
   @ViewChild('chatFeed') private chatFeed!: ElementRef<HTMLElement>
   @ViewChild('chatContent') private chatContent!: ElementRef<HTMLElement>
@@ -2236,8 +2238,14 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
               ? planProgress(plan.taskId, plan.report, true) : plan
             planOwner.planError = false
           } else if (!plan && item.status === 'failed') planOwner.planError = true
-        } else if (item.type === 'agentMessage' && item.text) {
-          entries.push({ id: item.id, kind: 'agent', text: item.text })
+        } else if (item.type === 'agentMessage' && typeof item.text === 'string' && item.text) {
+          // Older saved replies may lack item and turn statuses. Never treat
+          // a partial snapshot of the active turn as a completed reply.
+          const active = turn === turns[turns.length - 1] && history.thread.status?.type === 'active'
+          const status = item.status || turn.status || (active ? 'inProgress' : 'completed')
+          entries.push({ id: item.id, kind: 'agent', text: item.text, turnId: turn.id,
+            sourceThreadId: turn.sourceThreadId, running: status === 'inProgress',
+            replyReady: status === 'completed' && !!item.text.trim() })
         } else {
           const activity = activityEntry(item, turn.status === 'inProgress' && item.status === 'inProgress')
           if (activity) entries.push(activity)
@@ -2897,6 +2905,12 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.closeAttachmentPreview()
       this.entries = []
       this.sendNotice = ''
+      this.connectionError = ''
+      this.statusError = ''
+      this.statusLoading = false
+      this.threadStatus = undefined
+      this.cancelledTurnId = ''
+      this.navigationTurnId = ''
       this.jumpToLatest()
       this.goalStatus = ''
       this.request = undefined
@@ -2932,7 +2946,10 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.connected = oldConnected && this.codex.client.isConnected
       this.status = `新建失败：${error.message}${this.connected ? '；原会话仍可用' : ''}`
     } finally {
-      this.loading = false
+      this.zone.run(() => {
+        this.loading = false
+        if (!this.panelDestroyed) this.changeDetector?.detectChanges()
+      })
     }
   }
 
@@ -3170,7 +3187,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         this.clearRetryState()
         this.sendNotice = ''
         if (this.apiMode && !this.request) this.status = '正在接收回复…'
-        this.append(p.itemId, 'agent', p.delta || '')
+        this.updateReply(p.itemId, p.turnId || this.turnId, p.delta || '', 'inProgress')
         break
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta': {
@@ -3213,9 +3230,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         break
       case 'item/completed':
         this.updateActivity(p.item, false)
-        if (p.item?.type === 'agentMessage') { this.clearRetryState() }
         if (p.item?.type === 'agentMessage') {
-          this.replace(p.item.id, 'agent', p.item.text || '')
+          this.clearRetryState()
+          this.updateReply(p.item.id, p.turnId || this.turnId, p.item.text || '', p.item.status || 'completed')
           if (p.item.questions?.length && !this.request) {
             this.request = {
               id: -Date.now(), method: 'local/agentMessageQuestions', title: 'Codex 需要你的回答', translateTitle: true, local: true,
@@ -3246,7 +3263,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         if (this.turnId && p.turn.id && p.turn.id !== this.turnId) break
         this.navigationTurnId = p.turn.id
         this.clearRetryState()
-        this.finishActivities()
+        this.finishActivities(p.turn.status === 'completed' && p.turn.id !== this.cancelledTurnId ? p.turn.id : undefined)
         this.cancelWorkflowOperations()
         this.tabTools.releaseOwner(this.threadId)
         this.busy = false
@@ -3394,6 +3411,20 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.status = completionLabel(this.latestTurnStatus, this.goalStatus)
   }
 
+  private updateReply (id: string, turnId: string, text: string, status: string): void {
+    let entry = this.entries.find(x => x.kind === 'agent' && x.id === id && !x.sourceThreadId &&
+      (!turnId || !x.turnId || x.turnId === turnId))
+    if (!entry) {
+      if (!text) return
+      entry = { id, kind: 'agent', text: '' }
+      this.entries.push(entry)
+    }
+    entry.turnId = turnId || entry.turnId
+    entry.running = status === 'inProgress'
+    entry.text = entry.running ? entry.text + text : text || entry.text
+    entry.replyReady = status === 'completed' && !!entry.text.trim()
+  }
+
   private append (id: string, kind: ChatEntry['kind'], delta: string): void {
     let entry = this.entries.find(x => x.id === id)
     if (!entry) { entry = { id, kind, text: '' }; this.entries.push(entry) }
@@ -3404,8 +3435,14 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     for (const entry of this.entries) if (entry.kind === 'thinking') entry.running = false
   }
 
-  private finishActivities (): void {
-    for (const entry of this.entries) entry.running = false
+  private finishActivities (completedTurnId?: string): void {
+    for (const entry of this.entries) {
+      // Rejoining an active turn can miss an earlier item/completed event.
+      if (completedTurnId && entry.turnId === completedTurnId && entry.kind === 'agent' && entry.running && !entry.sourceThreadId) {
+        entry.replyReady = !!entry.text.trim()
+      }
+      entry.running = false
+    }
   }
 
   private updateActivity (item: any, running: boolean): void {
@@ -3435,6 +3472,28 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     const target = Array.from(this.chatFeed.nativeElement.querySelectorAll<HTMLElement>('[data-agent-question]'))
       .find(node => node.getAttribute('data-agent-question') === entry.id)
     if (target) this.chatScroll?.navigateTo(target)
+  }
+
+  setReading (entry?: ChatEntry): void {
+    this.reading = entry && { scope: this.navigationKey(), id: entry.id, turnId: entry.turnId,
+      sourceThreadId: entry.sourceThreadId, text: entry.text }
+  }
+
+  isReading (entry: ChatEntry): boolean {
+    const source = this.reading
+    return !!source && entry.id === source.id && entry.turnId === source.turnId &&
+      entry.sourceThreadId === source.sourceThreadId && entry.text === source.text &&
+      this.navigationKey() === source.scope
+  }
+
+  readerButton (): HTMLButtonElement | undefined {
+    if (!this.entries.some(entry => entry.replyReady && this.isReading(entry))) return
+    return this.chatFeed.nativeElement.querySelector<HTMLButtonElement>('.codex-read[aria-pressed="true"]') || undefined
+  }
+
+  revealReply (button: HTMLButtonElement): void {
+    this.chatScroll?.navigateTo(button)
+    button.focus({ preventScroll: true })
   }
 
   private navigationKey (threadId = this.threadId): string {

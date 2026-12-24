@@ -8,6 +8,7 @@ import { execStream } from './attachment-transport'
 import type { TransferTarget } from './attachment-transport'
 import { redactMemory } from './task-memory'
 import { TERMINAL_INPUT_MAX_LENGTH } from './terminal-limits'
+import { prefixShellCommand } from './terminal-command-line'
 import { currentTaskHostPattern, taskHostPattern, terminalTaskHostProbe } from './terminal-task-host'
 import { localTmuxPaths, parseTerminalRoute, sshPaneDirectoryProbe, terminalRouteProbe } from './terminal-task-route'
 import type { ExistingTmuxPane, TerminalRouteProbe } from './terminal-task-route'
@@ -352,7 +353,7 @@ fi`)
       checked(await run(`umask 077; mkdir ${directory} && : > ${receipt} && printf '%s' ${quote(terminalRouteProbe(receipt, tmuxLookup(!ssh)))} > ${script}`))
       prepared = true
       controller.signal.throwIfAborted()
-      send(`/bin/sh ${script}`)
+      send(prefixShellCommand(`/bin/sh ${script}`))
       while (!controller.signal.aborted) {
         const result = await run(`if [ -s ${receipt} ]; then cat ${receipt}; fi`)
         checked(result)
@@ -822,7 +823,7 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
     const marker = random()
     return this.input(task, run, current, {
       observation: 'observation' in current ? current.observation : undefined,
-      text: `command printf '\\n${beginTaskOutput(marker)}\\n'; eval ${quote(command)}; command printf '\\n${endTaskOutput(marker)}:%s\\n' "$?"`,
+      text: prefixShellCommand(`command printf '\\n${beginTaskOutput(marker)}\\n'; eval ${quote(command)}; command printf '\\n${endTaskOutput(marker)}:%s\\n' "$?"`),
       submit: true,
     }, marker, existingClient)
   }

@@ -244,8 +244,11 @@
 .codex-user{background:rgba(80,130,220,.12)}
 .codex-tool{opacity:.8;font-family:monospace;font-size:.9em}
 .codex-feed,.codex-entry,.codex-role,.codex-text{user-select:text;-webkit-user-select:text;-webkit-app-region:no-drag}
-.codex-entry-header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
-.codex-role{font-weight:600}
+.codex-entry-header{display:flex;flex-wrap:wrap;align-items:center;gap:3px 8px;margin-bottom:6px}
+.codex-role{font-weight:600;margin-inline-end:auto}
+.codex-read{display:inline-flex;align-items:center;gap:4px;padding:1px 4px;font-size:.8em;overflow-wrap:anywhere;white-space:normal}
+.codex-read svg{flex:none;width:14px;height:14px}
+.codex-read[aria-pressed=true]{background:rgba(80,150,240,.2);color:inherit}
 .codex-copy{flex:none;padding:0;font-size:.8em}
 .codex-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .codex-request{border:1px solid #d28c27;border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:8px;max-height:45%;overflow-y:auto}

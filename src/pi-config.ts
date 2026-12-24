@@ -46,7 +46,7 @@ export function piModels (profile: ApiProfile): CodexModel[] {
 }
 export function validatePiProfile (profile: ApiProfile): void {
   const config = profile.piConnection
-  if (!config) { apiUrl(profile.baseUrl, ''); return }
+  if (!config) { apiUrl(profile, ''); return }
   if (profile.runtime !== 'pi' || config.version !== 1 || !['native', 'custom'].includes(config.mode)) throw new Error('Invalid Pi connection schema')
   if (!profile.model.trim()) throw new Error('Model ID is required')
   let model: PiCatalogModel | undefined
@@ -56,8 +56,8 @@ export function validatePiProfile (profile: ApiProfile): void {
     if (provider.unavailableReason) throw new Error(provider.unavailableReason)
     model = piModel(profile)
     if (profile.keySource === 'none') throw new Error('Native providers require an explicit credential source')
-    apiUrl(profile.baseUrl || model?.baseUrl || provider.baseUrl, '')
-  } else apiUrl(profile.baseUrl, '')
+    apiUrl({ ...profile, baseUrl: profile.baseUrl || model?.baseUrl || provider.baseUrl }, '')
+  } else apiUrl(profile, '')
   if (!model) {
     if (!config.api || !piProtocols.includes(config.api)) throw new Error('Manual model: choose its protocol')
     if (!Number.isInteger(profile.contextWindow) || profile.contextWindow < 256) throw new Error('Manual model: set context window (at least 256 tokens)')

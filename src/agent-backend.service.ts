@@ -70,7 +70,7 @@ export class AgentBackendFactory {
     if (profile.runtime === 'claude-code' && profile.reasoningEffort && !['low', 'medium', 'high', 'xhigh', 'max'].includes(profile.reasoningEffort)) throw new Error('Claude Code 不支持所选推理强度')
     if (profile.piConnection) validatePiProfile(profile)
     else if (profile.runtime !== 'claude-code') {
-      apiUrl(profile.baseUrl, apiPath(profile))
+      apiUrl(profile, apiPath(profile))
       const levels = modelReasoningEfforts(profile, profile.model)
       if (levels.length && profile.reasoningEffort && !levels.includes(profile.reasoningEffort)) throw new Error('所选模型不支持该推理强度')
     }

@@ -1,4 +1,5 @@
 import { gzipSync } from 'zlib'
+import { prefixShellCommand } from './terminal-command-line'
 import { terminalTaskHostProbe } from './terminal-task-host'
 import { endTaskOutput } from './terminal-task-capture'
 
@@ -44,7 +45,7 @@ exit "$result"`
   // Keep the helper on a single canonical-mode input line. The command is a
   // separate positional argument, never interpolated into the helper's source.
   const helper = gzipSync(script).toString('base64')
-  const line = `/bin/sh -c "$(printf %s ${helper} | base64 -d | gzip -d)" tabby ${quote(command)} ${quote(cwd || '')}; printf '\\033]777;tabby-hop-exit;${instance}:%s\\007' "$?"`
+  const line = prefixShellCommand(`/bin/sh -c "$(printf %s ${helper} | base64 -d | gzip -d)" tabby ${quote(command)} ${quote(cwd || '')}; printf '\\033]777;tabby-hop-exit;${instance}:%s\\007' "$?"`)
   if (/[\x00-\x1f\x7f]/.test(line) || Buffer.byteLength(line) > 4000) throw new Error('Use a shorter, single-line command in the nested SSH shell')
   return line
 }

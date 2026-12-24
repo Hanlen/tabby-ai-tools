@@ -1,0 +1,39 @@
+section.reader(#frame='', role='dialog', aria-modal='false', [attr.aria-label]='t("浮窗阅读")', [attr.lang]='language()', [attr.dir]='direction()', [class.collapsed]='collapsed', [class.wide]='wide', (keydown.escape)='escape($event)', (wheel)='$event.stopPropagation()')
+  header
+    .handle(tabindex='0', [attr.aria-label]='t("拖动或用方向键移动阅读窗")', [attr.title]='t("拖动或用方向键移动阅读窗")', (pointerdown)='startDrag($event)', (keydown)='adjustKey($event)', (dblclick)='collapsed ? reveal() : toggleWide()')
+      svg(viewBox='0 0 16 20', aria-hidden='true', stroke-width='3', stroke-linecap='round')
+        path(d='M5 4h.1M11 4h.1M5 10h.1M11 10h.1M5 16h.1M11 16h.1')
+      strong(dir='auto') {{collapsed ? title : t("浮窗阅读")}}
+      small {{t("只读")}}
+    ng-container(*ngIf='!collapsed')
+      button.toc(*ngIf='chapters.length >= 2', type='button', (click)='outline = !outline', [attr.aria-expanded]='outline', [attr.aria-label]='t("章节目录")', [attr.title]='t("章节目录")')
+        svg(viewBox='0 0 24 24', aria-hidden='true')
+          path(d='M4 6h1M4 12h1M4 18h1M9 6h11M9 12h11M9 18h11')
+      button(type='button', (click)='size = size - 1', [disabled]='size === 0', [attr.aria-label]='t("缩小字号")', [attr.title]='t("缩小字号")') A−
+      button(type='button', (click)='size = size + 1', [disabled]='size === sizes.length - 1', [attr.aria-label]='t("放大字号")', [attr.title]='t("放大字号")') A+
+      button.expand(type='button', (click)='toggleWide()', [attr.aria-label]='t(wide ? "还原阅读窗" : "宽屏阅读")', [attr.title]='t(wide ? "还原阅读窗" : "宽屏阅读")')
+        svg(viewBox='0 0 24 24', aria-hidden='true')
+          path([attr.d]='wide ? "M10 4v6H4m16 0h-6V4M4 14h6v6m4 0v-6h6" : "M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"')
+    button.fold(#fold='', type='button', (click)='collapsed ? reveal() : collapse()', [attr.aria-expanded]='!collapsed', [attr.aria-label]='t(collapsed ? "展开阅读窗" : "收起")', [attr.title]='t(collapsed ? "展开阅读窗" : "收起")')
+      svg(viewBox='0 0 24 24', aria-hidden='true')
+        path([attr.d]='collapsed ? "M5 8l7 7 7-7" : "M4 12h16"')
+    button.dismiss(type='button', (click)='close()', [attr.aria-label]='t("关闭阅读窗")', [attr.title]='t("关闭阅读窗")')
+      svg(viewBox='0 0 24 24', aria-hidden='true')
+        path(d='M5 5l14 14m0-14L5 19')
+  .contents
+    nav(*ngIf='outline && chapters.length >= 2', [attr.aria-label]='t("章节目录")')
+      small {{t("章节目录")}}
+      button(*ngFor='let chapter of chapters; let idx = index', type='button', (click)='jump(idx)', dir='auto') {{chapter}}
+    .body(#body='', role='region', tabindex='0', [attr.aria-label]='t("助手")', [style.font-size.px]='sizes[size]')
+      article(#paper='')
+        codex-markdown([text]='text')
+  footer
+    button.source(type='button', (click)='showSource()') {{t("查看原文")}}
+    span(role='status') {{t(notice)}}
+    button.copy(type='button', (click)='copy()')
+      svg(viewBox='0 0 24 24', aria-hidden='true')
+        path(d='M9 8h11v13H9zM5 16H4V3h11v1')
+      | {{t("复制原文")}}
+  .corner(*ngIf='!wide && !collapsed', tabindex='0', [attr.aria-label]='t("拖动或用方向键调整阅读窗大小")', [attr.title]='t("拖动或用方向键调整阅读窗大小")', (pointerdown)='startDrag($event, true)', (keydown)='adjustKey($event, true)')
+    svg(viewBox='0 0 24 24', aria-hidden='true')
+      path(d='M4 20 20 4M13 20l7-7')

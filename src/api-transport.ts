@@ -1,5 +1,6 @@
 import * as http from 'http'
 import * as https from 'https'
+import type { ApiProfile } from './agent-types'
 
 export function withAbort<T> (operation: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -10,13 +11,17 @@ export function withAbort<T> (operation: Promise<T>, signal: AbortSignal): Promi
   })
 }
 
-export function apiUrl (baseUrl: string, path: string): URL {
+export function apiUrl ({ baseUrl, provider, piConnection }: Pick<ApiProfile, 'baseUrl' | 'provider' | 'piConnection'>, path: string): URL {
   if (!baseUrl?.trim()) throw new Error('请填写 API Base URL')
-  const url = new URL(baseUrl.replace(/\/+$/, '') + '/' + path)
-  if (url.username || url.password || url.search || url.hash) throw new Error('API Base URL 不能包含凭据、查询参数或片段')
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) {
-    throw new Error('API 地址需要 HTTPS；仅本地回环地址允许 HTTP')
+  const url = new URL(baseUrl)
+  if (url.username || url.password || /[?#]/.test(baseUrl)) throw new Error('API Base URL 不能包含凭据、查询参数或片段')
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('API 地址仅支持 HTTP 或 HTTPS')
+  // Pi native connections also use the legacy "custom" provider field.
+  const custom = (piConnection?.mode ?? provider) === 'custom'
+  if (url.protocol === 'http:' && !custom && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    throw new Error('此供应商仅允许本地回环地址使用 HTTP，其他地址请使用 HTTPS')
   }
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/' + path
   return url
 }
 
@@ -55,6 +60,43 @@ export async function getApiJson (url: URL, headers: Record<string, string>, sig
   }
 }
 
+export class ApiContextOverflow extends Error {
+  constructor () { super('上下文已超出限制，请使用 /new 创建新会话后重试。') }
+}
+
+/** Classify only a provider's explicit input limit. Never expose its error body. */
+export function contextOverflow (error: any): boolean {
+  const code = /^(?:context_(?:length|window)_exceeded|context_length_error|prompt_too_long|input_too_long|model_context_window_exceeded|exceed_context_size_error)$/i
+  if ([error?.code, error?.type, error?.reason].some(value => typeof value === 'string' && code.test(value))) return true
+  const message = typeof error === 'string' ? error : error?.message
+  if (typeof message !== 'string') return false
+  const text = message.slice(0, 2048)
+  if (/rate limit|too many requests|insufficient quota/i.test(text)) return false
+  return code.test(text.trim()) ||
+    /maximum context length|context (?:window|length) (?:has been )?exceeded|context window exceeds limit/i.test(text) ||
+    /(?:prompt|input) (?:is )?too long|prompt exceeds max length|input token count.{0,80}exceeds|range of input length should be/i.test(text) ||
+    /(?:exceeds?|exceeded).{0,40}(?:context (?:window|length|size)|model token limit|maximum allowed input length)/i.test(text) ||
+    /(?:上下文|输入长度|提示词).{0,12}(?:超出|超过|过长)|(?:超出|超过).{0,12}上下文/.test(text)
+}
+
+async function rejectedForContext (response: http.IncomingMessage): Promise<boolean> {
+  if (![200, 400, 413, 422].includes(response.statusCode || 0)) return false
+  const chunks: Buffer[] = []
+  let size = 0
+  const timeout = setTimeout(() => response.destroy(), 5000)
+  try {
+    for await (const chunk of response) {
+      size += chunk.length
+      if (size > 16384) return false
+      chunks.push(chunk)
+    }
+    const text = Buffer.concat(chunks).toString('utf8').trim()
+    if (response.statusCode !== 200 && !text.startsWith('{')) return contextOverflow(text)
+    const body = JSON.parse(text)
+    return contextOverflow(body?.error ?? (response.statusCode !== 200 ? body : undefined))
+  } catch { return false } finally { clearTimeout(timeout) }
+}
+
 /** Node transport: no renderer fetch/CORS dependency, no credential-bearing redirects. */
 export async function * streamApi (url: URL, headers: Record<string, string>, body: any, signal: AbortSignal): AsyncGenerator<any> {
   if (signal.aborted) throw new Error('请求已停止')
@@ -74,10 +116,12 @@ export async function * streamApi (url: URL, headers: Record<string, string>, bo
     })
     if (response.statusCode !== 200) {
       // Provider error bodies may echo request contents. Keep credentials and prompts out of errors.
+      if (await rejectedForContext(response)) throw new ApiContextOverflow()
       response.destroy()
       throw new Error(`API HTTP ${response.statusCode}：${({ 400: '请求参数不兼容，请检查模型、Thinking 和输出上限', 401: '密钥无效', 403: '没有访问权限', 404: '检查端点与模型 ID', 429: '额度不足或请求过于频繁' } as Record<number, string>)[response.statusCode || 0] || '服务请求失败'}`)
     }
     if (!String(response.headers['content-type'] || '').toLowerCase().includes('text/event-stream')) {
+      if (await rejectedForContext(response)) throw new ApiContextOverflow()
       response.destroy()
       throw new Error('API 未返回 SSE 流式响应，请检查端点或代理的流式支持')
     }
@@ -97,7 +141,10 @@ export async function * streamApi (url: URL, headers: Record<string, string>, bo
         if (!data) continue
         if (data === '[DONE]') return
         const event = JSON.parse(data)
-        if (event.error || event.type === 'error') throw new Error('模型 API 返回错误，请检查配置或稍后重试')
+        if (event.error || event.type === 'error') {
+          if (contextOverflow(event.error ?? event)) throw new ApiContextOverflow()
+          throw new Error('模型 API 返回错误，请检查配置或稍后重试')
+        }
         yield event
       }
     }

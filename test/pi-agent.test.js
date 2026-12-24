@@ -17,7 +17,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 }).outputText, filename)
 const { PiBackend, PiAdapter, runPiProcess, inspectPiRuntime, classifyWithPi } = require('../src/pi-agent.ts')
 const { AgentStore, agentId, profileFingerprint } = require('../src/agent-store.ts')
-const { compactionBoundary, contextHash, projectApiContext } = require('../src/api-context.ts')
+const { automaticBoundary, compactionBoundary, contextHash, projectApiContext } = require('../src/api-context.ts')
 const { ApiAgent } = require('../src/api-agent.ts')
 Module._load = originalLoad
 const [major, minor] = process.versions.node.split('.').map(Number)
@@ -513,6 +513,40 @@ integration('empty Pi /compact makes no inference request and leaves the next re
   assert.ok(JSON.stringify(f.requests[0].body.messages).includes('ACTUAL_TASK'))
 })
 
+integration('a new small-window Pi session uses the shorter guide with its own history', { timeout: 20000 }, async t => {
+  const f = await fixture(t, (_req, res) => reply(res, 'OK'))
+  for (const prompt of ['OLD_SESSION_ONLY', 'FRESH_INPUT']) {
+    const id = await f.agent.openThread(process.cwd(), settings)
+    const done = finished(f.agent)
+    await f.agent.startTurn(id, prompt, process.cwd(), settings)
+    assert.equal((await done).status, 'completed')
+  }
+  assert.equal(f.requests.length, 2)
+  const { messages, tools } = f.requests[1].body
+  const sent = JSON.stringify(messages)
+  assert.match(sent, /FRESH_INPUT/)
+  assert.doesNotMatch(sent, /OLD_SESSION_ONLY/)
+  const system = messages.find(message => message.role === 'system').content
+  assert.match(system, /Tabby application skill/)
+  assert.ok(!system.includes(require('../src/tabby-knowledge.json').skill))
+  assert.ok(tools.some(tool => tool.function.name === 'read_skill'))
+})
+
+integration('a rejected first Pi request reports input size without a host retry or another /new', { timeout: 15000 }, async t => {
+  const f = await fixture(t, (_req, res) => {
+    res.writeHead(400, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: { code: 'context_length_exceeded', message: 'request too large' } }))
+  }, { autoCompact: false })
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const done = finished(f.agent)
+  await f.agent.startTurn(id, 'hi', process.cwd(), settings)
+  const result = await done
+  assert.equal(result.status, 'failed')
+  assert.match(result.error.message, /首条请求.*最大输出/)
+  assert.doesNotMatch(result.error.message, /\/new|context_length_exceeded/)
+  assert.equal(f.requests.length, 1)
+})
+
 test('API automatic compaction spends its summary budget before any subsequent inference or tool', async t => {
   const f = await fixture(t, (_req, res) => reply(res, 'Earlier constraints and pending checkpoint retained.'), { runtime: undefined, autoCompact: true, contextWindow: 100 }, ApiAgent)
   const api = f.agent
@@ -755,6 +789,19 @@ for (const [variant, speed] of [
   })
 }
 
+integration('Pi accepts remote HTTP for explicit and legacy custom endpoints only', async () => {
+  const { resolveConnection } = await import('../artifacts/pi-resolver.mjs')
+  const base = { provider: 'custom', baseUrl: 'http://gateway.example:8080/v1', model: 'fixture', contextWindow: 8000, maxOutputTokens: 512 }
+  const custom = { ...base, piConnection: { version: 1, mode: 'custom', api: 'openai-completions', maxTokens: 1024 } }
+  for (const profile of [base, custom]) {
+    assert.equal((await resolveConnection(profile, '')).model.baseUrl, base.baseUrl)
+  }
+  await assert.rejects(resolveConnection({ ...base, provider: 'openai' }, 'fixture-key'), /HTTPS/)
+  await assert.rejects(resolveConnection({ ...base, piConnection: { version: 1, mode: 'native', providerId: 'openrouter' } }, 'fixture-key'), /HTTPS/)
+  await assert.rejects(resolveConnection({ ...custom, baseUrl: 'ftp://gateway.example' }, ''), /HTTP/)
+  await assert.rejects(resolveConnection({ ...custom, baseUrl: 'http://user@gateway.example' }, ''), /credentials/)
+})
+
 integration('Pi native resolver retains SDK metadata, endpoint override and per-instance credentials', async () => {
   const { resolveConnection, catalogDTO, createRuntime } = await import('../artifacts/pi-resolver.mjs')
   const base = { runtime: 'pi', piConnection: { version: 1, mode: 'native', providerId: 'openrouter' }, model: 'openai/gpt-4o-mini', thinking: 'default', reasoningEffort: '', maxOutputTokens: 512 }
@@ -791,4 +838,105 @@ integration('Pi /fast is scoped to the requested turn and never changes a resume
   const stored = await f.store.load(id)
   assert.equal(stored.model, 'fixture')
   assert.ok(!fs.readFileSync(stored.piSession.file, 'utf8').includes('fixture-highspeed'))
+})
+
+test('API default compaction uses reported input, preserves the next request, and clears stale high usage', async t => {
+  const f = await fixture(t, (_req, res, body) => reply(res, body.tools ? 'ANSWER' : 'SHORT SUMMARY'), { runtime: undefined, contextWindow: 4000 }, ApiAgent)
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const saved = await f.store.load(id)
+  saved.messages = [{ role: 'user', content: 'old constraint' }, { role: 'assistant', content: 'old result' }]
+  saved.lastInputTokens = 3200
+  await f.store.save(saved)
+  await f.agent.resumeThread(id, process.cwd(), settings)
+  for (const text of ['the request', 'follow up']) {
+    const done = finished(f.agent)
+    await f.agent.startTurn(id, text, process.cwd(), settings)
+    assert.equal((await done).status, 'completed')
+  }
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests[0].body.tools, undefined)
+  assert.match(JSON.stringify(f.requests[1].body.messages), /SHORT SUMMARY/)
+  assert.equal(f.requests[1].body.messages.at(-1).content, 'the request')
+  const after = await f.store.load(id)
+  assert.equal(after.compactions.length, 1)
+  assert.equal(after.lastInputTokens, 20)
+  assert.equal(after.messages[0].content, 'old constraint')
+})
+
+test('API compacts large tool observations in parts and preserves the request across restart', async t => {
+  const f = await fixture(t, (_req, res, body, n) => {
+    if (n === 1) return reply(res, '', [{ id: 'single', name: 'list_tabs' }])
+    reply(res, body.tools ? 'VERIFIED' : 'SUMMARY-' + n)
+  }, { runtime: undefined, contextWindow: 3000 }, ApiAgent)
+  const id = await f.agent.openThread(process.cwd(), settings)
+  let calls = 0
+  f.agent.on('event', event => {
+    if (event.method !== 'item/tool/call') return
+    calls++
+    f.agent.respond(event.id, { success: true, contentItems: [{ text: 'observed '.repeat(1111) }] })
+  })
+  const done = finished(f.agent)
+  await f.agent.startTurn(id, 'inspect the tabs', process.cwd(), settings)
+  assert.equal((await done).status, 'completed')
+  assert.equal(calls, 1)
+  assert.equal(f.requests.length, 5)
+  assert.match(JSON.stringify(f.requests[2].body.messages), /SUMMARY-2/)
+  assert.match(JSON.stringify(f.requests[4].body.messages), /SUMMARY-4/)
+  const raw = await f.store.load(id)
+  assert.equal(raw.compactions[0].tokens, 90)
+  assert.equal(raw.totalTokens, 150)
+  assert.match(JSON.stringify(raw.messages), /observed observed/)
+  const restored = new ApiAgent(f.profile, f.store, async () => '')
+  t.after(() => restored.close())
+  await restored.resumeThread(id, process.cwd(), settings)
+  const followUp = finished(restored)
+  await restored.startTurn(id, 'next', process.cwd(), settings)
+  assert.equal((await followUp).status, 'completed')
+  const sent = JSON.stringify(f.requests.at(-1).body.messages)
+  assert.match(sent, /inspect the tabs/)
+  assert.match(sent, /SUMMARY-4/)
+  assert.doesNotMatch(sent, /observed observed/)
+})
+
+integration('Pi default compaction recovers a rejected context in the same native session', { timeout: 30000 }, async t => {
+  const f = await fixture(t, (_req, res, body, n) => {
+    if (n === 1) return reply(res, 'Observed previous state. '.repeat(450))
+    if (n === 2) {
+      res.writeHead(400, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ error: { code: 'context_length_exceeded', message: 'Your input exceeds the context window of this model' } }))
+    }
+    reply(res, body.tools?.length ? 'RECOVERED' : 'SUMMARY: keep the current request and earlier state')
+  })
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const events = []
+  f.agent.on('event', e => { if (e.method === 'agent/lifecycle') events.push(e.params.type) })
+  for (const prompt of ['Original instructions', 'CONTINUE_THIS_REQUEST']) {
+    const done = finished(f.agent)
+    await f.agent.startTurn(id, prompt, process.cwd(), settings)
+    const result = await done
+    assert.equal(result.status, 'completed', JSON.stringify({ result, events, count: f.requests.length }))
+  }
+  const saved = await f.store.load(id)
+  const native = fs.readFileSync(saved.piSession.file, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(native.filter(e => e.type === 'compaction').length, 1)
+  assert.equal(native.filter(e => e.message?.role === 'user' && JSON.stringify(e.message).includes('CONTINUE_THIS_REQUEST')).length, 1)
+  assert.ok(events.includes('compaction_end'))
+  assert.match(JSON.stringify(saved.turns.at(-1)), /RECOVERED/)
+  assert.ok(f.requests.length >= 4 && f.requests.length <= 5)
+})
+
+test('automatic compaction keeps a recent Responses batch together with its reasoning and validates the pinned request', () => {
+  const messages = [{ role: 'user', content: 'task' }, { type: 'function_call', call_id: 'old' }, { type: 'function_call_output', call_id: 'old', output: 'a'.repeat(20000) },
+    { type: 'reasoning', encrypted_content: 'opaque' }, { type: 'function_call', call_id: 'a' }, { type: 'function_call', call_id: 'b' },
+    { type: 'function_call_output', call_id: 'a', output: 'first' }, { type: 'function_call_output', call_id: 'b', output: 'second' }]
+  const boundary = automaticBoundary(messages, 0, 8000, false)
+  assert.deepEqual(boundary, { requestIndex: 0, firstKeptIndex: 3 })
+  const compact = { ...boundary, sourceHash: contextHash(messages.slice(0, 3)), summary: 'earlier actions' }
+  const session = { messages, compactions: [compact] }
+  const projected = projectApiContext(session)
+  assert.deepEqual(projected[0], messages[0])
+  assert.deepEqual(projected.slice(2), messages.slice(3))
+  assert.deepEqual(automaticBoundary(messages, 3, 8000, true), { requestIndex: 0, firstKeptIndex: messages.length })
+  compact.requestIndex = 1
+  assert.throws(() => projectApiContext(session), /压缩历史来源不匹配/)
 })
