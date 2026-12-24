@@ -96,6 +96,8 @@ Windows 上的默认 Codex 连接会在后台复查本机已安装版本，确�
 
 Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间的会话。原生对话也可能出现在对应 CLI 的历史记录里。 [会话空间](docs/instructions-sessions.md)
 
+**1.5.1 更新。** 用浮窗阅读已完成的回复，切换终端时也能对照操作。API 和 Pi 任务默认自动压缩上下文并继续。关闭 tmux 后，同一任务在两条命令之间仍保留终端输入权。[1.5.1 版本说明](docs/releases/1.5.1.md)
+
 **1.5.0 更新。** 展开侧栏任务计划，查看已通过的检查和阻塞原因。在设置中编辑插件共享规则。即使只访问了你指定的 Tab，报告也会列出实际使用的关键资源。[1.5.0 版本说明](docs/releases/1.5.0.md)
 
 **1.4.2 更新。** 支持的模型可用 `/fast` 提速。侧栏可以直接读取其他标签页或分屏，无需切换焦点。任务结束并关闭专用 tmux 会话后，仍可按任务 ID 查询结果。[1.4.2 版本说明](docs/releases/1.4.2.md)
@@ -108,7 +110,7 @@ Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间
 
 1.3.1 支持 WorkBuddy 本机 CLI 登录、用已有 Codex 或 Claude Code 登录管理独立的 Tabby 会话列表，以及在目标分屏查看 AI 提交的命令。 [1.3.1 版本说明](docs/releases/1.3.1.md)
 
-[界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.5.0) · [开发说明](docs/development.md)
+[界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.5.1) · [开发说明](docs/development.md)
 
 ## 许可证
 

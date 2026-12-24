@@ -1,3 +1,15 @@
+# 1.5.1 validation
+
+On Linux with Node 22.23.5, 1,406 tests passed and seven Windows-only cases were skipped. Local HTTP fixtures covered automatic compaction, explicit opt-outs, context limits after `/new`, and recovery during tool calls. The tests also checked that custom HTTP endpoints work while built-in providers retain their existing restrictions.
+
+The reply reader tests covered completed and restored messages, resizing, source navigation and isolation from terminal input. Shell tests covered control between commands with tmux off, checking a cleared prompt and keeping interactive input intact. A local tmux and zsh test checked the leading space and history filtering.
+
+With the executable field blank, Codex CLI 0.180.0 used a loopback Responses endpoint. The test retrieved the saved result of a real tmux task, interrupted a later turn and continued on the same thread. The tool ran once. Claude Code process and MCP fixtures covered launcher updates, missing flags, tool calls, stopping and session retention. An npm launcher fixture switched targets and detected a missing `--settings` option before any prompt was sent.
+
+Chromium rendered both READMEs at 375 and 960 pixels. The three animations switched to PNGs with reduced motion enabled. Rendering the 1800 × 2600 interface illustration from SVG reproduced the checked-in PNG byte for byte.
+
+These checks used no paid model requests. Live accounts, the installed Claude Code client, user SSH sessions and full Tabby desktop interaction on each platform remain unverified. See the [release notes](docs/releases/1.5.1.md) for usage and limits.
+
 # 1.5.0 validation
 
 The [first Windows tag check](https://github.com/Hanlen/tabby-ai-tools/actions/runs/50625658505) for 1.5.0 reported `ECONNRESET` on a chunked upload larger than 1 MiB. A local regression held the final chunk until the HTTP response arrived and reproduced the adapter’s forced connection close. With the fix, the client receives HTTP 413, reads JSON-RPC error `-32000`, finishes sending the body and uses the same connection again. The declared-length limit also passed.

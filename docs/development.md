@@ -80,12 +80,14 @@ Markdown 解析器与高亮器随 webpack 主包打包，仅为构建依赖，�
 
 ```bash
 npm ci
+npm run skill:check
 npm run typecheck
 npm test
 npm run build
+npm run test:package
 ```
 
-CI 使用 Node.js 22.19.0，在 Ubuntu、macOS 和 Windows 上运行类型检查、测试和构建。开发时可用 `TABBY_PLUGINS=/path/to/tabby-ai-tools tabby --debug` 加载插件。
+CI 使用 Node.js 22.19.0，在 Ubuntu、macOS 和 Windows 上检查技能包、类型、测试、构建和安装。可用 `npm run test:package -- /path/to/package.tgz` 复核指定的发布包。测试会启用安装脚本并从 PATH 移除 node。开发时可用 `TABBY_PLUGINS=/path/to/tabby-ai-tools tabby --debug` 加载插件。
 
 ### 普通终端工具与流程回归
 
@@ -220,7 +222,7 @@ Codex send recovery is exercised through the sidebar in `test/user-input.test.js
 
 `api-context.ts` owns immutable API request projections. Summaries record source hashes and message ranges. The projection preserves whole tool batches and can pin the current request during a long tool loop. The summarizer receives portable messages without private reasoning. Pi session JSONL is the authority for Pi model context, with the Tabby store used for UI, goals, journals and portable migrations. The existing structured workflow state and checkpoint enforcement stay in the host.
 
-`test/pi-agent.test.js` uses actual local HTTP streaming fixtures, without credentials or real model calls. Validate persistence, retry-after-tool, cancellation, budget/quota, repeated compaction and raw entry retention. The isolated Linux desktop fixture additionally loaded the plugin in official Tabby 1.0.238 (Electron 43.7.0 / Node 24.21.0), rendered runtime settings and exercised the sidebar → Node 22.19 Pi → host list_tabs → verified Goal flow. It used Xvfb and no real model. Windows/macOS, SSH/PTY mutations and real-provider execution still require their actual environments. See [runtime details](pi.md) and the [unreleased change note](releases/pi-runtime.md).
+`test/pi-agent.test.js` uses actual local HTTP streaming fixtures, without credentials or real model calls. Validate persistence, retry-after-tool, cancellation, budget/quota, repeated compaction and raw entry retention. The isolated Linux desktop fixture additionally loaded the plugin in official Tabby 1.0.238 (Electron 43.7.0 / Node 24.21.0), rendered runtime settings and exercised the sidebar → Node 22.19 Pi → host list_tabs → verified Goal flow. It used Xvfb and no real model. Windows/macOS, SSH/PTY mutations and real-provider execution still require their actual environments. See [runtime details](pi.md) and the [Pi runtime notes](releases/pi-runtime.md).
 
 ### Built-in Pi runtime lifecycle
 
@@ -305,7 +307,7 @@ See [installation recovery and SSH process identity](codex-installation-recovery
 
 `runtime/mcp` 独立于 Angular TS 4.9，使用 `typescript-pi` 对应的 TS 5.9 做类型检查。`scripts/build-mcp.mjs` 将官方 SDK server/core、Node adapter 和 schema 依赖打入 `dist/mcp/utility.cjs`，main 协调器为 `electron-host.cjs`，附上 `THIRD_PARTY_NOTICES.txt`；生产包不安装 SDK，也没有新增安装脚本。`mcp:build` 纳入 build/pretest；MCP 运行在 Electron utilityProcess，保留宿主 OS 环境（包括 Windows SystemRoot/TEMP），大小写变体的 PATH、NODE_OPTIONS、NODE_PATH、ELECTRON_RUN_AS_NODE 均清空，没有系统 Node 回退。窗口桥接初始化失败不会永久缓存成功状态，后续显式刷新可重新注册；不重放设置变更或终端操作。对应回归见 `test/mcp-electron.test.js` 和 `test/mcp-renderer.test.js`。
 
-未发布源码的 MCP 默认本机免令牌。policy 的 local 虚拟身份不持久化凭据，默认 auto 并动态纳入全部终端 Tab；headerless 请求使用共享 local 身份，绝不合并旧 bearer 客户端权限。所有免令牌本机程序共享权限、游标、限流和租约；显式无效 Authorization 不回退。旧 bearer 客户端独立保留，轮换／撤销不作用于 local；local 关闭服务撤权，设置页不再提供 local 模式／Tab 选择。新增／重连会话自动获得新 opaque target；删除旧 target 即撤销旧会话，不增加 local revision，避免打断其他 Tab 的观察／租约。停服／崩溃仍推进 revision、清理观察和租约，重启后当前终端自动纳入，绝不重放输入。Host／Origin 检查、loopback bind、有界 HTTP 和工具观察、目标窗口批准及 IPC 最终授权均保留。UI 默认直接复制 URL 配置，可选令牌入口折叠；发现记录标记 local_no_token。
+MCP 本机连接默认免令牌。policy 的 local 虚拟身份不持久化凭据，默认 auto 并动态纳入全部终端 Tab；headerless 请求使用共享 local 身份，绝不合并旧 bearer 客户端权限。所有免令牌本机程序共享权限、游标、限流和租约；显式无效 Authorization 不回退。旧 bearer 客户端独立保留，轮换／撤销不作用于 local；local 关闭服务撤权，设置页不再提供 local 模式／Tab 选择。新增／重连会话自动获得新 opaque target；删除旧 target 即撤销旧会话，不增加 local revision，避免打断其他 Tab 的观察／租约。停服／崩溃仍推进 revision、清理观察和租约，重启后当前终端自动纳入，绝不重放输入。Host／Origin 检查、loopback bind、有界 HTTP 和工具观察、目标窗口批准及 IPC 最终授权均保留。UI 默认直接复制 URL 配置，可选令牌入口折叠；发现记录标记 local_no_token。
 
 MCP utility 在 parentPort 控制监听安装后发送 `ready`；main 为冷进程创建／bundle 加载保留独立 20 秒上限，收到握手后才发送一次 `start`，HTTP 启动回复另限 20 秒。普通控制回复和退出清理仍保留各自 5 秒上限。超时分别标明未 spawn、未 ready 或 HTTP 未回复；保留有界停止和未观察退出时的进程槽，不启动重叠实例，不重放请求。启动期 stderr 仅保留末尾 4096 字符供内部分类，UI 只显示退出码与白名单错误代码／类型，不暴露原始日志、路径或凭据。
 

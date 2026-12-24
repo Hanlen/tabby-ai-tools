@@ -96,6 +96,8 @@ On Windows, the default Codex connection checks locally installed CLI versions i
 
 With the Codex or Claude Code shared-login option, the sidebar lists conversations from the selected Tabby space. Native transcripts can also appear in the original CLI's history. [Session spaces](docs/instructions-sessions.md)
 
+**New in 1.5.1.** Open a finished reply in a floating reader and keep it visible while you work. API and Pi tasks now compact context automatically by default. With tmux off, the agent keeps control of the terminal between commands in the same task. [1.5.1 release notes](docs/releases/1.5.1.md)
+
 **New in 1.5.0.** Expand the sidebar plan to see which checks passed and what is blocking progress. Edit shared task rules in Settings. Reports now list the key resources the agent used, even if you named every tab. [1.5.0 release notes](docs/releases/1.5.0.md)
 
 **New in 1.4.2.** Use `/fast` on supported models, read another pane without switching tabs, and look up results after completed tmux sessions close. [1.4.2 release notes](docs/releases/1.4.2.md)
@@ -108,7 +110,7 @@ With the Codex or Claude Code shared-login option, the sidebar lists conversatio
 
 In 1.3.1, WorkBuddy gained local CLI sign-in, shared Codex and Claude Code logins gained separate Tabby conversation lists, and AI-submitted commands became visible in their target pane. [1.3.1 release notes](docs/releases/1.3.1.md)
 
-[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.5.0) · [Development](docs/development.md)
+[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.5.1) · [Development](docs/development.md)
 
 ## License
 
