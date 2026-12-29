@@ -102,3 +102,70 @@ test('real Linux PTY bash/less stays operable with unavailable enumeration and r
   }
   assert.equal(session.open, true)
 })
+
+test('zsh filters direct shell commands but retains manual entries in the same PTY', {
+  skip: process.platform !== 'linux' || ['script', 'zsh'].some(cmd => spawnSync(cmd, ['--version']).status !== 0),
+  timeout: 12000,
+}, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-zsh-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(home, '.zshrc'), `
+HISTFILE=$HOME/history
+SAVEHIST=100
+HISTSIZE=200
+setopt HIST_IGNORE_SPACE SHARE_HISTORY
+unsetopt HIST_REDUCE_BLANKS
+bindkey -v
+PROMPT='HISTORY_READY$ '
+`)
+  const child = spawn('script', ['-qefc', 'stty rows 24 cols 80; exec zsh -di', '/dev/null'], {
+    cwd: home, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
+    env: { PATH: process.env.PATH, HOME: home, ZDOTDIR: home, TERM: 'xterm-256color' },
+  })
+  const closed = new Promise(resolve => child.once('close', resolve))
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill()
+    await closed
+  })
+  const tab = new Terminal()
+  const session = { open: true, output$: new Subject(), getChildProcesses: async () => [{ command: 'ssh', pid: 123 }] }
+  // Only the local child list is simulated. Commands run in an isolated real zsh.
+  Object.assign(tab, { title: 'zsh', profile: { type: 'local' }, session, sessionChanged$: new Subject(),
+    sendInput: text => child.stdin.write(text), frontend: { xterm: { modes: { bracketedPasteMode: true } } } })
+  const app = { tabs: [tab], tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app))
+  t.after(() => tools.ngOnDestroy())
+  let output = ''
+  child.stdout.on('data', chunk => {
+    output += chunk.toString()
+    session.output$.next(chunk.toString())
+  })
+  const prompt = async () => {
+    for (let i = 0; i < 300; i++) {
+      if (output.includes('HISTORY_READY$ ') && output.includes('\x1b[?2004h')) { output = ''; return }
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.fail('Did not receive the next zsh prompt and bracketed paste mode')
+  }
+  const tabId = tools.attachmentTabId(tab)
+  const context = { owner: 'test', preferTmux: false, terminalContext: () => tab }
+  await prompt()
+  tab.sendInput('print manual_before\r')
+  await prompt()
+  const long = 'x'.repeat(400)
+  for (const text of [`print ai_one >> result; print ${long} >> result`, "\nprint 'ai_two\n  body' >> result"]) {
+    await tools.call('read_tab', { tabId, mode: 'terminal', waitMs: 0 }, context)
+    const result = await tools.call('send_input', { tabId, mode: 'terminal_input', shellCommand: true, text, submit: true }, context)
+    assert.equal(result.sent, true)
+    await prompt()
+  }
+  tools.releaseOwner(context.owner)
+  tab.sendInput('print manual_after\r')
+  await prompt()
+  tab.sendInput('exit\r')
+  assert.equal(await closed, 0)
+  assert.equal(fs.readFileSync(path.join(home, 'result'), 'utf8'), `ai_one\n${long}\nai_two\n  body\n`)
+  const history = fs.readFileSync(path.join(home, 'history'), 'utf8')
+  assert.match(history, /manual_before[\s\S]*manual_after/)
+  assert.doesNotMatch(history, /ai_one|ai_two|body|result|x{20}/)
+})

@@ -134,7 +134,7 @@ export class TabbyTabToolsService implements OnDestroy {
   }>()
   private observedHops = new WeakMap<BaseTerminalTabComponent<any>, { session: TerminalTarget['session']; owner: string; hop: SSHHop }>()
   private hopSnapshots = new WeakMap<BaseTerminalTabComponent<any>, { session: any; owner: string; cursor: number }>()
-  private terminalSnapshots = new WeakMap<BaseTerminalTabComponent<any>, { owner: string; scope?: string; target: TerminalTarget }>()
+  private terminalSnapshots = new WeakMap<BaseTerminalTabComponent<any>, { owner: string; scope?: string; target: TerminalTarget; cursor: number }>()
   private hopExits = new WeakMap<BaseTerminalTabComponent<any>, { session: any; owner: string; code: number }>()
   private shellIntegration = new WeakMap<BaseTerminalTabComponent<any>, 'busy' | 'prompt'>()
   private routingTabs = new WeakSet<BaseTerminalTabComponent<any>>()
@@ -598,8 +598,17 @@ export class TabbyTabToolsService implements OnDestroy {
       current.ssh === target.ssh && (tab as any).sshSession?.open !== false && current.profile === target.profile && !this.output.isClosed?.(tab)
   }
 
-  // A direct write belongs to the observed PTY, independently of the program
-  // reading it. Never send a shell probe or interrupt the foreground program.
+  private showShellCommand (state: ControlState, text: string): void {
+    const tab = state.tab
+    if (tab.session !== state.session || !tab.session?.open || this.config?.store?.codexAgent?.showTerminalCommands === false) return
+    try {
+      // Keep wrappers out of the preview. Show the same leading space as the shell.
+      this.commandNotices.show(tab, state, prefixShellCommand(text), this.controlled.get(tab) === state && state.shellTask?.phase !== 'ready')
+    } catch { /* A display error must never cause a retry after dispatch. */ }
+  }
+
+  // Direct writes stay in the observed PTY. A prompt can resemble a program's
+  // question, so never infer that literal input can safely be rewritten.
   private async sendTerminalInput (tab: BaseTerminalTabComponent<any>, name: string, args: any, context?: TabToolContext): Promise<any> {
     if (!context?.owner || context.sudoLease) throw new Error('Direct terminal input is unavailable in this context')
     const existing = this.controlled.get(tab)
@@ -617,6 +626,7 @@ export class TabbyTabToolsService implements OnDestroy {
       }
     }
     const keys = name === 'send_keys'
+    const command = args.mode === 'terminal_input' && args.shellCommand === true
     const xterm = (tab.frontend as any)?.xterm
     let data: string
     if (keys) {
@@ -627,8 +637,20 @@ export class TabbyTabToolsService implements OnDestroy {
         throw new Error('Use plain text of at most 10,000 characters or send_keys for a key')
       }
       if (args.submit !== undefined && typeof args.submit !== 'boolean') throw new Error('submit must be a boolean')
-      const text = args.text.replace(/\r\n?/g, '\n')
+      let text = args.text.replace(/\r\n?/g, '\n')
       if (!text && !args.submit) throw new Error('Supply text or submit=true')
+      if (args.mode === 'terminal_input' && args.submit && text.trim()) {
+        const line = shellLine(tab)
+        if (args.shellCommand === undefined && (this.sshPrompts.get(tab) === tab.session || line && !line.dirty)) {
+          return { sent: false, blocked: true, reason: 'Possible shell prompt. No input sent. Set shellCommand=true for a shell command or false for a literal program reply.' }
+        }
+        if (command) {
+          if (this.alternateScreen(tab) || line?.dirty || snapshot.cursor !== this.output.cursor(tab)) {
+            throw new Error('Read a fresh terminal snapshot and verify an empty shell prompt before submitting a command. No input sent.')
+          }
+          text = prefixShellCommand(text)
+        }
+      }
       const paste = text && (tab.frontend?.supportsBracketedPaste?.() ?? xterm?.modes?.bracketedPasteMode)
       data = (paste ? '\x1b[200~' + text + '\x1b[201~' : text) + (args.submit ? '\r' : '')
     }
@@ -642,7 +664,9 @@ export class TabbyTabToolsService implements OnDestroy {
       if (this.controlled.get(tab) === state) this.release(tab)
       throw error
     }
+    if (command) this.showShellCommand(state, args.text)
     return { sent: true, tabId: state.tabId, mode: 'terminal_input', userInputLocked: this.controlled.get(tab) === state,
+      ...(!keys && args.submit && { shellCommand: command }),
       ...(keys ? { key: args.key, repeat: args.repeat ?? 1 } : { submitted: !!args.submit }),
       note: 'Read this tab again to verify the result before further input. Do not replay unconfirmed input. Call release_tab when done.' }
   }
@@ -1468,6 +1492,10 @@ export class TabbyTabToolsService implements OnDestroy {
     const tab = this.find(args.tabId)
     const direct = tab instanceof BaseTerminalTabComponent && this.controlled.get(tab)?.directTarget
     if (name === 'send_input' || name === 'send_keys') {
+      if (args.shellCommand !== undefined && (typeof args.shellCommand !== 'boolean' || name !== 'send_input' ||
+          args.mode !== 'terminal_input' || args.shellCommand && (args.submit !== true || typeof args.text !== 'string' || !args.text.trim()))) {
+        throw new Error('shellCommand is a boolean for terminal_input. A shell command requires text and submit=true.')
+      }
       if (args.mode === 'terminal_input' || direct && (name === 'send_keys' || args.mode === 'stdin')) {
         if (!(tab instanceof BaseTerminalTabComponent)) throw new Error('This tab is not a terminal')
         return this.sendTerminalInput(tab, name, args, context)
@@ -1685,7 +1713,7 @@ export class TabbyTabToolsService implements OnDestroy {
         const state = this.controlled.get(tab)
         if (context?.owner && !context.recheckingInput && readSession === tab.session && (!state || state.directTarget && state.owner === context.owner) &&
             !this.output.isSuppressed?.(tab) && this.sameTerminal(tab, target)) {
-          this.terminalSnapshots.set(tab, { owner: context.owner, scope: context.logScope, target })
+          this.terminalSnapshots.set(tab, { owner: context.owner, scope: context.logScope, target, cursor: baseline })
         }
         const commandState = state?.completion || (this.completedCommands.get(tab) === tab.session ? 'prompt' : 'unknown')
         const hopExit = this.hopExits.get(tab)
@@ -1783,7 +1811,7 @@ export class TabbyTabToolsService implements OnDestroy {
       const sameSshShell = context?.allowTakeover === false && tab.profile?.type === 'ssh' && !!(tab as any).sshSession?.open &&
         verifiedPrompt() && !this.alternateScreen(tab)
       if (!routedPrompt && (running?.length || running === null && !sameSshShell)) {
-        if (running?.some(isSSHClient)) return { sent: false, blocked: true, reason: 'Preserved the SSH connection. For the user-requested foreground interaction, read this terminal and use mode=terminal_input.' }
+        if (running?.some(isSSHClient)) return { sent: false, blocked: true, reason: 'Preserved the SSH connection. Read the destination with read_tab(mode=terminal). Use mode=terminal_input with submit=true and shellCommand=true for a command at the remote shell prompt, or shellCommand=false for a literal program reply.' }
         if (existing && running?.length) return { sent: false, blocked: true, reason: 'A foreground process is running. Read the terminal again.' }
         if (context?.allowTakeover === false) return { sent: false, blocked: true, reason: 'Foreground process is running or cannot be verified idle; no automatic interruption is allowed.' }
         if (args.foregroundTaskNeeded === true) return { sent: false, blocked: true, reason: 'Existing foreground task is needed; wait for it or interact using stdin mode if this session owns it.', runningProcesses: running }
@@ -1869,9 +1897,7 @@ export class TabbyTabToolsService implements OnDestroy {
         if (this.controlled.get(tab) === state) this.release(tab)
         throw error
       }
-      if (args.submit && tab.session === session && session.open && this.config?.store?.codexAgent?.showTerminalCommands !== false) {
-        try { this.commandNotices.show(tab, state, args.text, this.controlled.get(tab) === state && state.shellTask?.phase !== 'ready') } catch { /* UI feedback must not change the command's send result. */ }
-      }
+      if (args.submit) this.showShellCommand(state, args.text)
       if (!args.submit) this.release(tab)
       if (!exit) return { sent: true, tabId: args.tabId, server, submitted: !!args.submit, userInputLocked: !!args.submit,
         ...(original && { note: 'Read the result and verify the prompt. Keep control for the next command in this task without release_tab. Input unlocks at task end.' }) }

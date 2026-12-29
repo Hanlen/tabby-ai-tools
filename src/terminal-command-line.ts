@@ -1,7 +1,12 @@
-/** Mark the outer command submitted to an interactive shell. Subsequent lines
+/** Mark both the whole paste and the first command after any blank lines.
+ * Without bracketed paste the shell consumes empty lines separately. Later lines
  * can be literal data (e.g. a here-document), so leave them untouched. */
 export function prefixShellCommand (command: string): string {
-  return command.startsWith(' ') || !command.trim() ? command : ' ' + command
+  const first = command.search(/\S/)
+  if (first < 0) return command
+  const start = 1 + Math.max(command.lastIndexOf('\n', first), command.lastIndexOf('\r', first))
+  const text = command[start] === ' ' ? command : command.slice(0, start) + ' ' + command.slice(start)
+  return text.startsWith(' ') ? text : ' ' + text
 }
 
 /** Inspect only the editable line at the live xterm cursor, never scrollback

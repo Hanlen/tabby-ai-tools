@@ -237,6 +237,68 @@ test('only submitted shell commands get a leading space and here-document conten
     tools.releaseOwner(context.owner)
   }
   assert.deepEqual(tab.sent, ['draft', ' pwd\r', '  pwd\r', '\r', " cat <<'EOF'\n  indented\nplain\nEOF\r"])
+  await send("\r\n  \ncat <<'EOF'\nraw\nEOF")
+  assert.equal(tab.sent.at(-1), " \r\n  \n cat <<'EOF'\nraw\nEOF\r")
+})
+
+test('direct shell submissions distinguish commands from literal replies on local, native SSH and manual SSH panes', async t => {
+  const tool = TAB_TOOLS[0].tools.find(item => item.name === 'send_input')
+  assert.equal(tool.inputSchema.properties.shellCommand.type, 'boolean')
+  for (const target of ['local', 'ssh', 'manual']) {
+    const { tab, send, read, draw } = originalShell(t, '$ ')
+    if (target === 'ssh') {
+      tab.profile.type = 'ssh'
+      tab.sshSession = { open: true }
+    }
+    if (target === 'manual') {
+      tab.children = [{ pid: 123, command: 'ssh host' }]
+      const blocked = await send('hostname')
+      assert.equal(blocked.blocked, true)
+      assert.match(blocked.reason, /shellCommand=true/)
+    }
+    const mode = 'terminal_input'
+    const direct = { mode, shellCommand: true }
+    const observe = () => read({ mode: 'terminal' })
+    const command = 'hostname; printf %s ' + 'x'.repeat(400)
+    await observe()
+    assert.equal((await send(command, { mode })).sent, false)
+    assert.deepEqual(tab.sent, [])
+    assert.equal((await send(command, direct)).shellCommand, true)
+    assert.equal(tab.sent[0], ' ' + command + '\r')
+    await assert.rejects(send(command, direct), /fresh read_tab/)
+    tab.frontend.xterm.modes = { bracketedPasteMode: true }
+    await observe()
+    await send("cat <<'EOF'\nplain\n  indent\nEOF", direct)
+    await observe()
+    await send('  pwd', direct)
+    await observe()
+    await send('literal', { mode, shellCommand: false })
+    draw('Password: ')
+    await observe()
+    await send('unchanged', { mode })
+    assert.deepEqual(tab.sent.slice(1), [
+      "\x1b[200~ cat <<'EOF'\nplain\n  indent\nEOF\x1b[201~\r",
+      '\x1b[200~  pwd\x1b[201~\r', '\x1b[200~literal\x1b[201~\r', '\x1b[200~unchanged\x1b[201~\r',
+    ])
+  }
+})
+
+test('direct commands cannot silently type a draft or follow a changed observation', async t => {
+  const { tab, send, read, draw } = originalShell(t, 'host% ')
+  const direct = { mode: 'terminal_input', shellCommand: true }
+  await read({ mode: 'terminal' })
+  await assert.rejects(send('pwd', { ...direct, submit: false }), /submit=true/)
+  await assert.rejects(send('pwd', { ...direct, shellCommand: 'true' }), /boolean/)
+  tab.session.output$.next('prompt changed')
+  await assert.rejects(send('pwd', direct), /fresh terminal snapshot/)
+  draw('host% unfinished')
+  await read({ mode: 'terminal' })
+  await assert.rejects(send('pwd', direct), /empty shell prompt/)
+  draw('host% ')
+  tab.alternateScreenActive = true
+  await read({ mode: 'terminal' })
+  await assert.rejects(send('pwd', direct), /empty shell prompt/)
+  assert.deepEqual(tab.sent, [])
 })
 
 test('tmux off retains one input lock across commands, preserves completion waits and releases on task end', async t => {
@@ -1001,6 +1063,7 @@ test('submitted commands show only in their target pane and the toggle clears th
   assert.equal(panes[0].children.length, 0)
   const notice = panes[1].children[0]
   assert.equal(notice.className, 'tabby-ai-terminal-command')
+  assert.match(notice.children[1].textContent, /^ DEMO_TOKEN=/)
   assert.match(notice.children[1].textContent, /printf "<demo>"/)
   assert.doesNotMatch(notice.children[1].textContent, /example-value/)
   tools.releaseOwner('review')

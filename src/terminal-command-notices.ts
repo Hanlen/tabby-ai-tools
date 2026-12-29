@@ -21,7 +21,7 @@ export class TerminalCommandNotices {
     const host = roots.map(root => (root as Element).querySelector?.(':scope > .content')).find(node => !!node)
     if (!host) return
     const doc = host.ownerDocument
-    const text = redactMemory(new TerminalTextFilter().feed(command).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ''), 1000).trim()
+    const text = redactMemory(new TerminalTextFilter().feed(command).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ''), 1000).trimEnd()
     if (!text) return
 
     if (!doc.getElementById('tabby-ai-terminal-command-style')) {
