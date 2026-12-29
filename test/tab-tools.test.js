@@ -95,6 +95,52 @@ test('Tabby tools list, read, select, and operate every open terminal pane', asy
   } finally { tools.ngOnDestroy() }
 })
 
+test('tab2 resolves the second header after reordering and subsequent input stays on the observed pane', async t => {
+  const [a, b, c] = ['A', 'B', 'C'].map(title => new FakeTerminal(title, [title]))
+  const app = { tabs: [a, b, c], activeTab: a, tabsChanged$: new Subject(), activeTabChange$: new Subject(), selectTab (tab) { this.activeTab = tab } }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app))
+  t.after(() => tools.ngOnDestroy())
+  const context = { owner: 'test', terminalContext: () => a, canBindTerminal: () => true }
+  const original = await tools.call('list_tabs', {}, context)
+  assert.ok(original.every(row => !/^tab-?\d+$/i.test(row.id)))
+  app.tabs = [b, c, a]
+  app.tabsChanged$.next()
+  const listed = await tools.call('list_tabs', {}, context)
+  assert.deepEqual(listed.map(row => [row.tabNumber, row.id]), [[1, original[1].id], [2, original[2].id], [3, original[0].id]])
+  const read = await tools.call('read_tab', { tabId: 'tab2', mode: 'terminal' }, context)
+  assert.equal(read.tabId, original[2].id)
+  assert.equal(read.text, 'C')
+  assert.equal(app.activeTab, a)
+  await assert.rejects(tools.call('read_tab', { tabId: 'tab-2' }, context), /list_tabs/)
+  app.tabs = [c, b, a]
+  app.tabsChanged$.next()
+  await assert.rejects(tools.call('send_input', { tabId: 'tab2', text: 'wrong', submit: true }, context), /list_tabs/)
+  await tools.call('send_input', { tabId: read.tabId, mode: 'terminal_input', text: 'right' }, context)
+  assert.deepEqual([a.sent, b.sent, c.sent], [[], [], ['right']])
+  assert.equal((await tools.call('select_tab', { tabId: 'Tab 2' }, context)).selected, original[1].id)
+  assert.equal(app.activeTab, b)
+  app.tabs = [b, a]
+  app.tabsChanged$.next()
+  await assert.rejects(tools.call('read_tab', { tabId: read.tabId }, context), /no longer open/)
+  assert.equal((await tools.call('read_tab', { tabId: 'TAB2' }, context)).text, 'A')
+})
+
+test('tab numbers count split groups once and preserve settings and unavailable header positions', async t => {
+  const [a, b, c] = ['A', 'B', 'C'].map(title => new FakeTerminal(title, [title]))
+  const split = new FakeSplit([a, b])
+  const settings = new FakeTab('Settings')
+  const app = { tabs: [split, settings, { taskScreen: {} }, c], activeTab: split, tabsChanged$: new Subject(), activeTabChange$: new Subject() }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app))
+  t.after(() => tools.ngOnDestroy())
+  const listed = await tools.call('list_tabs', {})
+  assert.deepEqual(listed.map(row => [row.tabNumber, row.paneNumber, row.title]), [[1, 1, 'A'], [1, 2, 'B'], [2, 1, 'Settings'], [4, 1, 'C']])
+  await assert.rejects(tools.call('read_tab', { tabId: 'tab1' }), /split.*list_tabs/i)
+  assert.equal((await tools.call('read_tab', { tabId: listed[1].id })).text, 'B')
+  assert.equal((await tools.call('read_tab', { tabId: 'tab2' })).title, 'Settings')
+  for (const tabId of ['tab0', 'tab3', 'tab5', 'tab2.txt']) await assert.rejects(tools.call('read_tab', { tabId }), /list_tabs/)
+  assert.equal((await tools.call('read_tab', { tabId: 'tab4' })).text, 'C')
+})
+
 test('a split tab shares one compact input lock badge even with Tabby profile icon styles', async t => {
   const css = require.resolve('../src/terminal-tab-lock-badges.css')
   const previousDocument = global.document

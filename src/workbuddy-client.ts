@@ -1,6 +1,5 @@
-import * as os from 'os'
-import * as path from 'path'
-import { executableFile, environmentValue, normalizeExecutable, ExecutableContext } from './codex-executable'
+import { normalizeExecutable, ExecutableContext } from './codex-executable'
+import { applyAcpModel, resolveAcpExecutable, startLocalAcp } from './acp-local'
 import { AcpClient, AcpClientOptions, AcpInitializeResult, AcpRpcError, AcpSessionResult, acpSelectOption, acpSelectValues } from './acp-client'
 import { isNativeAuthenticationError } from './cli-auth'
 
@@ -85,60 +84,7 @@ export function workbuddyLaunchArgs (systemPromptFile?: string): string[] {
 
 /** Resolve the user's own WorkBuddy Code CLI (`codebuddy` / `cbc`); never invoke an arbitrary shell or read credentials. */
 export function resolveWorkBuddyExecutable (configured = '', context: ExecutableContext = {}): string {
-  const windows = (context.platform || process.platform) === 'win32'
-  const paths = context.paths || (windows ? path.win32 : path.posix)
-  const env = context.env || process.env
-  const home = context.home || (windows ? environmentValue(env, 'USERPROFILE', true) : undefined) || os.homedir()
-  const cwd = context.cwd || process.cwd()
-  let raw = normalizeExecutable(configured)
-  if (/^~[/\\]/.test(raw)) raw = paths.join(home, raw.slice(2))
-  const explicit = !!raw && (paths.isAbsolute(raw) || /[/\\]/.test(raw) || (windows && /^[a-z]:/i.test(raw)))
-  if (explicit) {
-    const candidate = paths.resolve(cwd, raw)
-    try { executableFile(candidate, context); return candidate } catch {
-      throw new Error('找不到 WorkBuddy CLI（codebuddy / cbc）；请检查自定义可执行文件路径，或在 Settings → AI Tools → WorkBuddy 中留空以自动查找。')
-    }
-  }
-  const automatic = !raw || raw === 'codebuddy' || raw === 'cbc'
-  const commands = !raw ? ['codebuddy', 'cbc'] : [raw]
-  const pathDirs = (environmentValue(env, 'PATH', windows) || '')
-    .split(windows ? ';' : ':')
-    .map(entry => normalizeExecutable(entry))
-    .filter(Boolean)
-  const fallbackDirs: string[] = []
-  if (automatic) {
-    if (windows) {
-      const localAppData = environmentValue(env, 'LOCALAPPDATA', true) || paths.join(home, 'AppData', 'Local')
-      const appData = environmentValue(env, 'APPDATA', true) || paths.join(home, 'AppData', 'Roaming')
-      fallbackDirs.push(paths.join(localAppData, 'codebuddy', 'bin'), paths.join(appData, 'npm'))
-    } else {
-      fallbackDirs.push(
-        paths.join(home, '.local', 'bin'),
-        '/opt/homebrew/bin',
-        '/usr/local/bin',
-        paths.join(home, '.npm-global', 'bin'),
-      )
-    }
-  }
-  const seenDirs = new Set<string>()
-  const uniqueDirs = (dirs: string[]): string[] => dirs.filter(dir => {
-    const resolved = paths.resolve(cwd, dir)
-    const key = windows ? resolved.toLowerCase() : resolved
-    if (seenDirs.has(key)) return false
-    seenDirs.add(key)
-    return true
-  })
-  const searchDirs = [...uniqueDirs(pathDirs), ...uniqueDirs(fallbackDirs)]
-  for (const directory of searchDirs) {
-    for (const command of commands) {
-      const extensions = windows && !paths.extname(command) ? ['.exe', '.cmd', '.bat', '.com'] : ['']
-      for (const extension of extensions) {
-        const candidate = paths.resolve(cwd, directory, command + extension)
-        try { executableFile(candidate, context); return candidate } catch { /* Try the next installation. */ }
-      }
-    }
-  }
-  throw new Error('找不到 WorkBuddy CLI（codebuddy / cbc）；请先安装官方 CLI，或在 Settings → AI Tools → WorkBuddy 中填写有效的可执行文件路径。')
+  return resolveAcpExecutable('WorkBuddy', ['codebuddy', 'cbc'], configured, context)
 }
 
 export class WorkBuddyAcpClient extends AcpClient {
@@ -185,77 +131,21 @@ export async function startWorkBuddyClient (options: WorkBuddyClientStartOptions
   const resolve = options.resolveExecutable || resolveWorkBuddyExecutable
   const makeClient = options.createClient || (clientOptions => new WorkBuddyAcpClient(clientOptions))
   const platform = options.platform || process.platform
-  let retriedSpawn = false
-
-  for (;;) {
-    if (options.signal?.aborted) throw new Error('请求已停止')
-    const executable = resolve(options.configured, { cwd: options.cwd, platform })
-    const client = makeClient({
+  return startLocalAcp(
+    () => resolve(options.configured, { cwd: options.cwd, platform }),
+    executable => makeClient({
       executable,
       cwd: options.cwd,
       systemPromptFile: options.systemPromptFile,
       onNotification: options.onNotification,
       onPermissionRequest: options.onPermissionRequest,
-    })
-    const abort = () => { void client.close() }
-    options.signal?.addEventListener('abort', abort, { once: true })
-    if (options.signal?.aborted) abort()
-    try {
-      const info = await client.initialize()
-      if (options.signal?.aborted) {
-        await client.close()
-        throw new Error('请求已停止')
-      }
-      return { executable, client, info }
-    } catch (error: any) {
-      await client.close()
-      if (options.signal?.aborted) throw new Error('请求已停止')
-      if (!retriedSpawn && !client.spawned && error?.code === 'ENOENT' && isDefaultWorkBuddySelector(options.configured)) {
-        retriedSpawn = true
-        continue
-      }
-      throw classifyWorkBuddyError(error)
-    } finally {
-      options.signal?.removeEventListener('abort', abort)
-    }
-  }
+    }),
+    isDefaultWorkBuddySelector(options.configured), options.signal,
+  ).catch(error => { throw classifyWorkBuddyError(error) })
 }
 
-/** Validate and apply explicit model / thought_level strictly against ACP-advertised selectors. */
 export async function applyWorkBuddyModel (client: WorkBuddyAcpClient, sessionId: string, session: AcpSessionResult, model: string, effort: string): Promise<AcpSessionResult> {
-  if (!model && !effort) return session
-  const selector = acpSelectOption(session, 'model')
-  let expectedModel = selector?.currentValue || ''
-  if (selector) {
-    if (model && model !== expectedModel) {
-      const options = acpSelectValues(selector)
-      if (!options.some(option => option.value === model)) throw new Error(`WorkBuddy CLI 无法选择模型：${model}`)
-      session = await client.request('session/set_config_option', { sessionId, configId: selector.id, value: model }, 15000)
-      if (acpSelectOption(session, 'model')?.currentValue !== model) throw new Error(`WorkBuddy CLI 无法选择模型：${model}`)
-      expectedModel = model
-    }
-  } else if (model) {
-    const legacy = session?.models
-    if (!legacy) throw new Error(`WorkBuddy CLI 未提供模型选择能力，无法选择模型：${model}`)
-    const available = Array.isArray(legacy.availableModels) ? legacy.availableModels : []
-    if (model !== legacy.currentModelId) {
-      if (!available.some(option => option.modelId === model)) throw new Error(`WorkBuddy CLI 无法选择模型：${model}`)
-      await client.request('session/set_model', { sessionId, modelId: model }, 15000)
-    }
-  }
-  if (effort) {
-    const thinking = acpSelectOption(session, 'thought_level')
-    if (!thinking) throw new Error(`WorkBuddy CLI 不支持推理强度设置：${effort}`)
-    if (thinking.currentValue !== effort) {
-      if (!acpSelectValues(thinking).some(level => level.value === effort)) throw new Error(`WorkBuddy CLI 不支持此推理强度：${effort}`)
-      const updated = await client.request('session/set_config_option', { sessionId, configId: thinking.id, value: effort }, 15000)
-      if (acpSelectOption(updated, 'thought_level')?.currentValue !== effort) throw new Error(`WorkBuddy CLI 不支持此推理强度：${effort}`)
-      const afterModel = acpSelectOption(updated, 'model')
-      if (selector && afterModel && afterModel.currentValue !== expectedModel) throw new Error(`WorkBuddy CLI 无法选择模型：${expectedModel}`)
-      session = updated
-    }
-  }
-  return session
+  return applyAcpModel('WorkBuddy', client, sessionId, session, model, effort)
 }
 
 export async function inspectWorkBuddy (

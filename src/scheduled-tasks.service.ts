@@ -11,6 +11,7 @@ import { TabbyTabToolsService } from './tab-tools'
 import { redactMemory } from './task-memory'
 import type { CodexModel } from './codex.service'
 import type { TaskModelCheck } from './model-probe'
+import { GROK_ID } from './grok-profile'
 import { WORKBUDDY_ID } from './workbuddy-profile'
 
 class ProbeBudgetExceeded extends Error {}
@@ -67,8 +68,9 @@ export class ScheduledTasksService implements OnDestroy {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('定时任务工具参数必须是对象')
     if (args.modelCheck !== undefined) throw new Error('模型测试结果只能由插件实际测试生成')
     let result: any
-    if (name === 'scheduled_task_models') result = await this.availableModels(args.profileId ?? (profileId === WORKBUDDY_ID ? '' : profileId), settings)
+    if (name === 'scheduled_task_models') result = await this.availableModels(args.profileId ?? (profileId === WORKBUDDY_ID || profileId === GROK_ID ? '' : profileId), settings)
     else if (name === 'scheduled_task_create') {
+      if (profileId === GROK_ID && args.profileId === undefined) throw new Error('Grok 暂不支持定时任务，请明确选择定时任务的模型连接')
       if (profileId === WORKBUDDY_ID && args.profileId === undefined) throw new Error('WorkBuddy 暂不支持定时任务，请明确选择定时任务的模型连接')
       const overriding = ['profileId', 'model', 'reasoningEffort', 'selectionReason'].some(key => args[key] !== undefined)
       if (overriding) {
@@ -128,7 +130,7 @@ export class ScheduledTasksService implements OnDestroy {
   }
   private supportedDefaultConnection () {
     const connections = this.agents.modelConnections()
-    const defaultId = this.agents.defaultProfileId === WORKBUDDY_ID ? '' : this.agents.defaultProfileId
+    const defaultId = [WORKBUDDY_ID, GROK_ID].includes(this.agents.defaultProfileId) ? '' : this.agents.defaultProfileId
     return connections.find(c => c.profileId === defaultId)
   }
   private defaultModelChoice (): ModelChoice {

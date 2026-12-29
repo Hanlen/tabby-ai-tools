@@ -7,6 +7,8 @@ import type { ToolDefinition, ModelToolCall, ToolResult } from './api-provider'
 export async function createClaudeMcp (tools: ToolDefinition[], call: (tool: ModelToolCall) => Promise<ToolResult>, signal: AbortSignal) {
   const token = randomBytes(32).toString('hex')
   let queue = Promise.resolve()
+  let notifyListed: () => void
+  const listed = new Promise<void>(resolve => { notifyListed = resolve })
   const server = http.createServer(async (request, response) => {
     const send = (status: number, body?: any) => {
       if (response.destroyed) return
@@ -36,7 +38,7 @@ export async function createClaudeMcp (tools: ToolDefinition[], call: (tool: Mod
       const supported = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25']
       result({ protocolVersion: supported.includes(message.params?.protocolVersion) ? message.params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'tabby', version: '1.0.0' } })
     } else if (message.method === 'ping') result({})
-    else if (message.method === 'tools/list') result({ tools })
+    else if (message.method === 'tools/list') { result({ tools }); notifyListed() }
     else if (message.method === 'tools/call') {
       const definition = tools.find(tool => tool.name === message.params?.name)
       if (!definition) { error(-32602, '未知或当前策略禁止的工具'); return }
@@ -59,5 +61,5 @@ export async function createClaudeMcp (tools: ToolDefinition[], call: (tool: Mod
     await queue
   }
   const config = { mcpServers: { tabby: { type: 'http', url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`, headers: { Authorization: `Bearer ${token}` } } } }
-  return { config, close }
+  return { config, close, listed }
 }

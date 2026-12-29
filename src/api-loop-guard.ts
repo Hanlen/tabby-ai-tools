@@ -68,6 +68,7 @@ export class ApiToolLoopGuard {
     let result = parsed(output.result)
     if (call.name === 'read_tab' && args?.mode === 'delta' && result?.text === '' && result?.commandState !== 'prompt') { this.state.observations = []; return undefined }
     if (call.name === 'read_tab' && args?.mode !== 'delta' && typeof args?.tabId === 'string' && typeof result?.text === 'string') {
+      if (typeof result.tabId === 'string') args.tabId = result.tabId
       const current = result.text.replace(/\r\n/g, '\n').trimEnd()
       const previous = Object.prototype.hasOwnProperty.call(this.state.reads, args.tabId) ? this.state.reads[args.tabId] : undefined
       const delta = newOutput(previous, current)

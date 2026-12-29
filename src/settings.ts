@@ -27,6 +27,7 @@ import { inspectClaudeCode, resolveClaudeExecutable } from './claude-code-client
 import { COMPLEXITY_LABELS, defaultTaskRouting, nativeTaskRoute, readTaskRouting, TASK_COMPLEXITIES, TaskComplexity, TaskRouteTarget, TaskRoutingPolicy } from './task-routing'
 import { CLAUDE_CODE_ID } from './claude-code-profile'
 import { ANTIGRAVITY_ID } from './antigravity-profile'
+import { GROK_ID } from './grok-profile'
 import { WORKBUDDY_ID } from './workbuddy-profile'
 import { WorkBuddyLoginService } from './workbuddy-login.service'
 import { workBuddyReasoningOptions } from './workbuddy-client'
@@ -332,7 +333,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
   get instructionDraft (): { mode: AgentInstructions['mode']; text: string; path: string } {
     const key = this.instructionKey
     if (!this.instructionDrafts.has(key)) {
-      const value = key === '__default' ? this.settings.defaultInstructions : this.selectedProfile ? this.selectedProfile.instructions : this.claudeCodeSelected ? this.settings.claudeInstructions : this.settings.codexInstructions
+      const value = key === '__default' ? this.settings.defaultInstructions : this.selectedProfile ? this.selectedProfile.instructions : this.claudeCodeSelected ? this.settings.claudeInstructions : this.grokSelected ? this.settings.grokInstructions : this.settings.codexInstructions
       this.instructionDrafts.set(key, { mode: value?.mode || (key === '__default' ? 'none' : 'inherit'), text: value?.mode === 'inline' ? value.text : '', path: value?.mode === 'file' ? value.path : '' })
     }
     return this.instructionDrafts.get(key)!
@@ -378,7 +379,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
     const key = this.instructionKey, value = this.instructionValue()
     try { validateInstructions(value) } catch (error: any) { this.instructionNotice = error.message; return }
     if (key !== '__default' && this.selectedProfile) { this.selectedProfile.instructions = value; await this.saveDraft(this.selectedProfile); this.instructionNotice = this.draftNotice; return }
-    const field = key === '__default' ? 'defaultInstructions' : key === 'claude-code' ? 'claudeInstructions' : 'codexInstructions'
+    const field = key === '__default' ? 'defaultInstructions' : key === 'claude-code' ? 'claudeInstructions' : key === GROK_ID ? 'grokInstructions' : 'codexInstructions'
     const previous = this.settings[field]
     this.instructionSaving = true
     this.settings[field] = value
@@ -505,6 +506,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
   get profiles (): ApiProfile[] { const saved = this.settings.apiProfiles || []; return [...saved, ...[...this.drafts.values()].filter(p => !saved.some(s => s.id === p.id))] }
   get claudeCodeSelected (): boolean { return this.selectedProfileId === CLAUDE_CODE_ID }
   get antigravitySelected (): boolean { return this.selectedProfileId === ANTIGRAVITY_ID }
+  get grokSelected (): boolean { return this.selectedProfileId === GROK_ID }
   get workbuddySelected (): boolean { return this.selectedProfileId === WORKBUDDY_ID }
   workBuddyLoginOpening = false
   workBuddyLoginError = ''
@@ -585,7 +587,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
       migrated = true
     }
     if (migrated) this.save()
-    this.selectedProfileId = this.settings.defaultProfileId === CLAUDE_CODE_ID || this.settings.defaultProfileId === ANTIGRAVITY_ID || this.settings.defaultProfileId === WORKBUDDY_ID
+    this.selectedProfileId = this.settings.defaultProfileId === CLAUDE_CODE_ID || this.settings.defaultProfileId === ANTIGRAVITY_ID || this.settings.defaultProfileId === GROK_ID || this.settings.defaultProfileId === WORKBUDDY_ID
       ? this.settings.defaultProfileId
       : this.profiles.find(profile => profile.id === this.settings.defaultProfileId)?.id || this.profiles[0]?.id || ''
     this.scheduleSubscription = this.schedules?.changes$.subscribe(data => this.zone.run(() => {
@@ -746,7 +748,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
   }
   trackProfile (_index: number, profile: ApiProfile): string { return profile.id }
   setDefault (id: string): void {
-    if (id && id !== CLAUDE_CODE_ID && id !== ANTIGRAVITY_ID && id !== WORKBUDDY_ID && !this.persistedProfiles.some(p => p.id === id)) return
+    if (id && id !== CLAUDE_CODE_ID && id !== ANTIGRAVITY_ID && id !== GROK_ID && id !== WORKBUDDY_ID && !this.persistedProfiles.some(p => p.id === id)) return
     this.settings.defaultProfileId = id
     this.save()
   }

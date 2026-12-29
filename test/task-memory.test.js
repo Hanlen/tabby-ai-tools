@@ -47,6 +47,16 @@ async function archive (memory, text, cwd, owner = 'thread') {
   return memory.finish(owner, token, 'completed', 'complete', '构建完成，已检查结果')
 }
 
+test('workflow observations follow the pane returned by a positional read', async t => {
+  const { memory } = await fixture(t)
+  const token = await begin(memory)
+  memory.record('thread', token, 'read_tab', { tabId: 'tab2' }, { tabId: 'pane-a', server: localServer, text: 'first target' })
+  memory.record('thread', token, 'read_tab', { tabId: 'tab2' }, { tabId: 'pane-b', server: localServer, text: 'after reorder' })
+  assert.equal(memory.runtime('thread', token, 'pane-a').observation.value.text, 'first target')
+  assert.equal(memory.runtime('thread', token, 'pane-b').observation.value.text, 'after reorder')
+  assert.equal(memory.runtime('thread', token, 'tab2').observation, undefined)
+})
+
 test('completed terminal workflows survive restart and reuse only one matching workflow from the same workspace', async t => {
   const { store, memory, root } = await fixture(t)
   const workflow = await archive(memory, '构建前端项目并检查结果', '/project')

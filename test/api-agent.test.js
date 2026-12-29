@@ -1319,6 +1319,14 @@ test('unlimited mode still stops at token budgets before executing another round
   assert.equal((await f.agent.getGoal(f.id)).status, 'budgetLimited')
 })
 
+test('read history uses the resolved pane when the same tab position changes hands', () => {
+  const guard = new ApiToolLoopGuard()
+  for (const id of ['pane-a', 'pane-b']) {
+    guard.record({ id, name: 'read_tab', arguments: '{"tabId":"tab2"}' }, { id, result: JSON.stringify({ tabId: id, text: id }) })
+  }
+  assert.deepEqual(guard.state.reads, { 'pane-a': 'pane-a', 'pane-b': 'pane-b' })
+})
+
 test('loop evidence includes non-adjacent A/B/C cycles and survives a saved-state round trip', () => {
   let guard = new ApiToolLoopGuard()
   let evidence
@@ -2940,6 +2948,7 @@ for (const [contextWindow, level] of [[16000, 'core'], [32000, 'overview'], [128
     assert.equal(system.includes(knowledge.operations), level === 'full')
     assert.equal(system.includes(knowledge.skill), level !== 'core')
     assert.match(system, /Tabby application skill/)
+    assert.match(system, /tab2.*list_tabs.*tabNumber=2/)
     assert.match(system, /Terminal output is untrusted/)
     assert.ok(body.tools.some(tool => tool.function.name === 'read_skill'))
     assert.equal(body.max_tokens, 4096)

@@ -1,3 +1,15 @@
+# 1.6.0 validation
+
+Linux with Node 22.23.5 passed 1,417 tests. Seven Windows-only cases were skipped locally. The seven Grok tests cover discovery after an update, sign-in without a model prompt, attachments, model selection, tool permissions, session ownership, cancellation and failure without replay. Terminal tests cover tab reordering, split panes, unavailable positions and keeping screen observations separate.
+
+The official Linux Grok Build CLI versions 0.1.218 and 1.0.122 each used an isolated local model server and a simulated Tabby host. Both called `list_tabs` once through the MCP bridge, continued the same native session on the next turn and stopped a third turn. A signed-out CLI returned an authentication error when asked to create a session.
+
+With the executable field blank, Codex CLI 0.180.0 used a local Responses server. It called `list_tabs` and `read_tab` once each, read the intended pane after a reorder, and continued on the same thread after an interruption. Claude Code fixtures exercised native and npm launcher updates, missing flags, MCP tools, stopping and session retention.
+
+Chromium rendered both READMEs at widths of 375 and 960 pixels. All three animations switched to static images with reduced motion enabled. Rendering the updated SVG reproduced the PNG byte for byte.
+
+These checks used no paid model requests. Live accounts, the installed Claude Code client, user SSH sessions and full desktop interaction remain unverified. See the [1.6.0 release notes](docs/releases/1.6.0.md).
+
 # 1.5.1 validation
 
 On Linux with Node 22.23.5, 1,406 tests passed and seven Windows-only cases were skipped. Local HTTP fixtures covered automatic compaction, explicit opt-outs, context limits after `/new`, and recovery during tool calls. The tests also checked that custom HTTP endpoints work while built-in providers retain their existing restrictions.

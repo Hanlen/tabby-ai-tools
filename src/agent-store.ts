@@ -43,6 +43,7 @@ export interface ApiSession {
   nativeContextUsage?: ModelContextUsage
   claudeSession?: { id: string; messageCount: number }
   antigravitySession?: { id: string; messageCount: number }
+  grokSession?: { id: string; messageCount: number }
   workbuddySession?: { id: string; messageCount: number }
   piSession?: { file: string; messageCount: number }
   piRouted?: boolean

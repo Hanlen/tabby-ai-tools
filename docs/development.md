@@ -28,6 +28,14 @@ API 读取 `service_tiers`、`serviceTiers`、`supported_service_tiers` 和 `sup
 
 Antigravity 的 Goal 续跑回归覆盖 `mcp(tabby/TOOL)` 和既有权限名称、缺少 `allow_once` 后立即结束、连续两次无工具进展时结束，以及当前会话的 ACP 工具成功后继续。夹具分别核验提示发送次数、目标状态、原生会话 ID 与续接时的历史去重。 [ACP Tool Calls](https://agentclientprotocol.com/protocol/v1/tool-calls)
 
+## Grok Build（ACP）
+
+`src/grok-client.ts` 和 `src/grok-agent.ts` 通过 [Grok 官方 ACP 模式](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) 接入。CLI 支持共享 leader 和 WebSocket 服务，但已有服务的会话归属、审批路由和停止范围无法由本端独立确认。使用 `grok agent --no-leader stdio`，复用官方登录及配置。连接建立临时 ACP 会话以检查登录并读取模型，无推理请求。通用 CLI 发现、仅启动前 ENOENT 重查和模型配置见 `src/acp-local.ts`。
+
+新建或恢复回合时通过 `_meta.agentProfile` 限定原生工具为 `search_tool` 和 `use_tool`，核对生效工具集和本轮回环 MCP 的 `tools/list`。只为当前会话已暴露的 `tabby__工具名` 选择一次性许可。0.1.218 只提供结构化 UseTool 输入，1.0.122 另有工具来源和发起会话。Tabby 对写操作继续独立审批。CLI 本机设置仍生效，不能将其视为系统沙箱。
+
+`test/grok.test.js` 覆盖发现、无推理认证检查、模型和推理强度、历史归属、续接、附件、审批、取消、重连及默认连接。真实 CLI 回归应使用隔离目录和本地模型端点，分别验证版本、模型、MCP 工具往返和中断。账号授权及桌面实机需另行验证。
+
 ## WorkBuddy Code CLI（ACP）
 
 WorkBuddy 复用 `AcpClient` 与 `ApiAgent`，通过独立的 `codebuddy --acp` 进程接入。每次启动重新解析配置的命令；默认发现路径只在进程明确以 `ENOENT` 启动失败时重查一次。连接执行 `initialize` 和空工具的 `session/new` 取得模型目录。RPC 错误 `-32000` 且 `data.category=auth` 时提示使用官方 CLI 登录。
@@ -67,6 +75,8 @@ Claude 的 connect、设置检查、模型探针和认证恢复不再读取或�
 Markdown 解析器与高亮器随 webpack 主包打包，仅为构建依赖，不给终端用户增加 Node.js 或安装脚本要求；升级解析器或相关依赖时同步 [第三方声明](markdown-third-party-notices.md)。使用 `node --test test/markdown.test.js test/chat-scroll.test.js test/i18n.test.js` 验证解析、流式片段、安全边界、复制、销毁与语言切换。浏览器检查应覆盖 Angular 实际清理和样式、320／480／800 px、深浅主题、嵌套代码复制、宽表格／代码滚动、历史恢复和暂停／恢复自动跟随。真实桌面和跨平台结果需另行记录。
 
 ### 对话与终端输出
+
+`list_tabs` 先按 `AppService.tabs` 的顺序从 1 分配 `tabNumber`，再展开分屏并过滤受保护的窗格。分屏的 `paneNumber` 和 `paneCount` 来自该组的原始布局。读取或选择单窗格标签时，`tab2` 会在进入异步操作前解析为窗格 ID。写入、工作流观察和后续检查都使用这个 ID。用户再次按位置指定标签时重新查表。
 
 侧栏的活动回合为 `read_tab` 提供按次绑定。工具根据 tabId 固定窗格、会话、配置与输出流，在异步读屏后复核回合和目标。自动绑定保留原焦点和手动摘要来源，后台日志沿用默认窗格及任务控制期间的范围。外部 MCP 授权独立。
 

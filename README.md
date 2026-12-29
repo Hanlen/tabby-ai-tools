@@ -62,7 +62,7 @@ Open an SSH tab in Tabby, then open **AI Tools**. Send a request like this, usin
 
 ## Features
 
-- **Run commands in local and SSH terminals.** Work in one tab or across multiple tabs and split panes. The sidebar automatically reads the requested pane on demand. With tmux enabled, it can start tmux on the destination host after a manual SSH login. With tmux off, the task keeps control between commands and clears unsent text at recognized shell prompts before submitting a new command. [Terminal output](docs/guide.md#终端输出与远程环境)
+- **Run commands in local and SSH terminals.** Work in one tab or across multiple tabs and split panes. Use `tab2` for the second tab in the current window. Split panes share one position. The sidebar reads the requested pane on demand. With tmux enabled, it can start tmux on the destination host after a manual SSH login. With tmux off, the task keeps control between commands and clears unsent text at recognized shell prompts before submitting a new command. [Terminal output](docs/guide.md#终端输出与远程环境)
 - **Interact with running programs.** Name the tab to send text, Enter or navigation keys directly to a running program, including Codex reached by typing `ssh` in a local terminal. A blue robot pulses in the tab header while AI controls terminal input and disappears on release. Choose read-only access or an approval policy, stop the AI turn, or release terminal input. [Terminal controls](docs/guide.md#标签访问与终端控制)
 - **Transfer files using a connected SSH session.** Paste or drag files and screenshots into the sidebar to upload them, or ask the assistant to download a remote file. The target tab shows progress, and the plugin verifies the transfer with SHA-256. [File transfers](docs/attachments.md)
 - **Send screenshots and files to a model.** Paste or drop a file into the composer. Supported attachments are selected for sending by default. Sent images move from the composer to their message and can be opened from conversation history. File support depends on the active connection and model. [Model attachments](docs/attachments.md#send-attachments-to-the-sidebar-model)
@@ -79,7 +79,7 @@ Open an SSH tab in Tabby, then open **AI Tools**. Send a request like this, usin
 
 ## Model connections
 
-Switch connections in the sidebar. A successful switch is saved as your default connection for the next launch. Open the model and Thinking selector or type `/model`. Click a model to keep your saved Thinking level. Hover over a model to see its levels, then click a level to apply both together. If a WorkBuddy model cannot use your saved level, choose a level it supports or Provider default before switching.
+Switch connections in the sidebar. A successful switch is saved as your default connection for the next launch. Open the model and Thinking selector or type `/model`. Click a model to keep your saved Thinking level. Hover over a model to see its levels, then click a level to apply both together. If a Grok or WorkBuddy model cannot use your saved level, choose a level it supports or Provider default before switching.
 
 When the sidebar is idle, type `/fast` to toggle faster generation on a supported model. Use `/fast on`, `/fast off`, or `/fast status` for explicit control. The choice applies to the current conversation and model. Depending on the provider, Fast requests a higher service tier, a matching high-speed variant, or faster routing. It may cost more. [Supported connections](docs/guide.md#fast-提速)
 
@@ -88,6 +88,7 @@ When the sidebar is idle, type `/fast` to toggle faster generation on a supporte
 | **ChatGPT via Codex CLI** | Install Codex CLI, run `codex login`, and complete browser sign-in with a ChatGPT account that has Codex access. Select **Codex (local login)**. In **CLI session storage**, select **Tabby sessions with system Codex login** to reuse that login with a separate Tabby conversation list, or generate the login command for a private space. [Codex sign-in](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT plan access](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code local login** | Install Claude Code. Choose **Tabby sessions with system Claude Code login** to reuse your local login, or generate the official login command for a private space. Save the space and reconnect when idle. [Claude Code setup](docs/claude-code.md) |
 | **Antigravity local login** | Install Google’s Antigravity CLI, run `agy acp --login` locally, and select **Antigravity (local login)**. Leave the CLI path, model, and reasoning blank for automatic discovery and CLI defaults. [Antigravity setup](docs/antigravity.md) |
+| **Grok local login** | Install [Grok Build](https://x.ai/cli), run `grok login` in a local terminal, then select **Grok (local login)**. Leave the model and reasoning level blank to use CLI defaults. [Grok setup and limits](docs/grok.md) |
 | **WorkBuddy local login** | Install WorkBuddy Code CLI (`codebuddy` / `cbc`) and select **WorkBuddy (local login)**. If prompted, sign in through the official CLI in the terminal opened by Tabby, then select **Check login and reconnect**. Use a supported connection for scheduled tasks. [WorkBuddy setup](docs/workbuddy.md) |
 | **OpenAI, DeepSeek, GLM, or Claude API** | Add the provider in AI Tools and enter its API key and model ID. |
 | **Kimi, Alibaba Cloud Coding Plan, or a custom endpoint** | Choose a provider preset or configure an endpoint and model. Custom endpoints support HTTPS and HTTP. Use HTTP only on trusted networks. [Coding plans](docs/coding-plans.md) · [Pi and custom connections](docs/pi.md) |
@@ -95,6 +96,8 @@ When the sidebar is idle, type `/fast` to toggle faster generation on a supporte
 On Windows, the default Codex connection checks locally installed CLI versions in the background and switches to a newer working version when idle. Open **Status → Codex CLI discovery** for the running version and candidate probe results. [Windows CLI discovery](docs/guide.md#codex-cli-发现与更新)
 
 With the Codex or Claude Code shared-login option, the sidebar lists conversations from the selected Tabby space. Native transcripts can also appear in the original CLI's history. [Session spaces](docs/instructions-sessions.md)
+
+**New in 1.6.0.** Run `grok login` locally and select **Grok (local login)** to use Grok Build in the sidebar. You can also ask any sidebar connection to read `tab2`, the second tab in this window. If it has multiple panes, choose a pane before continuing. [1.6.0 release notes](docs/releases/1.6.0.md)
 
 **New in 1.5.1.** Open a finished reply in a floating reader and keep it visible while you work. API and Pi tasks now compact context automatically by default. With tmux off, the agent keeps control of the terminal between commands in the same task. [1.5.1 release notes](docs/releases/1.5.1.md)
 
@@ -110,7 +113,7 @@ With the Codex or Claude Code shared-login option, the sidebar lists conversatio
 
 In 1.3.1, WorkBuddy gained local CLI sign-in, shared Codex and Claude Code logins gained separate Tabby conversation lists, and AI-submitted commands became visible in their target pane. [1.3.1 release notes](docs/releases/1.3.1.md)
 
-[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.5.1) · [Development](docs/development.md)
+[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.6.0) · [Development](docs/development.md)
 
 ## License
 

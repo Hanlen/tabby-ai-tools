@@ -33,6 +33,11 @@ export interface AgentSettings {
   antigravityModel?: string
   antigravityReasoningEffort?: string
   antigravityThreads?: Record<string, string>
+  grokExecutable?: string
+  grokModel?: string
+  grokReasoningEffort?: string
+  grokThreads?: Record<string, string>
+  grokInstructions?: AgentInstructions
   workbuddyExecutable?: string
   workbuddyModel?: string
   workbuddyReasoningEffort?: string
@@ -70,6 +75,10 @@ export class CodexConfigProvider extends ConfigProvider {
       antigravityModel: '',
       antigravityReasoningEffort: '',
       antigravityThreads: { __nonStructural: true } as unknown as NonNullable<AgentSettings['antigravityThreads']>,
+      grokExecutable: '',
+      grokModel: '',
+      grokReasoningEffort: '',
+      grokThreads: { __nonStructural: true } as unknown as NonNullable<AgentSettings['grokThreads']>,
       workbuddyExecutable: '',
       workbuddyModel: '',
       workbuddyReasoningEffort: '',
@@ -98,6 +107,7 @@ export class CodexConfigProvider extends ConfigProvider {
       defaultInstructions: { mode: 'none', __nonStructural: true },
       codexInstructions: { mode: 'inherit', __nonStructural: true },
       claudeInstructions: { mode: 'inherit', __nonStructural: true },
+      grokInstructions: { mode: 'inherit', __nonStructural: true },
       cliSessionSpaces: { __nonStructural: true } as unknown as NonNullable<AgentSettings['cliSessionSpaces']>,
       codexSystemLoginSpace: '',
       claudeSystemLoginSpace: '',

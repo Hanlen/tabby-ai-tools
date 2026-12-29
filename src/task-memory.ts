@@ -474,11 +474,13 @@ export class TaskMemory {
     run.serial++
     if (name === 'read_tab' && typeof result?.text === 'string') {
       run.reads++
-      const previous = run.targets[args.tabId]
+      // A positional read can return a different, stable ID for the observed pane.
+      const tabId = result.tabId ?? args.tabId
+      const previous = run.targets[tabId]
       const server = cleanTarget(result.server)
-      run.targets[args.tabId] = { title: redactMemory(result.title || previous?.title || '', 100), server: previous?.bound ? previous.server : server || previous?.server, bound: previous?.bound }
+      run.targets[tabId] = { title: redactMemory(result.title || previous?.title || '', 100), server: previous?.bound ? previous.server : server || previous?.server, bound: previous?.bound }
       const value: WorkflowObservation = { text: result.text, commandState: result.commandState, runningProcesses: result.runningProcesses, controlledByAI: result.controlledByAI, interaction: result.interaction }
-      run.observations[args.tabId] = { serial: run.serial, running: result.commandState === 'running' || result.commandState !== 'prompt' && !!result.runningProcesses?.length, fingerprint: observationFingerprint(value), value }
+      run.observations[tabId] = { serial: run.serial, running: result.commandState === 'running' || result.commandState !== 'prompt' && !!result.runningProcesses?.length, fingerprint: observationFingerprint(value), value }
       return
     }
     if (['send_input', 'send_keys', 'attach_process'].includes(name)) run.inFlight = false

@@ -156,7 +156,6 @@ export class TabbyTabToolsService implements OnDestroy {
   private lastInput = new WeakMap<BaseTerminalTabComponent<any>, { editingPrompt: boolean; editRow?: number }>()
   private completionWatchers = new Map<BaseTerminalTabComponent<any>, Subscription>()
   private ids = new WeakMap<BaseTabComponent, string>()
-  private nextId = 0
   private controlIds = new WeakMap<Element, string>()
   private nextControlId = 0
   private windowControls = new Map<string, { element: Element; root: Element }>()
@@ -194,14 +193,29 @@ export class TabbyTabToolsService implements OnDestroy {
     }))
   }
 
+  private tabEntries () {
+    // Number headers before expanding splits or hiding panes that tools cannot access.
+    return this.app.tabs.flatMap((header, index) => {
+      const panes = header instanceof SplitTabComponent ? header.getAllTabs() : [header]
+      return panes.map((tab, pane) => ({ tab, tabNumber: index + 1, paneNumber: pane + 1, paneCount: panes.length }))
+    }).filter(({ tab }) => !isWorkBuddyLoginTerminal(tab) && !('taskScreen' in tab))
+  }
+
   private allTabs (): BaseTabComponent[] {
-    return this.app.tabs.flatMap(tab => tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab]).filter(tab => !isWorkBuddyLoginTerminal(tab) && !('taskScreen' in tab))
+    return this.tabEntries().map(entry => entry.tab)
   }
 
   private id (tab: BaseTabComponent): string {
     let id = this.ids.get(tab)
-    if (!id) { id = `tab-${++this.nextId}`; this.ids.set(tab, id) }
+    if (!id) { id = `pane-${randomBytes(8).toString('hex')}`; this.ids.set(tab, id) }
     return id
+  }
+
+  private paneAt (tabNumber: number): string {
+    const entry = this.tabEntries().find(item => item.tabNumber === tabNumber)
+    if (!entry) throw new Error(`Tab position ${tabNumber} is unavailable. Check tabNumber in list_tabs. Do not substitute another tab.`)
+    if (entry.paneCount > 1) throw new Error(`Tab ${tabNumber} is split. Use list_tabs to identify the requested pane by id or ask which pane.`)
+    return this.id(entry.tab)
   }
 
   private refresh (): void {
@@ -1409,8 +1423,8 @@ export class TabbyTabToolsService implements OnDestroy {
       }
       throw new Error('Unknown attachment operation')
     }
-    if (name === 'list_tabs') return this.allTabs().map(tab => ({
-      id: this.id(tab), title: tab.title, type: tab instanceof BaseTerminalTabComponent ? 'terminal' : 'other',
+    if (name === 'list_tabs') return this.tabEntries().map(({ tab, tabNumber, paneNumber, paneCount }) => ({
+      tabNumber, paneNumber, paneCount, id: this.id(tab), title: tab.title, type: tab instanceof BaseTerminalTabComponent ? 'terminal' : 'other',
       active: tab === this.app.activeTab || (tab.topmostParent === this.app.activeTab && this.app.activeTab instanceof SplitTabComponent && this.app.activeTab.getFocusedTab() === tab),
       terminalOpen: tab instanceof BaseTerminalTabComponent ? !!tab.session?.open : undefined,
       profileType: tab instanceof BaseTerminalTabComponent ? tab.profile?.type : undefined,
@@ -1445,6 +1459,12 @@ export class TabbyTabToolsService implements OnDestroy {
       return this.capabilities.call(name, args || {}, args?.tabId ? this.find(args.tabId) : undefined, checkStopped)
     }
     if (!args || typeof args.tabId !== 'string') throw new Error('tabId is required')
+    // Resolve once before any await. Writes and subsequent checks require a stable pane ID.
+    const position = /^tab\s*(\d+)$/i.exec(args.tabId.trim())
+    if (position) {
+      if (name !== 'read_tab' && name !== 'select_tab') throw new Error('Use the exact pane id from list_tabs or read_tab for this operation. Tab positions can change.')
+      args = { ...args, tabId: this.paneAt(Number(position[1])) }
+    }
     const tab = this.find(args.tabId)
     const direct = tab instanceof BaseTerminalTabComponent && this.controlled.get(tab)?.directTarget
     if (name === 'send_input' || name === 'send_keys') {

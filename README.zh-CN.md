@@ -62,7 +62,7 @@
 
 ## 主要功能
 
-- **操作本地和 SSH 终端。** 可以使用单个终端，也可以跨多个标签页或分屏协作。侧栏按需自动绑定并读取指定窗格。勾选 tmux 时，手动 SSH 登录后可通过原窗格在目标机上启动 tmux。关闭 tmux 时，同一任务在命令之间保持输入锁，提交新命令前会清除可识别的 Shell 提示符后尚未发送的文字。 [终端输出](docs/guide.md#终端输出与远程环境)
+- **操作本地和 SSH 终端。** 可以使用单个终端，也可以跨多个标签页或分屏协作。直接说 `tab2` 即可指定当前窗口的第二个标签页，分屏只算一个标签。侧栏按需自动绑定并读取指定窗格。勾选 tmux 时，手动 SSH 登录后可通过原窗格在目标机上启动 tmux。关闭 tmux 时，同一任务在命令之间保持输入锁，提交新命令前会清除可识别的 Shell 提示符后尚未发送的文字。 [终端输出](docs/guide.md#终端输出与远程环境)
 - **与正在运行的程序交互。** 指定标签页后，可以向当前程序直接发送文本、回车和方向键，也支持在本地终端手动 `ssh` 登录后启动的远程 Codex。AI 控制终端输入时，标签上的小机器人会缓慢闪蓝，释放后消失。可以设置只读或操作审批，点击「停止」中断 AI 回合，点击「释放」取回终端输入权。 [终端控制](docs/guide.md#标签访问与终端控制)
 - **通过已有 SSH 会话传文件。** 粘贴或拖入文件、截图后可让 AI 上传，也可以让它从远端下载文件。目标标签页显示进度，插件用 SHA-256 校验传输结果。 [文件传输](docs/attachments.md)
 - **把截图和文件发给模型。** 在侧栏输入区粘贴或拖入文件，支持的附件默认勾选随消息发送。图片发出后移到对应消息，可从会话历史点开查看。可发送的格式取决于当前连接和模型。 [模型附件](docs/attachments.md#send-attachments-to-the-sidebar-model)
@@ -79,7 +79,7 @@
 
 ## 模型连接
 
-在侧栏切换连接，切换成功后会保存为下次启动的默认连接。打开「模型与 Thinking」下拉框，或输入 `/model`。点击左栏模型会保留已保存的档位。悬停模型可在右栏查看可用档位，点击档位会同时应用该模型和档位。WorkBuddy 新模型若不支持原档位，请先选择它支持的档位或服务商默认。
+在侧栏切换连接，切换成功后会保存为下次启动的默认连接。打开「模型与 Thinking」下拉框，或输入 `/model`。点击左栏模型会保留已保存的档位。悬停模型可在右栏查看可用档位，点击档位会同时应用该模型和档位。Grok 或 WorkBuddy 新模型若不支持原档位，请先选择它支持的档位或服务商默认。
 
 侧栏空闲时，输入 `/fast` 切换当前模型的提速模式。也可用 `/fast on` 开启、`/fast off` 关闭、`/fast status` 查看状态。选择仅对当前会话和模型生效。插件按服务商能力申请优先处理、匹配高速版或选择更快的推理线路，可能增加额度消耗或费用。[支持范围](docs/guide.md#fast-提速)
 
@@ -88,6 +88,7 @@
 | **ChatGPT 账号 → Codex CLI** | 安装 Codex CLI，运行 `codex login`，在浏览器用有 Codex 权限的 ChatGPT 账号登录，然后选择 **Codex（本机登录）**。在 **CLI 会话存储** 中可选择 **Tabby 会话（复用系统 Codex 登录）**，沿用已有登录并单独管理 Tabby 会话列表，也可为独立空间生成登录命令。 [Codex 登录说明](https://learn.chatgpt.com/docs/auth#codex-cli) · [ChatGPT 套餐权益](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) |
 | **Claude Code 本机登录** | 安装 Claude Code。在 AI Tools 选择 **Tabby 会话（复用本机 Claude Code 登录）**，或为独立空间生成官方登录命令。保存空间后空闲重连。 [Claude Code 配置](docs/claude-code.md) |
 | **Antigravity 本机登录** | 安装 Google Antigravity CLI，在本机运行 `agy acp --login` 后选择 **Antigravity（本机登录）**。CLI 路径留空可自动查找，模型和推理强度留空则使用 CLI 默认值。 [Antigravity 配置](docs/antigravity.md) |
+| **Grok 本机登录** | 安装 [Grok Build](https://x.ai/cli)，在本机终端执行 `grok login`，然后选择 **Grok（本机登录）**。模型和推理强度留空时沿用 CLI 默认值。[Grok 使用说明](docs/guide.md#grok-本机连接) |
 | **WorkBuddy 本机登录** | 安装 WorkBuddy Code CLI（`codebuddy` / `cbc`）后选择 **WorkBuddy（本机登录）**。需要登录时，在 Tabby 打开的终端中使用官方 CLI 登录，然后点击 **检查登录并重连**。定时任务使用支持调度的连接。 [WorkBuddy 配置](docs/workbuddy.md) |
 | **OpenAI、DeepSeek、GLM、Claude API** | 在 AI Tools 添加对应供应商，填写 API Key 和模型 ID。 |
 | **Kimi、阿里云 Coding Plan 或自定义服务** | 选择供应商预设，或填写自定义服务地址和模型。自定义地址支持 HTTPS 和 HTTP，请仅在可信网络中使用 HTTP。 [Coding Plan 配置](docs/coding-plans.md) · [Pi 和自定义连接](docs/pi.md) |
@@ -95,6 +96,8 @@
 Windows 上的默认 Codex 连接会在后台复查本机已安装版本，确认新版可启动后在空闲时切换。打开**状态 → Codex CLI 探测**可查看当前运行版本、候选路径与探测结果。 [Windows CLI 发现](docs/guide.md#codex-cli-发现与更新)
 
 Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间的会话。原生对话也可能出现在对应 CLI 的历史记录里。 [会话空间](docs/instructions-sessions.md)
+
+**1.6.0 更新。** 在本机运行 `grok login`，选择 **Grok（本机登录）** 即可在侧栏使用 Grok Build。使用任一侧栏连接时，都可以说“读取 tab2”来指定当前窗口的第二个标签。若该标签有多个分屏，请先指定窗格。[1.6.0 版本说明](docs/releases/1.6.0.md)
 
 **1.5.1 更新。** 用浮窗阅读已完成的回复，切换终端时也能对照操作。API 和 Pi 任务默认自动压缩上下文并继续。关闭 tmux 后，同一任务在两条命令之间仍保留终端输入权。[1.5.1 版本说明](docs/releases/1.5.1.md)
 
@@ -110,7 +113,7 @@ Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间
 
 1.3.1 支持 WorkBuddy 本机 CLI 登录、用已有 Codex 或 Claude Code 登录管理独立的 Tabby 会话列表，以及在目标分屏查看 AI 提交的命令。 [1.3.1 版本说明](docs/releases/1.3.1.md)
 
-[界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.5.1) · [开发说明](docs/development.md)
+[界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.6.0) · [开发说明](docs/development.md)
 
 ## 许可证
 

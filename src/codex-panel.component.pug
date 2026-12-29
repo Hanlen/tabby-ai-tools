@@ -4,6 +4,7 @@
       i.fas.fa-exclamation-triangle(aria-hidden='true')
       |  {{t("{0} 认证失败", [authAgentLabel])}}
     p {{canGenerateClaudeLogin ? t("请在本地终端运行此空间的官方登录命令，完成后检查并重连。当前会话和输入会保留，任务不会自动重发。") : canSignInToPrivateCodex ? t("请登录 Codex 独立空间。若本机已有更新的同账号登录，也可以尝试恢复。") : canRecoverNativeAuth ? t("认证失败。可从本机原始 CLI 目录重新复制登录并重连。当前会话和输入会保留，任务不会自动重发。") : t("认证失败。请先在本机 CLI 重新登录，再重连。当前会话和输入会保留，任务不会自动重发。")}}
+    code(*ngIf='grokAuthWarning', dir='ltr') grok login
     p.codex-detail-error(*ngIf='authRecoveryError', role='alert') {{t(authRecoveryError)}}
     .codex-claude-login(*ngIf='canGenerateClaudeLogin && claudeLoginCommand')
       label
@@ -11,6 +12,7 @@
         textarea.form-control(readonly, rows='5', [value]='claudeLoginCommand', dir='ltr', spellcheck='false')
       button.btn.btn-outline-secondary(type='button', (click)='copyClaudeLoginCommand()') {{t("复制登录命令")}}
     .codex-auth-warning-actions
+      button.btn.btn-primary(type='button', *ngIf='grokAuthWarning', (click)='reconnectAfterCliLogin()', [disabled]='loading || busy || !!request || authRecovering') {{t("检查登录并重连")}}
       button.btn.btn-primary(type='button', *ngIf='canGenerateClaudeLogin', (click)='generateClaudeLoginCommand()', [disabled]='loading || busy || !!request || authRecovering') {{t("Generate login command")}}
       button.btn.btn-primary(type='button', *ngIf='canSignInToPrivateCodex', (click)='loginToPrivateCodex(true)', [disabled]='loading || busy || !!request || authRecovering') {{t("登录")}}
       button.btn.btn-outline-secondary(type='button', *ngIf='canRecoverNativeAuth', (click)='recoverAuthentication()', [disabled]='loading || busy || !!request || authRecovering') {{authRecovering && !codexLoginInProgress ? t("正在恢复登录…") : canGenerateClaudeLogin ? t("检查登录并重连") : t("重新复制登录并重连")}}
@@ -61,6 +63,7 @@
       select.codex-profile-select.form-control.form-control-sm([ngModel]='selectedConnectionId', (ngModelChange)='selectConnection($event)', [disabled]='!!connectionChangeNotice || modelSaving', [attr.aria-label]='t("选择 AI 连接")', [attr.title]='t("选择 AI 连接") + " · " + selectedConnectionLabel')
         option(value='') {{t("Codex（本机登录）")}}
         option(value='claude-code') {{t("Claude Code（本机登录）")}}
+        option(value='grok') {{t("Grok（本机登录）")}}
         option(value='antigravity') {{t("Antigravity（本机登录）")}}
         option(value='workbuddy') {{t("WorkBuddy（本机登录）")}}
         option(*ngFor='let profile of apiProfiles', [value]='profile.id') {{profile.name}} · {{profile.provider}}

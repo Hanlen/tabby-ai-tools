@@ -20,7 +20,7 @@ export interface ApiProfile {
   piConnection?: PiConnection
   id: string
   /** Local CLI engine; never send this profile to an HTTP API adapter. */
-  runtime?: 'claude-code' | 'antigravity' | 'workbuddy' | 'pi'
+  runtime?: 'claude-code' | 'antigravity' | 'grok' | 'workbuddy' | 'pi'
   /** External Node >=22.19 executable, never the Electron executable. */
   piNodeExecutable?: string
   autoCompact?: boolean
