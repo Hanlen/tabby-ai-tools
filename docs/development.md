@@ -353,6 +353,10 @@ Windows 默认 Codex 选版由 `codex-discovery.ts` 收集候选，`codex-versio
 
 `TabbyTabToolsService` 在 tmux 路由之前处理 `terminal_input`。实际窗格的快照绑定所有者、会话、输出流和连接。每次写入消耗一次快照，并通过原有的 `sendControlled` 发送。直接模式不使用进程枚举、SSH exec 或 Shell 集成，不向外部 MCP 增加权限。要检查原终端，使用 `read_tab(mode=terminal)`。普通快照在没有转到 tmux 任务时同样可用。读屏范围仍遵循侧栏绑定和任务输出边界。相关回归见 `test/tab-tools.test.js`。
 
+直接提交 Shell 命令时，`send_input` 需要 `mode=terminal_input`、`shellCommand=true` 和 `submit=true`。如果读屏后又有输出、检测到待编辑的文字或终端处于备用屏幕，先重新读屏确认状态。写入前由 `prefixShellCommand` 处理前导空格，括号粘贴的起始标记放在空格之前。命令预览保留这个空格。给运行中程序的回答用 `shellCommand=false`，跳过命令前缀处理。
+
+运行 `node --test test/tab-tools.test.js test/terminal-pty.test.js` 检查直接输入和交互回答。在支持该用例且装有 zsh 的环境中，PTY 测试使用临时历史文件，核对手动输入、长命令和带换行的引号正文。
+
 ### tmux 任务验证
 
 `localTmuxPaths` 只向本机 macOS 提供 Homebrew 候选。`tmuxLookup` 在执行主机的 Shell 内检查已保存路径、PATH 和本机候选。探测和启动记录可执行文件的绝对路径。后续每次操作在主机与账号核验后重新解析一次，读回的路径也用于界面的手动连接命令。测试用受限 PATH、临时目录和真实 tmux 验证路径优先级、移动、恢复和回退。

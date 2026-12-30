@@ -14,8 +14,8 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <rect x="48" y="38" width="42" height="38" rx="10" fill="#173a33" stroke="#306355"/>
 <text x="56" y="65" font-size="23" font-weight="700" style="fill:#8ae6c2" class="mono">&gt;_</text>
 <text x="106" y="66" font-size="21" font-weight="700" style="fill:#a7b8cb">TABBY AI TOOLS</text>
-<rect x="1534" y="44" width="218" height="28" rx="6" fill="#22313f"/>
-<text x="1544" y="64" font-size="16" font-weight="600" style="fill:#8ae6c2">Interface example</text>
+<rect x="1508" y="44" width="244" height="28" rx="6" fill="#22313f"/>
+<text x="1524" y="64" font-size="15" font-weight="600" style="fill:#8ae6c2">1.6.1 · Interface example</text>
 <text x="48" y="134" font-size="54" font-weight="700" style="fill:#f1f6ff">Your terminals. Working together.</text>
 <text x="50" y="176" font-size="23" font-weight="400" style="fill:#a7b8cb">Codex + Claude Code + Antigravity + Grok + WorkBuddy + APIs + Pi SDK  /  Terminal tools  /  Scheduled tasks and tmux recovery</text>
 <rect x="48" y="210" width="1704" height="650" rx="14" fill="#0d1520" stroke="url(#outline)"/>
@@ -95,7 +95,7 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <text x="96" y="595" font-size="13">Application</text>
 <text x="344" y="595" font-size="13" style="fill:#8ae6c2">Ready</text>
 <rect x="86" y="606" width="424" height="20" rx="3" fill="#0d1117"/>
-<text x="96" y="621" font-size="12" class="mono"><tspan style="fill:#79c0ff">echo</tspan><tspan style="fill:#e6edf3"> </tspan><tspan style="fill:#a5d6ff">&quot;healthy&quot;</tspan></text>
+<text x="96" y="621" font-size="12" class="mono" xml:space="preserve"><tspan style="fill:#79c0ff">echo</tspan><tspan style="fill:#e6edf3"> </tspan><tspan style="fill:#a5d6ff">&quot;healthy&quot;</tspan></text>
 <text x="270" y="621" font-size="11" style="fill:#8b949e">sh · syntax highlight</text>
 <text x="478" y="621" font-size="11" style="fill:#a7b8cb">Copy</text>
 <rect x="72" y="638" width="452" height="53" rx="7" fill="#1a2938" stroke="#35534f"/>
@@ -156,7 +156,7 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <text x="574" y="685" font-size="18" font-weight="400" style="fill:#8ae6c2" class="mono">dbadmin@staging-db:~$</text>
 <rect x="815" y="310" width="315" height="54" rx="6" fill="#1a2435" stroke="#6e85ac"/>
 <text x="830" y="332" font-size="14" font-weight="650" style="fill:#bed5fc">Command submitted by AI</text>
-<text x="830" y="352" font-size="14" style="fill:#f0f5ff" class="mono">pg_isready -h 127.0.0.1 -p 5432</text>
+<text x="830" y="352" font-size="14" style="fill:#f0f5ff" class="mono" xml:space="preserve"> pg_isready -h 127.0.0.1 -p 5432</text>
 <text x="1178" y="375" font-size="18" font-weight="400" style="fill:#bdb5da" class="mono">deploy@staging-app:~$</text>
 <text x="1178" y="406" font-size="18" font-weight="400" style="fill:#e6edf8" class="mono" xml:space="preserve"> curl -fsS http://127.0.0.1:8080/health</text>
 <g aria-label="Read-only reply window over the terminal workspace, with resizable edges and a collapsible title bar">
@@ -179,7 +179,7 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 <text x="1200" y="520" font-size="14">PostgreSQL</text><text x="1466" y="520" font-size="14" style="fill:#8ae6c2">Ready</text>
 <text x="1200" y="545" font-size="14">Application</text><text x="1466" y="545" font-size="14" style="fill:#8ae6c2">Ready</text>
 <rect x="1187" y="562" width="520" height="40" rx="4" fill="#0d1117"/>
-<text x="1200" y="587" font-size="15" class="mono"><tspan style="fill:#79c0ff">echo</tspan><tspan style="fill:#a5d6ff"> &quot;healthy&quot;</tspan></text>
+<text x="1200" y="587" font-size="15" class="mono" xml:space="preserve"><tspan style="fill:#79c0ff">echo</tspan><tspan style="fill:#a5d6ff"> &quot;healthy&quot;</tspan></text>
 <text x="1658" y="587" font-size="13" style="fill:#b7cade">Copy</text>
 <path d="M1166 614H1731" stroke="#45566b"/>
 <text x="1186" y="638" font-size="14" style="fill:#b7cade">Show original</text>
@@ -208,9 +208,9 @@ text{font-family:"DejaVu Sans",sans-serif;fill:#e8eff9}
 </g>
 <g aria-label="Direct input example in the selected terminal">
 <rect x="1178" y="705" width="546" height="93" rx="7" fill="#1a2938" stroke="#35534f"/>
-<text x="1195" y="730" font-size="16" font-weight="600" style="fill:#8ae6c2">Direct input · Example request</text>
-<text x="1195" y="758" font-size="15">In staging-app, type “Show the last health check”</text>
-<text x="1195" y="781" font-size="15">into the running CLI, press Enter and read the reply.</text>
+<text x="1195" y="730" font-size="16" font-weight="600" style="fill:#8ae6c2">Direct input · Local and SSH examples</text>
+<text x="1195" y="758" font-size="15">Shell commands keep the leading space in the preview.</text>
+<text x="1195" y="781" font-size="15">A reply such as “yes” goes to the program unchanged.</text>
 </g>
 <path d="M549 824H1751" stroke="#2b3a4d"/>
 <text x="574" y="848" font-size="16" font-weight="400" style="fill:#a7b8cb">Terminal context: staging-app · Focused when sent · Read on demand</text>

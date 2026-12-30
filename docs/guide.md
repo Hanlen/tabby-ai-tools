@@ -1,6 +1,6 @@
 # 使用指南
 
-[← 返回 README](../README.md) · [1.6.0 版本说明](releases/1.6.0.md) · [开发与验证](development.md)
+[← 返回 README](../README.md) · [1.6.1 版本说明](releases/1.6.1.md) · [开发与验证](development.md)
 
 本文是完整配置与使用入口；README 只介绍主要使用场景。
 

@@ -1,3 +1,15 @@
+# 1.6.1 validation
+
+On Linux with Node 22.23.5, 1,420 tests passed and seven Windows-only cases were skipped. The bundled skill check, type checks and production build passed. Direct input tests cover command previews, literal replies, stale observations, pending input and alternate screens.
+
+A real zsh PTY with `HIST_IGNORE_SPACE` retained manual entries and filtered a long direct command and a command with a multiline quoted argument. A separate OpenSSH loopback test sent the plugin's output to an isolated zsh. The previous direct input and bracketed paste sequences left entries in history. The updated sequences and the ordinary command path left none after the next manual command.
+
+With the executable field blank, Codex CLI 0.180.0 used a local Responses server. It called `list_tabs` and `send_input` once each. Only the selected test pane received the command, with the leading space inside the paste. An interrupted turn continued on the same thread without repeating the command. Claude Code fixtures exercised native and npm launcher changes, required flags, MCP calls, cancellation and session retention.
+
+Chromium rendered both READMEs at widths of 375 and 960 pixels. All three animations switched to static images with reduced motion enabled. Rendering the updated SVG reproduced the PNG byte for byte.
+
+No paid model requests were made. Live accounts, model selection of the command flag, an installed Claude Code client, user SSH sessions and full desktop interaction remain unverified. See the [1.6.1 release notes](docs/releases/1.6.1.md).
+
 # 1.6.0 validation
 
 Linux with Node 22.23.5 passed 1,417 tests. Seven Windows-only cases were skipped locally. The seven Grok tests cover discovery after an update, sign-in without a model prompt, attachments, model selection, tool permissions, session ownership, cancellation and failure without replay. Terminal tests cover tab reordering, split panes, unavailable positions and keeping screen observations separate.

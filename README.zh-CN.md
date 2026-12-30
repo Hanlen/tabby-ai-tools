@@ -97,6 +97,8 @@ Windows 上的默认 Codex 连接会在后台复查本机已安装版本，确�
 
 Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间的会话。原生对话也可能出现在对应 CLI 的历史记录里。 [会话空间](docs/instructions-sessions.md)
 
+**1.6.1 修复。** 直接向本地或 SSH 终端提交 Shell 命令时，终端和命令预览都会保留前导空格。要让 zsh 从历史记录中过滤这些命令，可在目标 Shell 中运行 `setopt HIST_IGNORE_SPACE`。[1.6.1 版本说明](docs/releases/1.6.1.md)
+
 **1.6.0 更新。** 在本机运行 `grok login`，选择 **Grok（本机登录）** 即可在侧栏使用 Grok Build。使用任一侧栏连接时，都可以说“读取 tab2”来指定当前窗口的第二个标签。若该标签有多个分屏，请先指定窗格。[1.6.0 版本说明](docs/releases/1.6.0.md)
 
 **1.5.1 更新。** 用浮窗阅读已完成的回复，切换终端时也能对照操作。API 和 Pi 任务默认自动压缩上下文并继续。关闭 tmux 后，同一任务在两条命令之间仍保留终端输入权。[1.5.1 版本说明](docs/releases/1.5.1.md)
@@ -113,7 +115,7 @@ Codex 或 Claude Code 使用共享登录时，侧栏只列出当前 Tabby 空间
 
 1.3.1 支持 WorkBuddy 本机 CLI 登录、用已有 Codex 或 Claude Code 登录管理独立的 Tabby 会话列表，以及在目标分屏查看 AI 提交的命令。 [1.3.1 版本说明](docs/releases/1.3.1.md)
 
-[界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.6.0) · [开发说明](docs/development.md)
+[界面示意图](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.6.1) · [开发说明](docs/development.md)
 
 ## 许可证
 

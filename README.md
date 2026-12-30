@@ -97,6 +97,8 @@ On Windows, the default Codex connection checks locally installed CLI versions i
 
 With the Codex or Claude Code shared-login option, the sidebar lists conversations from the selected Tabby space. Native transcripts can also appear in the original CLI's history. [Session spaces](docs/instructions-sessions.md)
 
+**Fixed in 1.6.1.** Shell commands sent directly to a local or SSH terminal now keep their leading space in both the terminal and the command preview. To filter these commands from zsh history, run `setopt HIST_IGNORE_SPACE` in the target shell. [1.6.1 release notes](docs/releases/1.6.1.md)
+
 **New in 1.6.0.** Run `grok login` locally and select **Grok (local login)** to use Grok Build in the sidebar. You can also ask any sidebar connection to read `tab2`, the second tab in this window. If it has multiple panes, choose a pane before continuing. [1.6.0 release notes](docs/releases/1.6.0.md)
 
 **New in 1.5.1.** Open a finished reply in a floating reader and keep it visible while you work. API and Pi tasks now compact context automatically by default. With tmux off, the agent keeps control of the terminal between commands in the same task. [1.5.1 release notes](docs/releases/1.5.1.md)
@@ -113,7 +115,7 @@ With the Codex or Claude Code shared-login option, the sidebar lists conversatio
 
 In 1.3.1, WorkBuddy gained local CLI sign-in, shared Codex and Claude Code logins gained separate Tabby conversation lists, and AI-submitted commands became visible in their target pane. [1.3.1 release notes](docs/releases/1.3.1.md)
 
-[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.6.0) · [Development](docs/development.md)
+[Interface overview (illustration)](https://raw.githubusercontent.com/Hanlen/tabby-ai-tools/main/docs/assets/overview.png?v=1.6.1) · [Development](docs/development.md)
 
 ## License
 
