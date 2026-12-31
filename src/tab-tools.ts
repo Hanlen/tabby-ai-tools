@@ -326,6 +326,7 @@ export class TabbyTabToolsService implements OnDestroy {
   }
 
   releaseOwner (owner: string): void {
+    this.taskViews.releaseRoutes(owner)
     void this.terminalTasks?.releaseOwner(owner)
     for (const [key, capture] of this.captures) if (capture.owner === owner) { this.logs?.finish(capture.logId); this.captures.delete(key) }
     this.stopSudoLeases(owner)
@@ -745,11 +746,12 @@ export class TabbyTabToolsService implements OnDestroy {
 
   attachmentTabId (tab: BaseTerminalTabComponent<any>): string { return this.id(tab) }
 
-  private foregroundTask (workspace: string, task: { id: string; title: string }, command?: string,
+  private foregroundTask (workspace: string, task: { id: string; title: string; routeOwner?: string }, command?: string,
     source?: BaseTabComponent, initial?: TerminalTaskObservation, existing = false): void {
     if (!this.app.openNewTabRaw) return
     try {
-      this.taskViews.show({ workspace, id: task.id, title: task.title, source: existing ? undefined : source, existingPane: existing ? source : undefined, initial,
+      this.taskViews.show({ workspace, id: task.id, title: task.title, routeOwner: existing ? undefined : task.routeOwner,
+        source: existing ? undefined : source, existingPane: existing ? source : undefined, initial,
         command: this.config?.store?.codexAgent?.showTerminalCommands === false ? undefined : command })
     } catch (error) {
       // A display error after dispatch must never cause a duplicate launch.
@@ -1031,7 +1033,7 @@ export class TabbyTabToolsService implements OnDestroy {
         route.observation = undefined
         const sent = await submit(route.id, route.existing)
         if (sent.state !== 'closed') {
-          this.foregroundTask(ports.workspace, { id: route.id, title: tab.title }, args.text, tab, undefined, !!route.existing)
+          this.foregroundTask(ports.workspace, { id: route.id, title: tab.title, routeOwner: context.owner }, args.text, tab, undefined, !!route.existing)
           return { ...sent, tabId, submitted: true, execution: route.existing ? 'existing_tmux' : 'tmux', taskId: route.id }
         }
         // Only a confirmed retirement permits a new reservation. Missing or
@@ -1054,7 +1056,7 @@ export class TabbyTabToolsService implements OnDestroy {
       if (task.state !== 'started' && task.state !== 'reused') throw new Error(`The tmux task ${task.id} is already reserved. Inspect its progress before continuing.`)
       this.routedTasks.set(tab, { fingerprint: routeFingerprint, id: task.id, session, existing: probe.existing })
       const sent = await submit(task.id, probe.existing, true)
-      this.foregroundTask(ports.workspace, { id: task.id, title: tab.title }, args.text, tab, undefined, !!probe.existing)
+      this.foregroundTask(ports.workspace, { id: task.id, title: tab.title, routeOwner: context.owner }, args.text, tab, undefined, !!probe.existing)
       return { ...sent, tabId, submitted: true, execution: probe.existing ? 'existing_tmux' : 'tmux', taskId: task.id }
     } finally { this.routingTabs.delete(tab) }
   }
@@ -1638,7 +1640,10 @@ export class TabbyTabToolsService implements OnDestroy {
           const send = () => this.terminalTasks!.call('terminal_task_input', { id, observation, ...input }, ports)
           return route.existing ? this.holdTaskPane(tab, route.session, context, send) : send()
         }
-        if (name === 'release_tab') return { released: true, taskId: id }
+        if (name === 'release_tab') {
+          this.taskViews.releaseRoutes(context.owner, { workspace: ports.workspace, id })
+          return { released: true, taskId: id }
+        }
         if (name === 'attach_process') throw new Error('Use read_tab and send_input(stdin) for the managed tmux task')
       }
       if (name === 'send_input' && args.submit === true && args.mode !== 'stdin' && typeof args.text === 'string') {

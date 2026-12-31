@@ -194,6 +194,51 @@ test('commands in one managed shell retain working directory and environment', {
   assert.equal(second.pid, first.pid)
 })
 
+test('long and multiline managed commands keep their receipt, exact content and shell state', { skip: !hasTmux }, async t => {
+  const { workspace, call } = await fixture(t)
+  const route = { managedShell: true }
+  const task = await call('start', { key: 'large', title: 'Long command', command: 'exec /bin/sh -i' }, route)
+  const { id } = task
+  const body = "TASK_HEREDOC_测试' \\ $HOME ".repeat(220)
+  const command = [
+    "cat >> result <<'END_DATA'", body, 'END_DATA',
+    "export TABBY_AFTER_PASTE=kept", "printf 'finished\\n'", 'false',
+  ].join('\n')
+  await call('run_command', { id, command }, route)
+  const read = () => call('read', { id })
+  const first = await until(read, row => row.commandExit !== undefined)
+  assert.equal(first.commandExit, 1)
+  assert.equal(first.output.trim(), 'finished')
+  assert.equal(await fs.readFile(path.join(workspace, 'result'), 'utf8'), body + '\n')
+  const pane = session(task, 'capture-pane', '-p', '-t', '%0', '-S', '-200')
+  assert.equal(pane.status, 0)
+  assert.doesNotMatch(pane.stdout, /TASK_HEREDOC_/)
+  assert.equal(session(task, 'list-buffers').stdout.trim(), '')
+  await call('run_command', { id, command: 'echo "$TABBY_AFTER_PASTE"' }, route)
+  const second = await until(read, row => row.commandExit === 0)
+  assert.equal(second.pid, first.pid)
+  assert.equal(second.output.trim(), 'kept')
+})
+
+test('a staged single line still accepts interactive input without mistaking a prompt for exit', {
+  skip: !hasTmux || spawnSync('zsh', ['--version']).status !== 0,
+}, async t => {
+  const { call } = await fixture(t)
+  const route = { managedShell: true }
+  const task = await call('start', { key: 'large-read', title: 'Read', command: 'exec zsh -dfi' }, route)
+  const { id } = task
+  const command = "printf 'WAITING\\nsh-3.2$ '; IFS= read -r answer; echo result-$answer; : " + 'x'.repeat(9000)
+  await call('run_command', { id, command }, route)
+  const read = () => call('read', { id })
+  const before = await until(read, row => row.output?.includes('WAITING'))
+  assert.equal(before.commandExit, undefined)
+  assert.equal(before.state, 'running')
+  await call('input', { id, observation: before.observation, text: 'once', submit: true })
+  const after = await until(read, row => row.commandExit !== undefined)
+  assert.equal(after.commandExit, 0)
+  assert.match(after.output, /result-once/)
+})
+
 test('a live existing tmux client keeps its original pane and receives the command there', {
   skip: !hasTmux || process.platform !== 'linux' || spawnSync('script', ['--version']).status !== 0,
 }, async t => {

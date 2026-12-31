@@ -81,10 +81,36 @@ function tmuxLookup (local: boolean, saved?: string): string {
 done; exit 1)`
 }
 
-function tmux (task: Task): string {
+function tmux (task: Task, executable = '"$tabby_tmux"'): string {
   const target = task.existing ? '-S ' + quote(task.existing.socket) : '-L ' + task.socket
-  return `TMUX= TMUX_TMPDIR=/tmp "$tabby_tmux" -u ${target} -f /dev/null`
+  return `TMUX= TMUX_TMPDIR=/tmp ${executable} -u ${target} -f /dev/null`
 }
+
+// A long or multiline paste can overrun the PTY input queue (notably on
+// macOS sh), losing the trailing exit receipt. Keep the interactive line
+// short and load the payload in the same shell so cd, exports and stdin work.
+const maxWrapperBytes = 768
+function shellInput (task: Task, marker: string, command: string) {
+  const wrap = (body: string) => prefixShellCommand(`command printf '\\n${beginTaskOutput(marker)}\\n'; ${body}; command printf '\\n${endTaskOutput(marker)}:%s\\n' "$?"`)
+  const inline = wrap('eval ' + quote(command))
+  if (Buffer.byteLength(inline) <= maxWrapperBytes && !/[\x00-\x1f\x7f]/.test(inline)) return { text: inline }
+
+  const buffer = 'tabby-command-' + marker
+  const variable = '_tabby_' + marker.slice(0, 12)
+  const client = tmux(task, task.tmuxExecutable ? quote(task.tmuxExecutable) : 'tmux')
+  const read = `${client} save-buffer -b ${buffer} - \\; delete-buffer -b ${buffer}`
+  // The suffix preserves trailing newlines in command substitution and
+  // prevents evaluation of an incomplete read. Never fall back to a retry.
+  const body = [
+    `${variable}=$(${read}) && case "$${variable}" in`,
+    `*${marker}) eval "\${${variable}%${marker}}" ;;`,
+    "*) command printf '%s\\n' 'Incomplete tmux command' >&2; false ;; esac",
+  ].join(' ')
+  const text = `${wrap(body)}; unset ${variable}`
+  if (Buffer.byteLength(text) > maxWrapperBytes) throw new Error('tmux command wrapper exceeds the safe terminal line length')
+  return { text, payload: { buffer, contents: command + marker } }
+}
+
 const taskPane = (task: Task) => task.existing?.pane || '%0'
 const capturePane = (pane: string) => `capture-pane -pt ${pane} -S -120`
 const activity = '#{pane_id}|#{pane_pid}|#{pane_dead}|#{pane_dead_status}|#{session_attached}|#{pane_in_mode}|#{@tabby_input_generation}'
@@ -108,7 +134,7 @@ function publicTask ({ socket, hostIdentity, instance, shell, existing, renderer
 export type TerminalTaskSummary = ReturnType<typeof publicTask>
 export type TerminalTaskObservation = TerminalTaskSummary & (
   { state: 'missing' | 'host_unverified' | 'shell'; reason?: 'instance_changed' | 'session_missing'; exitCode?: never; output?: never } |
-  { state: 'running' | 'exited'; archived?: boolean; fullScreen?: boolean; exitCode?: number | null; rawExitStatus: string; exitSignal?: number; attachedClients: number; copyMode: boolean; observation: string; screenHash: string; output: string; pid: string; generation: string; pending?: string; commandExit?: number; paneCwd?: string; commandOwner?: string }
+  { state: 'running' | 'exited'; archived?: boolean; fullScreen?: boolean; exitCode?: number | null; rawExitStatus: string; exitSignal?: number | string; attachedClients: number; copyMode: boolean; observation: string; screenHash: string; output: string; pid: string; generation: string; pending?: string; commandExit?: number; paneCwd?: string; commandOwner?: string }
 )
 
 type PaneSnapshot = Extract<TerminalTaskObservation, { state: 'running' | 'exited' }>
@@ -636,8 +662,10 @@ tty=$(${tmux(task)} display-message -pt %0 '#{pane_tty}') || exit 1
 [ -n "$tty" ] || exit 1
 set -- $(ps -t "$tty" -o pid=)
 [ "$#" = 1 ] && [ "$1" = ${current.pid} ] || exit 1` : ''
+    // display-message expands strftime sequences on macOS, including the
+    // literal %0 in the expected pane ID. Evaluate both guards with if-shell.
     const safe = await run(`${idle}
-${tmux(task)} display-message -pt %0 ${quote(guard)}`)
+${tmux(task)} if-shell -F -t %0 ${quote(guard)} 'display-message -p 1' 'display-message -p 0'`)
     if (safe.code || safe.stdout.trim() !== '1' || !this.canRetire(file, task, current)) return current
     if (!await this.publishFile(archive, data, signal)) {
       const prior = JSON.parse(await fs.readFile(archive, 'utf8'))
@@ -762,7 +790,8 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
     if (paneOutput.trim() === 'instance_changed') return { ...publicTask(task), state: 'missing', reason: 'instance_changed' }
     const delimiter = paneOutput.indexOf('\n')
     const header = paneOutput.slice(0, delimiter)
-    const dimensions = /^([01])\|(\d+)\|(\d+)\|(\d*)\|/.exec(header)
+    // Some tmux builds report a signal name (e.g. "int") instead of a number.
+    const dimensions = /^([01])\|(\d+)\|(\d+)\|(\d*|[a-zA-Z][a-zA-Z0-9_]*)\|/.exec(header)
     const metadata = header.slice(dimensions?.[0].length || 0)
     const flags = metadata.startsWith(pane + '|') && /^%\d+\|(\d+)\|([01])\|(\d*)\|(\d+)\|([01])\|([a-f0-9]*)(?:\|([a-f0-9]{32}|)\|([a-z0-9_/-]*)\|(.*))?$/.exec(metadata)
     if (!flags) throw new Error('The saved tmux task pane could not be verified')
@@ -800,7 +829,7 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
     const fullScreen = !!dimensions && (dimensions[1] === '1' || dimensions[2] === '0' && output.split('\n').length >= Number(dimensions[3]) - 1)
     return { ...publicTask(task), fullScreen, state: dead === '1' ? 'exited' as const : 'running' as const,
       ...(dead === '1' && { exitCode: status === '' ? receipt ? Number(receipt[1]) : null : Number(status) }),
-      ...(dimensions?.[4] && { exitSignal: Number(dimensions[4]) }),
+      ...(dimensions?.[4] && { exitSignal: /^\d+$/.test(dimensions[4]) ? Number(dimensions[4]) : dimensions[4] }),
       attachedClients: Number(clients), copyMode: copyMode === '1', observation: hash(metadata + '\n' + screen),
       screenHash: hash(screen), rawExitStatus: status, output, pid, generation, pending, paneCwd, commandOwner, commandExit }
   }
@@ -821,14 +850,16 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
       }
     }
     const marker = random()
+    const { text, payload } = shellInput(task, marker, command)
     return this.input(task, run, current, {
       observation: 'observation' in current ? current.observation : undefined,
-      text: prefixShellCommand(`command printf '\\n${beginTaskOutput(marker)}\\n'; eval ${quote(command)}; command printf '\\n${endTaskOutput(marker)}:%s\\n' "$?"`),
+      text,
       submit: true,
-    }, marker, existingClient)
+    }, marker, existingClient, payload)
   }
 
-  private async input (task: Task, run: Run, current: TerminalTaskObservation, args: any, marker?: string, existingClient = false) {
+  private async input (task: Task, run: Run, current: TerminalTaskObservation, args: any, marker?: string, existingClient = false,
+    payload?: { buffer: string; contents: string }) {
     const pane = taskPane(task)
     const { key, text, submit, observation, repeat = 1 } = args
     const expectedClients = existingClient ? 1 : 0
@@ -855,13 +886,15 @@ ${tmux(task)} start-server \\; set-option -g @tabby_task_instance ${task.instanc
     const pending = marker ? `set-option -p -t ${pane} @tabby_pending ${marker} ; set-option -p -t ${pane} @tabby_command_owner ${task.id} ; ` : ''
     const collect = captureDirectory ? `pipe-pane -O -t ${pane} ${quote(captureTaskOutput(captureDirectory, marker!))} ; ` : ''
     const success = `${collect}set-option -p -t ${pane} @tabby_input_generation ${next} ; ${pending}${input} ; display-message -p sent`
-    const failure = `${literal ? `delete-buffer -b ${buffer} ; ` : ''}display-message -p changed`
+    const buffers = payload ? [buffer, payload.buffer] : literal ? [buffer] : []
+    const failure = buffers.map(name => `delete-buffer -b ${name} ; `).join('') + 'display-message -p changed'
     const prepareInput = literal ? `printf '%b' ${quote(literal)} | ${tmux(task)} load-buffer -b ${buffer} - || exit 1\n` : ''
-    const clearInput = literal ? `${tmux(task)} delete-buffer -b ${buffer} 2>/dev/null; ` : ''
-    const screenGuard = `tabby_screen=$(${tmux(task)} ${capturePane(pane)} | tabby_task_sha256) || exit 1
+    const clearInput = buffers.map(name => `${tmux(task)} delete-buffer -b ${name} 2>/dev/null; `).join('')
+    const stage = payload ? `printf '%s' ${quote(payload.contents)} | ${tmux(task)} load-buffer -b ${payload.buffer} - || { ${clearInput}exit 1; }\n` : ''
+    const screenGuard = `tabby_screen=$(${tmux(task)} ${capturePane(pane)} | tabby_task_sha256) || { ${clearInput}exit 1; }
 if [ "\${tabby_screen%% *}" != ${current.screenHash} ]; then ${clearInput}printf '%s\\n' changed; exit; fi`
     const prepareCapture = captureDirectory ? `command -v awk >/dev/null 2>&1 && (umask 077; mkdir ${captureDirectory}) || exit 1\n` : ''
-    const script = `${prepareCapture}${prepareInput}${screenGuard}
+    const script = `${prepareCapture}${prepareInput}${stage}${screenGuard}
 ${tmux(task)} if-shell -F -t ${pane} ${quote(guard)} ${quote(success)} ${quote(failure)}`
     const result = await run(script)
     checked(result)

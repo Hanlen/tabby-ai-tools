@@ -20,6 +20,9 @@ export interface TaskScreen {
 
 interface View {
   tab: BaseTabComponent
+  // A private routed shell can outlive control of its source tab. A released
+  // route (null) still streams progress. Independent tasks have no route owner.
+  routeOwner?: string | null
   screen?: BehaviorSubject<TaskScreen>
   monitor?: AbortController
   inline?: boolean
@@ -29,6 +32,7 @@ interface View {
 
 interface Launch {
   workspace: string
+  routeOwner?: string
   id: string
   title: string
   command?: string
@@ -54,10 +58,21 @@ export class TerminalTaskViews {
   ) {}
 
   * runningTabs (): IterableIterator<BaseTabComponent> {
-    for (const view of this.views.values()) if (view.monitor) yield view.tab
+    for (const view of this.views.values()) if (view.monitor && view.routeOwner !== null) yield view.tab
   }
 
-  show ({ workspace, id, title, command, source, existingPane, initial }: Launch): void {
+  releaseRoutes (owner: string, target?: { workspace: string; id: string }): void {
+    const key = target && JSON.stringify([target.workspace, target.id])
+    let changed = false
+    for (const [id, view] of this.views) {
+      if (view.routeOwner !== owner || (key && id !== key)) continue
+      view.routeOwner = null
+      changed = true
+    }
+    if (changed) this.refreshBadges()
+  }
+
+  show ({ workspace, id, title, command, source, existingPane, initial, routeOwner }: Launch): void {
     if (this.destroyed) return
     const key = JSON.stringify([workspace, id])
     let saved = this.views.get(key)
@@ -93,6 +108,7 @@ export class TerminalTaskViews {
     if (this.app.activeTab !== target) this.app.selectTab(target)
     if (target !== view.tab && 'focus' in target && typeof target.focus === 'function') target.focus(view.tab)
     if (initial && view.monitor) return
+    if (!initial) view.routeOwner = routeOwner
     view.monitor?.abort()
     const monitor = view.monitor = new AbortController()
     view.screen?.next(screen)

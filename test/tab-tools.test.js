@@ -668,6 +668,44 @@ test('foreground tmux view follows the current command without stealing input or
   assert.ok(refreshes > 0)
 })
 
+test('releasing a routed shell drops only its source badge even if its receipt never arrives', async t => {
+  const tab = new FakeTerminal('Local', [])
+  const app = { tabs: [tab], activeTab: tab, tabsChanged$: new Subject(), activeTabChange$: new Subject(),
+    openNewTabRaw: () => assert.fail('must stay inline') }
+  const tools = new TabbyTabToolsService(app, new CodexTerminalOutputService(app))
+  const reads = []
+  tools.terminalTasks = {
+    call: (_, { id }, { signal }) => new Promise(resolve => reads.push({ id, signal, resolve })),
+    releaseOwner () {}, destroy () {},
+  }
+  t.after(() => tools.ngOnDestroy())
+  const context = { workspace: '/repo', owner: 'turn', terminalTaskScope: 'scope' }
+  const tabId = tools.attachmentTabId(tab)
+  const id = 'manual/route-test'
+  tools.routedTasks.set(tab, { id, session: tab.session, fingerprint: tools.routeFingerprint(tab, context) })
+  const show = () => tools.foregroundTask(context.workspace, { id, title: 'Shell', routeOwner: context.owner }, 'cmd', tab)
+  const badges = () => [...tools.taskViews.runningTabs()]
+  show()
+  tools.releaseOwner('another-turn')
+  assert.deepEqual(badges(), [tab])
+  assert.equal((await tools.call('release_tab', { tabId }, context)).released, true)
+  assert.deepEqual(badges(), [])
+  assert.equal(reads[0].signal.aborted, false, 'keep monitoring a potentially live command')
+  reads[0].resolve({ state: 'running', managedShell: true, commandOwner: id, pending: 'lost', output: 'sh-3.2$' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(badges(), [])
+  show()
+  assert.deepEqual(badges(), [tab])
+  tools.foregroundTask(context.workspace, { id: 'manual/build', title: 'Build' }, 'build', tab)
+  assert.deepEqual(badges(), [tab, tab])
+  tools.releaseOwner(context.owner)
+  assert.deepEqual(badges(), [tab], 'an independent running task retains its badge')
+  reads.at(-1).resolve({ state: 'exited', output: 'ok', exitCode: 0 })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(badges(), [])
+  assert.deepEqual(tab.sent, [])
+})
+
 test('existing tmux panes get focus and keep their badge until the command finishes', async t => {
   const app = { activeTab: null, selectTab (tab) { this.activeTab = tab } }
   const pane = new FakeTerminal('Remote', [])
