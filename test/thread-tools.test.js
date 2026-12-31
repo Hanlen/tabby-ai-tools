@@ -22,6 +22,7 @@ require.extensions['.ts'] = (module, filename) => {
 const { CodexService } = require('../src/codex.service.ts')
 const { CodexPanelComponent } = require('../src/codex-panel.component.ts')
 const { CodexConfigProvider } = require('../src/config.ts')
+const web = require('../src/web-tools.ts')
 Module._load = originalLoad
 require.extensions['.ts'] = originalTsLoader
 
@@ -629,4 +630,72 @@ test('a timed-out legacy Fast request is never replayed and the next explicit se
   assert.equal(attempts, 2)
   assert.equal(calls.at(-1).params.serviceTier, 'flex')
   assert.equal(calls.at(-1).params.input[0].text, 'second')
+})
+
+test('Codex offers a distinct fallback namespace on interactive threads only and leaves native web settings alone', async () => {
+  const service = new CodexService(), calls = []
+  service.client.request = async (method, params) => {
+    calls.push(params)
+    return { thread: { id: 'thread-' + calls.length } }
+  }
+  for (const options of [{}, { nativeWeb: { codex: { webEnabled: false } } }, { backgroundTask: 'run' }, { decisionOnly: true }]) {
+    const settings = { ...new CodexConfigProvider().defaults.codexAgent, ...options }
+    await service.openThread('/project', settings)
+    const args = calls.at(-1)
+    const group = args.dynamicTools.find(t => t.name === 'tabby_web')
+    if (!Object.keys(options).length) {
+      assert.deepEqual(group.tools.map(t => t.name), ['web_search', 'web_fetch'])
+      assert.match(args.developerInstructions, /Prefer your permitted native search/)
+      assert.match(args.developerInstructions, /Never switch tools after a user refusal/)
+    } else {
+      assert.equal(group, undefined)
+      assert.doesNotMatch(args.developerInstructions, /Online verification/)
+    }
+    assert.equal(args.config?.web_search, options.decisionOnly ? 'disabled' : undefined)
+  }
+})
+
+test('Codex web fallback checks the active turn, exact query and opt-out without authorizing terminal commands', async t => {
+  const service = new CodexService(), replies = []
+  const settings = new CodexConfigProvider().defaults.codexAgent
+  const panel = new CodexPanelComponent({ store: { codexAgent: settings } }, service, { run: fn => fn() }, {}, {})
+  Object.assign(panel, { busy: true, turnId: 'turn', threadId: 'thread', connected: true, loading: false })
+  service.client.respond = (id, data) => replies.push({ id, ...data })
+  const read = t.mock.method(web, 'readWeb', async (_name, url) => JSON.stringify({ url: url.href, content: 'PUBLIC' }))
+  const request = (id, extra = {}) => panel.handleEvent({ method: 'item/tool/call', id, params: {
+    namespace: 'tabby_web', tool: 'web_search', threadId: 'thread', turnId: 'turn', arguments: { query: 'public search' }, ...extra,
+  } })
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  request(1)
+  await flush()
+  assert.equal(replies[0].success, true)
+  assert.equal(JSON.parse(replies[0].contentItems[0].text).content, 'PUBLIC')
+  assert.equal(panel.request, undefined)
+  settings.nativeWeb = { codex: { webAutoApprove: false } }
+  settings.approvalPolicy = 'never'
+  request(2)
+  assert.match(panel.request.title, /public search/)
+  panel.decide('decline')
+  await flush()
+  assert.equal(replies[1].success, false)
+  assert.equal(read.mock.callCount(), 1)
+  request(3, { tool: 'web_fetch', arguments: { url: 'https://example.org/docs' } })
+  assert.ok(panel.request.title.includes('https://example.org/docs'))
+  panel.decide('accept')
+  await flush()
+  assert.equal(replies[2].success, true)
+  request(4)
+  panel.cancelWorkflowOperations()
+  assert.equal(panel.request, undefined)
+  await flush()
+  settings.nativeWeb = {}
+  request(5, { turnId: 'stale' })
+  request(6, { arguments: { query: 'test', source: 'unsupported' } })
+  request(7, { tool: 'send_input', arguments: { text: 'no' } })
+  settings.nativeWeb = { codex: { webEnabled: false } }
+  request(8)
+  await flush()
+  assert.equal(replies.length, 8)
+  assert.ok(replies.slice(3).every(r => r.success === false))
+  assert.equal(read.mock.callCount(), 2)
 })

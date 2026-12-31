@@ -14,9 +14,9 @@ Since **0.5.1**, the release includes a self-contained Pi JavaScript bundle and 
 
 Only the Tabby tools advertised by the host are available. Pi's built-in shell, filesystem tools, extensions, project context files, external skills, MCP discovery, prompt templates and cache warming are disabled. The existing Tabby skill and task context are supplied by the host. Terminal tools run serially, with the same read-only rules, approvals, terminal ownership, sudo handling and workflow checkpoints as other connections. A command being sent is not evidence that it completed.
 
-### Web access for local models
+### Web access for API and Pi connections
 
-For local custom endpoints, **Settings → AI Tools → Connections & models → Agent runtime** offers web lookup and automatic approval. Both are checked by default, including for existing profiles. Save changes to apply them on the next turn. Turn off automatic approval to review the search service and query or page URL before each request. Turn off web lookup to remove both tools. Terminal approvals are independent.
+For local or hosted endpoints that support tool calls, **Settings → AI Tools → Connections & models → Agent runtime** offers web lookup and automatic approval. Both are checked by default, including for existing profiles. Save changes to apply them on the next turn. Turn off automatic approval to review the search service and query or page URL before each request. Turn off web lookup to remove both tools. Terminal approvals are independent.
 
 The host provides `web_search` and `web_fetch` in interactive sessions, including read-only sessions. Background tasks and decision-only calls do not receive them. Public terms go to the selected service (DuckDuckGo, GitHub repository search or Wikipedia). HTTPS reads send the requested path and query to the site. The host does not attach browser cookies or model credentials, execute scripts or follow redirects automatically. If the system returns only synthetic addresses in `198.18.0.0/15`, the host checks the domain alone via [Google Public DNS](https://developers.google.com/speed/public-dns/docs/doh/json). Each lookup is limited to 20 seconds and 2 MiB. Rate limits and script-only pages can prevent verification.
 

@@ -1,6 +1,6 @@
 # Web lookup third-party notices
 
-These packages are bundled with the plugin for local models to look up and read public web pages.
+These packages are bundled with the plugin to look up and read public web pages.
 
 ## ipaddr.js 2.3.0 (MIT)
 

@@ -3306,3 +3306,24 @@ test('interactive API sidebar rejects work before approval until a valid plan, t
   assert.equal(panel.entries.find(entry => entry.kind === 'user').plan.percent, 100)
   assert.equal(f.requests.length, 8)
 })
+
+for (const provider of ['openai', 'claude', 'deepseek']) {
+  test(provider + ' offers Tabby web access without attaching provider credentials or changing its protocol', async t => {
+    const page = { name: 'web_fetch', args: { url: 'https://example.org/docs' } }
+    const f = await fixture(t, provider, (_req, res, n) => reply(provider, res, n, n % 2 ? page : undefined))
+    const network = t.mock.method(web, 'readWeb', async () => JSON.stringify({ content: 'PUBLIC_FIXTURE' }))
+    for (const webEnabled of [true, false]) {
+      const done = turnFinished(f.agent)
+      await f.agent.startTurn(f.id, 'Verify a reference', '/workspace', { ...settings, apiProfiles: [{ ...f.profile, webEnabled }] })
+      assert.equal((await done).status, 'completed')
+      const tools = f.requests.at(-2).body.tools.map(t => t.function?.name || t.name)
+      assert.equal(tools.includes('web_search'), webEnabled)
+      assert.equal(tools.includes('web_fetch'), webEnabled)
+      assert.equal(network.mock.callCount(), 1)
+    }
+    const args = network.mock.calls[0].arguments
+    assert.equal(args[1].href, page.args.url)
+    assert.deepEqual(args[2], page.args)
+    assert.doesNotMatch(JSON.stringify(args), /fixture-secret/)
+  })
+}

@@ -397,16 +397,7 @@
                   .settings-field.settings-field-wide(*ngIf='profile.runtime === "pi"')
                     label([attr.for]='"pi-node-" + profile.id') {{t("兼容 Node 可执行文件（可选，22.19 或更新版本）")}}
                     input.form-control([id]='"pi-node-" + profile.id', [(ngModel)]='profile.piNodeExecutable', (ngModelChange)='modelConnectionChanged(profile)', [attr.placeholder]='t("留空使用 Tabby 内置运行时")', spellcheck='false')
-                  .settings-field.settings-field-wide(*ngIf='isLocalModelEndpoint(profile)')
-                    label.settings-checkbox-label([attr.for]='"api-web-" + profile.id')
-                      input(type='checkbox', [id]='"api-web-" + profile.id', [ngModel]='profile.webEnabled !== false', (ngModelChange)='profile.webEnabled = $event; draftChanged(profile)')
-                      span {{t("允许联网查询")}}
-                    small.settings-muted {{t("本地模型可向 DuckDuckGo、GitHub 或 Wikipedia 发送搜索词，或读取公开 HTTPS 网页。保存后下一轮生效。")}}
-                    small.settings-muted(*ngIf='profile.webEnabled !== false') {{t("仅当本机 DNS 只返回代理占位地址时，插件才会将目标域名发给 Google Public DNS。")}}
-                    label.settings-checkbox-label(*ngIf='profile.webEnabled !== false', [attr.for]='"api-web-auto-" + profile.id')
-                      input(type='checkbox', [id]='"api-web-auto-" + profile.id', [ngModel]='profile.webAutoApprove !== false', (ngModelChange)='profile.webAutoApprove = $event; draftChanged(profile)')
-                      span {{t("自动批准联网查询")}}
-                    small.settings-muted(*ngIf='profile.webEnabled !== false') {{t("取消勾选后，每次搜索或读取网页前都会请求审批。终端审批设置不变。")}}
+                  ng-container(*ngTemplateOutlet='webLookup; context: { $implicit: profile }')
                   .settings-field.settings-field-wide
                     label.settings-checkbox-label([attr.for]='"api-compact-" + profile.id')
                       input(type='checkbox', [id]='"api-compact-" + profile.id', [ngModel]='profile.autoCompact !== false', (ngModelChange)='profile.autoCompact = $event; draftChanged(profile)')
@@ -604,6 +595,26 @@
                     label(for='codex-cwd') {{t("固定工作目录")}}
                     input#codex-cwd.form-control([(ngModel)]='settings.cwd', (ngModelChange)='save()', [attr.placeholder]='t("留空表示自动识别")')
                     small.settings-muted {{t("留空时使用当前本地终端的工作目录。")}}
+          ng-template(#webLookup, let-profile='')
+            .settings-field.settings-field-wide(*ngIf='(profile || nativeWebPreferences) as web')
+              label.settings-checkbox-label(for='tabby-web-enabled')
+                input#tabby-web-enabled(type='checkbox', [ngModel]='web.webEnabled !== false', (ngModelChange)='changeWebSetting(profile, "webEnabled", $event)')
+                span {{t("允许联网查询")}}
+              small.settings-muted {{t("Tabby 可向 DuckDuckGo、GitHub 或 Wikipedia 发送搜索词，或读取公开 HTTPS 网页。")}}
+              small.settings-muted(*ngIf='web.webEnabled !== false') {{t("仅当本机 DNS 只返回代理占位地址时，插件才会将目标域名发给 Google Public DNS。")}}
+              small.settings-muted(*ngIf='!profile && (!selectedProfileId || antigravitySelected)') {{t("优先使用原生工具。此设置只控制 Tabby 备用工具，不改变原生权限。")}}
+              small.settings-muted(*ngIf='!profile && !selectedProfileId') {{t("请新建 Codex 会话以加载最新的备用工具。")}}
+              label.settings-checkbox-label(*ngIf='web.webEnabled !== false', for='tabby-web-auto')
+                input#tabby-web-auto(type='checkbox', [ngModel]='web.webAutoApprove !== false', (ngModelChange)='changeWebSetting(profile, "webAutoApprove", $event)')
+                span {{t("自动批准联网查询")}}
+              small.settings-muted(*ngIf='web.webEnabled !== false') {{t("取消勾选后，每次搜索或读取网页前都会请求审批。终端审批设置不变。")}}
+          .editor-body.instructions-editor(*ngIf='!selectedProfile')
+            details.settings-disclosure
+              summary
+                span.disclosure-title {{t("允许联网查询")}}
+                span.settings-muted {{t("This connection")}}
+              .disclosure-body.settings-fields
+                ng-container(*ngTemplateOutlet='webLookup')
           .editor-body.instructions-editor(*ngIf='!workbuddySelected')
             details.settings-disclosure
               summary

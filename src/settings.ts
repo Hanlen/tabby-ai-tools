@@ -2,6 +2,7 @@ import { ChangeDetectorRef, Component, Injectable, NgZone, OnDestroy, OnInit } f
 import { ConfigService, PlatformService } from 'tabby-core'
 import { SettingsTabProvider } from 'tabby-settings'
 import { AgentSettings } from './config'
+import type { WebPreferences } from './web-lookup'
 import { ApiProfile, ApiProvider, ApiFormat, ApiKeySource, apiKeySource, apiPath, isLocalModelEndpoint, normalizeApiProfile, PROVIDER_ENV, PROVIDER_URLS, PROVIDER_REGIONS } from './agent-types'
 import { AgentSecretsService } from './agent-secrets.service'
 import { agentId } from './agent-store'
@@ -187,8 +188,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
     const previous = this.settings.apiProfiles || []
     const saved = JSON.parse(JSON.stringify(profile))
     const current = previous.find(p => p.id === profile.id)
-    const webChanged = isLocalModelEndpoint(saved) &&
-      (current?.webEnabled !== saved.webEnabled || current?.webAutoApprove !== saved.webAutoApprove)
+    const webChanged = current?.webEnabled !== saved.webEnabled || current?.webAutoApprove !== saved.webAutoApprove
     // Thread references may change in a sidebar while this settings draft is open.
     saved.threads = { ...(current?.threads || profile.threads) }
     this.settings.apiProfiles = current ? previous.map(p => p.id === profile.id ? saved : p) : [...previous, saved]
@@ -278,6 +278,21 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
   private fetchingModels = new Map<string, AbortController>()
   private testing = new Map<string, AbortController>()
   private destroyed = false
+  get nativeWebPreferences (): WebPreferences {
+    return this.settings.nativeWeb?.[this.selectedProfileId || 'codex'] || {}
+  }
+
+  changeWebSetting (profile: ApiProfile | undefined, key: keyof WebPreferences, enabled: boolean): void {
+    if (profile) {
+      profile[key] = enabled
+      this.draftChanged(profile)
+      return
+    }
+    const engine = this.selectedProfileId || 'codex'
+    this.settings.nativeWeb = { ...this.settings.nativeWeb, [engine]: { ...this.nativeWebPreferences, [key]: enabled } }
+    this.save()
+  }
+
   get settings (): AgentSettings { return this.config.store.codexAgent as AgentSettings }
   pluginRules?: PluginRules
   pluginDraft = ''

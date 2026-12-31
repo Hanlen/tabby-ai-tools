@@ -23,6 +23,7 @@ const { AgentBackendFactory } = require('../src/agent-backend.service.ts')
 const { CodexPanelComponent } = require('../src/codex-panel.component.ts')
 const { CodexSettingsComponent } = require('../src/settings.ts')
 const { CodexConfigProvider } = require('../src/config.ts')
+const web = require('../src/web-tools.ts')
 Module._load = originalLoad
 require.extensions['.ts'] = originalTsLoader
 
@@ -641,4 +642,41 @@ test('Antigravity /fast reads back speed for the current model only and restores
     assert.deepEqual(captured.calls.filter(c => c.method === 'session/set_config_option').map(c => c.params.value), ['fast', 'standard'])
     assert.equal(captured.prompts.length, rejectSpeed ? 0 : 1)
   }
+})
+
+test('Antigravity uses the Tabby MCP fallback without enabling unrestricted native permissions', async t => {
+  const f = await fixture(t, {
+    permissionChecks: [{
+      id: 'perm-web',
+      toolCall: { name: 'mcp_tabby_web_fetch', kind: 'other' },
+      mcpCall: { name: 'web_fetch', arguments: { url: 'https://example.org/docs' } },
+    }],
+  }, { sandbox: 'read-only' })
+  const read = t.mock.method(web, 'readWeb', async () => JSON.stringify({ content: 'PUBLIC' }))
+  const approvals = []
+  f.agent.on('event', e => {
+    if (e.method.endsWith('/requestApproval')) {
+      approvals.push(e.params.reason)
+      f.agent.respond(e.id, { decision: 'decline' })
+    }
+  })
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  for (const webPrefs of [{}, { webAutoApprove: false }, { webEnabled: false }]) {
+    const result = done(f.agent)
+    await f.agent.startTurn(id, 'Verify the docs', f.root, { ...f.settings, nativeWeb: { antigravity: webPrefs } })
+    assert.equal((await result).status, 'completed')
+    const captured = f.capture()
+    assert.ok(!captured.args.includes('--dangerously-skip-permissions'))
+    assert.equal(read.mock.callCount(), 1)
+    if (webPrefs.webEnabled === false) {
+      assert.equal(captured.clientReplies[0].result.outcome.outcome, 'cancelled')
+      assert.equal(captured.mcpReplies, undefined)
+    } else {
+      assert.match(JSON.stringify(captured.calls), /Prefer your permitted native search/)
+      assert.equal(captured.mcpReplies[0].reply.result.isError, webPrefs.webAutoApprove === false)
+    }
+  }
+  assert.equal(approvals.length, 1)
+  assert.ok(approvals[0].includes('https://example.org/docs'))
 })

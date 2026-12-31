@@ -30,6 +30,7 @@ export interface AgentSettings {
   claudeModel?: string
   claudeReasoningEffort?: string
   claudeThreads?: Record<string, string>
+  nativeWeb?: Record<string, import('./web-lookup').WebPreferences>
   antigravityExecutable?: string
   antigravitySkipPermissions?: boolean
   antigravityModel?: string
@@ -72,6 +73,7 @@ export class CodexConfigProvider extends ConfigProvider {
       claudeModel: 'sonnet',
       claudeReasoningEffort: '',
       claudeThreads: {},
+      nativeWeb: { __nonStructural: true } as unknown as NonNullable<AgentSettings['nativeWeb']>,
       antigravityExecutable: '',
       antigravitySkipPermissions: false,
       antigravityModel: '',

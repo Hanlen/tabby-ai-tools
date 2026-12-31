@@ -205,3 +205,23 @@ test('Pi /fast uses native provider endpoints and compatible catalog pairs witho
   assert.equal(fast('', 'my-model', manual)?.value, 'performance')
   assert.equal(fast('', 'my-model', { ...manual, baseUrl: 'https://proxy.test' }), undefined)
 })
+
+test('web preferences stay independent across native clients and API drafts', async () => {
+  const { component: c, config } = fixture()
+  const settings = config.store.codexAgent
+  c.selectProfile('')
+  assert.deepEqual(c.nativeWebPreferences, {})
+  c.changeWebSetting(undefined, 'webEnabled', false)
+  c.selectProfile('antigravity')
+  c.changeWebSetting(undefined, 'webAutoApprove', false)
+  c.selectProfile('claude-code')
+  assert.deepEqual(c.nativeWebPreferences, {})
+  assert.deepEqual(settings.nativeWeb, { codex: { webEnabled: false }, antigravity: { webAutoApprove: false } })
+  c.selectProfile('existing')
+  c.selectedProfile.baseUrl = 'https://api.example.org/v1'
+  c.changeWebSetting(c.selectedProfile, 'webAutoApprove', false)
+  assert.equal(settings.apiProfiles[0].webAutoApprove, undefined)
+  await c.saveDraft(c.selectedProfile)
+  assert.equal(settings.apiProfiles[0].webAutoApprove, false)
+  c.ngOnDestroy()
+})

@@ -26,6 +26,7 @@ const { CodexPanelComponent } = require('../src/codex-panel.component.ts')
 const { CodexSettingsComponent } = require('../src/settings.ts')
 const { ScheduledTaskStore } = require('../src/scheduled-tasks.ts')
 const { ScheduledWorkflowRunner } = require('../src/scheduled-workflow-runner.ts')
+const web = require('../src/web-tools.ts')
 Module._load = originalLoad
 require.extensions['.ts'] = originalTs
 
@@ -1012,4 +1013,19 @@ test('Claude local sends a structured sidebar plan through MCP and history resto
   assert.equal(question.plan.percent, 50)
   assert.equal((await panel.readHistory(id)).entries.find(entry => entry.kind === 'user').plan.percent, 50)
   assert.deepEqual(calls, ['task_plan'])
+})
+
+test('Claude Code provides the web tools over Tabby MCP with built-in tools still disabled', async t => {
+  const f = await fixture(t, { tools: [{ name: 'web_search', arguments: { query: 'public project', source: 'github' } }] })
+  const read = t.mock.method(web, 'readWeb', async () => JSON.stringify({ results: [] }))
+  await f.agent.connect(f.settings)
+  const id = await f.agent.openThread(f.root, f.settings)
+  const finished = done(f.agent)
+  await f.agent.startTurn(id, 'Verify a public project', f.root, f.settings)
+  assert.equal((await finished).status, 'completed')
+  const capture = f.capture()
+  assert.equal(capture.args[capture.args.indexOf('--tools') + 1], '')
+  assert.match(capture.system, /Tabby MCP tools for research/)
+  assert.equal(read.mock.callCount(), 1)
+  assert.equal(read.mock.calls[0].arguments[1].hostname, 'api.github.com')
 })
