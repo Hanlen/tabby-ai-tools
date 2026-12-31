@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline'
 import { mkdir, chmod } from 'node:fs/promises'
 import path from 'node:path'
 import { createAssistantMessageEventStream, getSupportedThinkingLevels, isContextOverflow, type AssistantMessage, type ImageContent } from '@earendil-works/pi-ai'
-import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession } from '@earendil-works/pi-coding-agent'
+import { createAgentSession, DefaultResourceLoader, estimateTokens, SessionManager, SettingsManager, type AgentSession } from '@earendil-works/pi-coding-agent'
 import { applySpeed, providerPayload } from './provider.mjs'
 import { resolveConnection, createRuntime, catalogDTO } from './resolver.mjs'
 
@@ -65,12 +65,16 @@ async function run (input: any) {
       model.contextWindow = Math.min(model.contextWindow, variant.contextWindow)
     }
   }
+  // Pi checks used > window - reserveTokens, including between tool batches.
+  // Start at the first whole token at or above 80%, independent of output limits.
+  const compactAt = Math.ceil(model.contextWindow * 0.8)
+  const reserveTokens = model.contextWindow - compactAt + 1
   const settings = SettingsManager.inMemory({ cacheWarming: 'off',
     // The packaged runtime has no Pi image-resize worker. Forward the verified
     // raster directly so normalization cannot replace it with an omission note.
     images: { autoResize: false },
     compaction: { enabled: profile.autoCompact !== false && !input.classificationOnly && !input.compact,
-      reserveTokens: profile.maxOutputTokens, keepRecentTokens: Math.min(20000, Math.floor(model.contextWindow / 4)) },
+      reserveTokens, keepRecentTokens: Math.min(20000, Math.floor(model.contextWindow / 4)) },
     retry: { enabled: !input.classificationOnly, maxRetries: 2, baseDelayMs: 2000, maxAgentDelayMs: 60000, provider: { maxRetries: 0, timeoutMs: 120000 } } })
   const loader = new DefaultResourceLoader({ cwd: directory, agentDir: directory, settingsManager: settings,
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, systemPrompt: input.system })
@@ -86,7 +90,7 @@ async function run (input: any) {
     messages: input.sourceMessages.slice(cursor - input.sourceOffset).flat(),
     ...(supplied ? { attachmentInputIndex: supplied.index, textAttachments: supplied.texts } : {}),
   })
-  let accepted = false
+  let accepted = false, summarizing = false, beforePrompt = false
   let activeGoal = !!input.activeGoal, tokens = 0, requests = 0, settled = false, lastError = '', lastText = '', stalls = 0, previousText = ''
   let thinkingChars = 0, toolChars = 0
   let nativeTools = 0, previousTools = 0
@@ -122,13 +126,13 @@ async function run (input: any) {
         if (cancelled) throw new Error('Cancelled')
         // The SDK has persisted the user message before opening its model stream.
         // Reconcile this durable cursor after a process/host crash; never resend accepted input.
-        const persisted = !accepted && manager.getEntries().find((entry: any) => {
+        const persisted = !summarizing && !accepted && manager.getEntries().find((entry: any) => {
           if (entry.type !== 'message' || entry.message.role !== 'user') return false
           const content = entry.message.content
           const text = typeof content === 'string' ? content : content.filter((part: any) => part.type === 'text').map((part: any) => part.text).join('')
           return text === prompt || (images.length > 0 && text.startsWith(prompt + '\n\n'))
         })
-        if (supplied && !accepted) {
+        if (supplied && !summarizing && !accepted) {
           if (!persisted || persisted.type !== 'message' || persisted.message.role !== 'user' || !Array.isArray(persisted.message.content)) {
             throw new Error('Pi did not persist the expected attachment message.')
           }
@@ -156,7 +160,9 @@ async function run (input: any) {
           if (event.type === 'done' || event.type === 'error') {
             const message = event.type === 'done' ? event.message : event.error
             tokens += Math.max(0, message.usage?.totalTokens || 0)
-            send({ type: 'usage', tokens, inputTokens: (message.usage?.input || 0) + (message.usage?.cacheRead || 0) + (message.usage?.cacheWrite || 0) })
+            // A summary is billable but its prompt is not the new context size.
+            send({ type: 'usage', tokens, inputTokens: summarizing ? undefined :
+              (message.usage?.input || 0) + (message.usage?.cacheRead || 0) + (message.usage?.cacheWrite || 0) })
           }
           output.push(event)
         }
@@ -188,20 +194,31 @@ async function run (input: any) {
         : message.stopReason === 'error' ? message.errorMessage || 'Pi inference failed' : ''
       lastText = message.content.filter(part => part.type === 'text').map(part => part.text).join('')
     }
-    if (['auto_retry_start', 'auto_retry_end', 'compaction_start', 'compaction_end', 'summarization_retry_scheduled', 'agent_settled'].includes(event.type)) send({ type: 'lifecycle', event })
+    if (event.type === 'compaction_start' || event.type === 'compaction_end') {
+      summarizing = event.type === 'compaction_start'
+      send({ type: 'lifecycle', event: beforePrompt ? { ...event, reason: 'threshold' } : event })
+    } else if (['auto_retry_start', 'auto_retry_end', 'summarization_retry_scheduled', 'agent_settled'].includes(event.type)) send({ type: 'lifecycle', event })
     if (event.type === 'agent_settled') settled = true
   })
   await new Promise(resolve => { pending.set('start', resolve); send({ type: 'ready', file: manager.getSessionFile() }) })
   if (cancelled) throw new Error('Cancelled')
-  if (input.compact) {
+  // Pi checks the previous response before a new prompt. Include the pending
+  // user input too, but keep it outside the history being summarized.
+  const used = settings.getCompactionEnabled() && input.file ? session.getContextUsage()?.tokens : undefined
+  beforePrompt = used != null && used < compactAt && used + estimateTokens({
+    role: 'user', content: [{ type: 'text', text: prompt }, ...images], timestamp: Date.now(),
+  }) >= compactAt
+  if (input.compact || beforePrompt) {
     try {
-      await session.compact('Preserve all user constraints, goal, active skills, pending workflow checkpoints, observed results, and unknown actions. Never infer completion from a sent command.')
-      lastText = 'Context compacted; original Pi session entries retained.'
+      await session.compact('Preserve all user constraints, goal, active skills, latest task_plan revision and steps, pending workflow checkpoints, observed results, and unknown actions. Never infer completion from a sent command.')
+      if (input.compact) lastText = 'Context compacted; original Pi session entries retained.'
     } catch (error: any) {
       if (!/^(Already compacted|Nothing to compact \(session too small\))$/.test(error.message)) throw error
-      lastText = 'History is already compact or too short to compact.'
+      if (input.compact) lastText = 'History is already compact or too short to compact.'
     }
-  } else {
+    beforePrompt = false
+  }
+  if (!input.compact) {
     let nextPrompt = prompt
     let nextImages = images.length ? images : undefined
     do {

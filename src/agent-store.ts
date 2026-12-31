@@ -38,6 +38,8 @@ export interface ApiSession {
   turns: ApiTurn[]
   totalTokens: number
   lastInputTokens?: number
+  /** Direct API usage through the last response. Older snapshots cover input only. */
+  lastOutputTokens?: number
   lastInputMessageCount?: number
   compactSkill?: boolean
   nativeContextUsage?: ModelContextUsage

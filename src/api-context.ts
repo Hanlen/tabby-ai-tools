@@ -45,12 +45,12 @@ export function automaticBoundary (messages: any[], previous: number, window: nu
 }
 
 /** Provider input usage includes the system prompt and tool schemas. Count only newer messages on top. */
-export function shouldCompactApi (session: ApiSession, window: number, maxOutput: number, fixedChars: number): boolean {
+export function shouldCompactApi (session: ApiSession, window: number, fixedChars: number): boolean {
   if (!(window > 0)) return false
-  const threshold = Math.min(window * 0.75, window - Math.min(window / 2, maxOutput))
-  if (session.lastInputTokens !== undefined && session.lastInputMessageCount !== undefined) {
+  const threshold = Math.ceil(window * 0.8)
+  if (session.lastInputTokens && session.lastInputMessageCount !== undefined) {
     const added = estimatedApiInput(session.messages.slice(session.lastInputMessageCount))
-    if (session.lastInputTokens + added >= threshold) return true
+    return session.lastInputTokens + (session.lastOutputTokens || 0) + added >= threshold
   }
   // Without usage, leave room for fixed instructions without repeatedly compacting tiny histories.
   const fixed = session.lastInputTokens === undefined ? Math.min(fixedChars / 3, threshold / 2) : 0

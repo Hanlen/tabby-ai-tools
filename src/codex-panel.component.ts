@@ -1668,6 +1668,16 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     return { ...settings, ...(!model ? { model: speed.model } : {}), turnSpeed: speed }
   }
 
+  private sidebarExecution (settings: AgentSettings, owner?: ChatEntry): AgentSettings {
+    const execution = this.withSpeed(settings)
+    const profile = this.codex.profile
+    if (!profile || (profile.runtime && profile.runtime !== 'pi')) return execution
+    // The connection proxy can supply properties absent from the base config.
+    return { ...execution, model: execution.model, reasoningEffort: execution.reasoningEffort,
+      threads: execution.threads, tabToolThreads: execution.tabToolThreads,
+      sidebarPlan: { complexity: owner?.routeComplexity, prior: owner?.plan } }
+  }
+
   private async setFastMode (args: string[]): Promise<void> {
     const action = args[0]?.toLowerCase() || 'toggle'
     if (args.length > 1 || (args.length === 1 && !['on', 'off', 'status'].includes(action))) {
@@ -2761,7 +2771,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         }
         attached?.check()
         const activeRoute = record || (priorGoalActive && this.taskRoute?.state !== 'cancelled_before_dispatch' ? this.taskRoute : undefined)
-        let execution = this.withSpeed(activeRoute ? this.executionSettings(activeRoute, routing, prepared?.admit) : await this.fixedExecutionSettings())
+        let execution = this.sidebarExecution(activeRoute ? this.executionSettings(activeRoute, routing, prepared?.admit) : await this.fixedExecutionSettings(), navigationEntry)
         if (attached) execution = { ...execution, checkRoutedDispatch: attached.check }
         attached?.check()
         if (!priorGoalActive) await this.codex.setGoal(this.threadId, text, budget > 0 && record ? budget - (record.classifierTokens ?? 0) : budget)
@@ -2853,7 +2863,9 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
       this.outputCursor = output.cursor
       try {
         const route = this.taskRoute && ['submitted', 'execution_unknown', 'dispatch_pending'].includes(this.taskRoute.state) ? this.taskRoute : undefined
-        const execution = this.withSpeed(this.executionSettings(route))
+        const previous = [...this.entries].reverse().find(entry => entry.kind === 'user' && entry.turnId)?.turnId
+        const owner = this.entries.find(entry => entry.kind === 'user' && entry.turnId === previous)
+        const execution = this.sidebarExecution(this.executionSettings(route), owner)
         if (debug) this.updateRoutingDebug(debug, { status: '正在提交回合…', target: this.routingDebugModel(execution) })
         this.turnTerminalSource = this.boundSource() ? undefined : terminalSource
         const startedTurnId = await this.codex.startTurn(this.threadId, text, this.cwd, execution, [output.message, this.agents?.memory?.enabled ? this.agents.memory.activeLibrary?.executionContext(this.threadId) : ''].filter(Boolean).join('\n\n'))
@@ -3169,7 +3181,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         const previousTurn = [...this.entries].reverse().find(entry => entry.kind === 'user' && entry.turnId)?.turnId
         const pendingInput = this.entries.some(entry => entry.kind === 'user' && entry.outcome === 'running' && !entry.turnId)
         const owner = previousTurn && this.entries.find(item => item.kind === 'user' && item.turnId === previousTurn)
-        if (!pendingInput && owner && owner.plan && previousTurn !== p.turn.id && this.goalStatus === 'active' && this.busy &&
+        if (!pendingInput && owner && (owner.plan || this.apiMode) && previousTurn !== p.turn.id && this.goalStatus === 'active' && this.busy &&
             this.latestTurnStatus !== 'completed') {
           // Explicit continuation after an interruption must not rewrite the stopped question's outcome.
           this.entries.push({ id: 'continue-' + p.turn.id, turnId: p.turn.id, kind: 'user', text: this.t('继续当前目标'),

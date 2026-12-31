@@ -2,7 +2,7 @@ import { ChangeDetectorRef, Component, Injectable, NgZone, OnDestroy, OnInit } f
 import { ConfigService, PlatformService } from 'tabby-core'
 import { SettingsTabProvider } from 'tabby-settings'
 import { AgentSettings } from './config'
-import { ApiProfile, ApiProvider, ApiFormat, ApiKeySource, apiKeySource, apiPath, normalizeApiProfile, PROVIDER_ENV, PROVIDER_URLS, PROVIDER_REGIONS } from './agent-types'
+import { ApiProfile, ApiProvider, ApiFormat, ApiKeySource, apiKeySource, apiPath, isLocalModelEndpoint, normalizeApiProfile, PROVIDER_ENV, PROVIDER_URLS, PROVIDER_REGIONS } from './agent-types'
 import { AgentSecretsService } from './agent-secrets.service'
 import { agentId } from './agent-store'
 import { apiUrl, withAbort } from './api-transport'
@@ -37,6 +37,7 @@ import * as os from 'os'
 @Component({ host: { class: 'ai-tools-settings-host' }, template: require('./settings.pug'), styles: [require('./settings.css')] })
 export class CodexSettingsComponent implements OnInit, OnDestroy {
   readonly t = translate
+  readonly isLocalModelEndpoint = isLocalModelEndpoint
   readonly languages = SUPPORTED_LANGUAGES
   get direction (): string { return textDirection() }
   get languageCode (): string { return getLanguage() }
@@ -185,13 +186,17 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
     this.draftSaving = true
     const previous = this.settings.apiProfiles || []
     const saved = JSON.parse(JSON.stringify(profile))
+    const current = previous.find(p => p.id === profile.id)
+    const webChanged = isLocalModelEndpoint(saved) &&
+      (current?.webEnabled !== saved.webEnabled || current?.webAutoApprove !== saved.webAutoApprove)
     // Thread references may change in a sidebar while this settings draft is open.
-    saved.threads = { ...(previous.find(p => p.id === profile.id)?.threads || profile.threads) }
-    this.settings.apiProfiles = previous.some(p => p.id === profile.id) ? previous.map(p => p.id === profile.id ? saved : p) : [...previous, saved]
+    saved.threads = { ...(current?.threads || profile.threads) }
+    this.settings.apiProfiles = current ? previous.map(p => p.id === profile.id ? saved : p) : [...previous, saved]
     try {
       await this.config.save()
       profile.threads = { ...saved.threads }
-      this.draftNotice = 'Saved locally; account access unverified. Reconnect in the sidebar when idle to apply.'
+      this.draftNotice = webChanged ? '已保存。联网设置从下一轮生效。更换模型或地址后，请在空闲时重连。'
+        : 'Saved locally; account access unverified. Reconnect in the sidebar when idle to apply.'
     } catch {
       this.settings.apiProfiles = previous
       this.draftNotice = 'Save failed; draft retained. Check the configuration directory.'

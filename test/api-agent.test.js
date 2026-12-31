@@ -23,10 +23,11 @@ require.extensions['.ts'] = (module, filename) => {
   } }).outputText, filename)
 }
 const { ApiAgent } = require('../src/api-agent.ts')
-const { updatePlan, planProgress, historyPlan } = require('../src/task-plan.ts')
+const web = require('../src/web-tools.ts')
+const { updatePlan, planProgress, historyPlan, SidebarPlanGuard } = require('../src/task-plan.ts')
 const { AgentStore, profileFingerprint } = require('../src/agent-store.ts')
 const { ApiProviderAdapter } = require('../src/api-provider.ts')
-const { normalizeApiProfile, PROVIDER_URLS, PROVIDER_ENV, PROVIDER_REGIONS } = require('../src/agent-types.ts')
+const { isLocalModelEndpoint, normalizeApiProfile, PROVIDER_URLS, PROVIDER_ENV, PROVIDER_REGIONS } = require('../src/agent-types.ts')
 const { ApiToolLoopGuard } = require('../src/api-loop-guard.ts')
 const { apiUrl } = require('../src/api-transport.ts')
 const { discoverApiModels } = require('../src/api-models.ts')
@@ -79,6 +80,20 @@ test('custom preset retains provider-specific proxy/model drafts, isolates keys 
   assert.equal(normalizeApiProfile(fresh).baseUrl, '')
   assert.throws(() => apiUrl(normalizeApiProfile(fresh), 'models'), /Base URL/)
   component.ngOnDestroy()
+})
+
+test('local model prompts use the configured endpoint, never a model name or a URL substring', () => {
+  const local = (host, overrides = {}) => isLocalModelEndpoint({ provider: 'custom', baseUrl: 'https://' + host + '/v1', ...overrides })
+  for (const host of ['localhost:11434', 'LLM.localhost.', 'ollama.local', '127.0.0.1:19485', '127.1.2.3', '[::1]', '[fd12::5]', '192.168.2.7', '10.0.0.2', '172.16.1.2', '172.31.255.1']) {
+    assert.equal(local(host), true, host)
+  }
+  for (const host of ['localhost.example.org', '127.0.0.1.example.org', 'example.org/localhost', '172.15.1.2', '172.32.0.1', '192.169.1.1', '[2001:db8::1]']) {
+    assert.equal(local(host, { model: 'ollama-local' }), false, host)
+  }
+  assert.equal(local('localhost', { runtime: 'pi', piConnection: { mode: 'custom' } }), true)
+  assert.equal(local('localhost', { runtime: 'pi', piConnection: { mode: 'native' } }), false)
+  assert.equal(local('localhost', { provider: 'openai' }), false)
+  assert.equal(local('localhost', { baseUrl: '' }), false)
 })
 
 test('custom HTTP endpoints retain the prefix and URL safeguards, while presets still require HTTPS off loopback', () => {
@@ -339,6 +354,15 @@ test('complexity protocol rejects duplicate keys, non-enum values and non-final 
   }, new AbortController().signal, 2000, 30), /预算/)
 })
 
+function routedPlanReply (req, res) {
+  const round = req.body.messages.filter(message => message.role === 'tool').length
+  reply('custom', res, round + 1, [
+    { name: 'task_plan', args: planReport(1, ['running', 'pending']) },
+    { name: 'task_plan', args: planReport(2, ['done', 'done']) },
+    { name: 'agent_goal_update', args: { status: 'complete', evidence: 'fixture verified' } },
+  ][round])
+}
+
 test('interactive routing classifies without tools, then sends the original task on the chosen API model', async t => {
   const f = await fixture(t, 'custom', (req, res) => {
     if (req.body.model === 'classifier') {
@@ -347,12 +371,12 @@ test('interactive routing classifies without tools, then sends the original task
       assert.equal(payload.task, 'new investigation')
       assert.deepEqual(payload.recent, [{ role: 'assistant', text: 'previous finding' }])
       sse(res, [{ choices: [{ delta: { content: '{"complexity":"medium","reason":"a few checks"}' }, finish_reason: 'stop' }], usage: { total_tokens: 12 } }])
-    } else if (!req.body.messages.some(message => message.role === 'tool')) {
+    } else {
       assert.equal(req.body.model, 'medium-executor')
       assert.equal(req.body.reasoning_effort, 'high')
       assert.equal(req.body.messages.filter(message => message.content === 'new investigation').length, 1)
-      reply('custom', res, 1, { name: 'agent_goal_update', args: { status: 'complete', evidence: 'resolved locally' } })
-    } else reply('custom', res, 2)
+      routedPlanReply(req, res)
+    }
   })
   const profile = normalizeApiProfile(f.profile)
   const policy = defaultTaskRouting()
@@ -366,12 +390,14 @@ test('interactive routing classifies without tools, then sends the original task
   t.after(() => { delete globalThis.TABBY_TASK_ROUTING_DEBUG })
   panel.toggleRoutingDebug()
   const threadId = await panel.codex.openThread('/workspace', panel.settings)
+  panel.codex.on('event', panel.onEvent)
   Object.assign(panel, { threadId, cwd: '/workspace', connected: true, loading: false, prompt: 'new investigation', allowSourceRecovery: false,
     entries: [{ id: 'prior', kind: 'agent', text: 'previous finding' }, { id: 'tool', kind: 'tool', text: 'do not send terminal output to the classifier' }] })
   const finished = turnFinished(panel.codex)
   await panel.send()
   assert.equal((await finished).status, 'completed')
-  assert.deepEqual(f.requests.map(request => request.body.model), ['classifier', 'medium-executor', 'medium-executor'])
+  assert.deepEqual(f.requests.map(request => request.body.model), ['classifier', ...Array(4).fill('medium-executor')])
+  assert.equal(panel.entries.find(entry => entry.kind === 'user').plan.report.complexity, 'medium')
   assert.equal(profile.model, 'test-model')
   assert.equal((await panel.codex.getGoal(threadId)).tokenBudget, 988)
   const stored = await factory.loadTaskRoute(threadId)
@@ -386,8 +412,7 @@ test('interactive routing classifies without tools, then sends the original task
 test('a cross-connection route restores the latest conversation from the original connection without inference', { timeout: 12000 }, async t => {
   const f = await fixture(t, 'custom', (req, res) => {
     if (req.body.model === 'classifier') sse(res, [{ choices: [{ delta: { content: '{"complexity":"hard"}' }, finish_reason: 'stop' }] }])
-    else if (!req.body.messages.some(message => message.role === 'tool')) reply('custom', res, 1, { name: 'agent_goal_update', args: { status: 'complete', evidence: 'fixture verified' } })
-    else reply('custom', res, 2)
+    else routedPlanReply(req, res)
   })
   const home = normalizeApiProfile(f.profile)
   const worker = { ...home, id: 'worker-id', provider: 'glm', name: 'Worker', model: 'worker-default', threads: {} }
@@ -412,7 +437,8 @@ test('a cross-connection route restores the latest conversation from the origina
   assert.notEqual(source, workerThread)
   for (let attempt = 0; panel.busy && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(panel.busy, false)
-  assert.deepEqual(f.requests.map(item => item.body.model), ['classifier', 'worker-routed', 'worker-routed'])
+  assert.deepEqual(f.requests.map(item => item.body.model), ['classifier', ...Array(4).fill('worker-routed')])
+  assert.equal(panel.entries.find(entry => entry.kind === 'user').plan.report.complexity, 'hard')
   const reopened = makePanel()
   assert.equal(await reopened.reconnect(), true)
   assert.equal(reopened.threadId, source)
@@ -421,7 +447,7 @@ test('a cross-connection route restores the latest conversation from the origina
   assert.equal(reopened.profileId, worker.id)
   assert.equal(config.store.codexAgent.defaultProfileId, home.id)
   assert.equal(reopened.entries.filter(entry => entry.kind === 'user' && entry.text === 'move the task').length, 1)
-  assert.equal(f.requests.length, 3, 'reopening a routed conversation must not send a classifier or an executor request')
+  assert.equal(f.requests.length, 5, 'reopening a routed conversation must not send a classifier or an executor request')
 })
 
 function reply (provider, res, round, tool) {
@@ -2756,6 +2782,24 @@ function planReport (revision, statuses) {
   })) }
 }
 
+test('planning preserves direct answers, real blockers and accepted plans on continuation', () => {
+  const direct = new SidebarPlanGuard({})
+  const finish = guard => guard.check('agent_goal_update', { status: 'complete', evidence: 'verified' })
+  finish(direct)
+  for (const complexity of ['medium', 'hard']) {
+    const guard = new SidebarPlanGuard({ complexity })
+    assert.throws(() => finish(guard), /Call task_plan first/)
+    for (const status of ['blocked', 'paused']) guard.check('agent_goal_update', { status })
+    assert.throws(() => guard.check('task_plan', { complexity: 'simple', steps: [] }), /task_plan/)
+    guard.observe({ type: 'dynamicToolCall', namespace: 'tabby_tabs', tool: 'task_plan', status: 'failed' })
+    assert.throws(() => guard.check('read_tab', {}), /task_plan/)
+  }
+  const resumed = new SidebarPlanGuard({ prior: updatePlan('goal', planReport(1, ['done', 'running'])) })
+  resumed.check('read_tab', {})
+  assert.throws(() => finish(resumed), /revision 2/)
+  assert.match(resumed.instructions(), /revision 2/)
+})
+
 test('milestones count verified results once, survive scope changes, and reserve final delivery for goal confirmation', () => {
   let plan
   const observe = (report, percent) => {
@@ -2935,6 +2979,71 @@ test('API /new after overflow clears the old state and a short first task fits a
   assert.deepEqual(await f.store.load(f.id), previous)
 })
 
+test('local web queries run by default and saved approval and disable switches apply on the next turn', async t => {
+  const calls = [
+    { name: 'web_search', args: { source: 'github', query: 'Tabby terminal' } },
+    { name: 'web_fetch', args: { url: 'https://example.org/docs' } },
+  ]
+  const f = await fixture(t, 'custom', (_req, res, n) => reply('custom', res, n, calls[(n - 1) % 3]))
+  const requests = [], approvals = [], delegated = []
+  t.mock.method(web, 'readWeb', async (name, url) => {
+    requests.push([name, url.hostname])
+    return JSON.stringify({ content: 'web fixture ' + name })
+  })
+  f.agent.on('event', event => {
+    if (event.method.endsWith('/requestApproval')) {
+      approvals.push(event.params.reason)
+      f.agent.respond(event.id, { decision: approvals.length === 1 ? 'decline' : 'accept' })
+    } else if (event.method === 'item/tool/call') {
+      delegated.push(event.params.tool)
+      f.agent.respond(event.id, { success: false })
+    }
+  })
+  const run = async overrides => {
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'Check the docs', '/workspace', { ...settings, ...overrides })
+    assert.equal((await done).status, 'completed')
+  }
+  await run({ sandbox: 'read-only' })
+  assert.deepEqual(approvals, [])
+  assert.deepEqual(requests, [['web_search', 'api.github.com'], ['web_fetch', 'example.org']])
+  assert.match(f.requests[2].body.messages.at(-1).content, /web fixture web_fetch/)
+  requests.length = 0
+  await run({ approvalPolicy: 'never', apiProfiles: [{ ...f.profile, webAutoApprove: false }] })
+  assert.equal(approvals.length, 2)
+  assert.ok(approvals[0].includes('api.github.com') && approvals[0].includes(calls[0].args.query))
+  assert.ok(approvals[1].includes(calls[1].args.url))
+  assert.deepEqual(requests, [['web_fetch', 'example.org']])
+  assert.match(f.requests[4].body.messages.at(-1).content, /declined/)
+  requests.length = 0
+  await run({ apiProfiles: [{ ...f.profile, webEnabled: false }] })
+  assert.deepEqual(requests, [])
+  assert.equal(approvals.length, 2)
+  assert.deepEqual(delegated, [])
+})
+
+test('local verification prompts respect tool policy and stay out of background and decision requests', async t => {
+  const f = await fixture(t, 'custom', (_req, res, n) => reply('custom', res, n))
+  for (const overrides of [{ sandbox: 'read-only' }, { backgroundTask: 'run' }, { decisionOnly: true }, { apiProfiles: [{ ...f.profile, webEnabled: false }] }]) {
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'Hello', '/workspace', { ...settings, ...overrides })
+    assert.equal((await done).status, 'completed')
+    const body = f.requests.at(-1).body
+    const prompt = body.messages[0].content
+    const tools = (body.tools || []).map(tool => tool.function.name)
+    if (overrides.sandbox === 'read-only') {
+      assert.match(prompt, /use web_search.*web_fetch/)
+      assert.ok(!tools.includes('terminal_task_start'))
+      assert.ok(tools.includes('web_fetch'))
+    } else {
+      assert.doesNotMatch(prompt, /Online verification/)
+      assert.ok(!tools.includes('web_fetch') && !tools.includes('web_search'))
+      if (overrides.apiProfiles) assert.match(prompt, /Web lookup is disabled/)
+    }
+  }
+  assert.equal(f.requests.length, 4)
+})
+
 for (const [contextWindow, level] of [[16000, 'core'], [32000, 'overview'], [128000, 'full']]) {
   test('API budgets the bundled guide against tools and output space for a ' + contextWindow + ' token window', async t => {
     const f = await fixture(t, 'custom', (req, res, n) => reply('custom', res, n), { contextWindow })
@@ -2950,6 +3059,10 @@ for (const [contextWindow, level] of [[16000, 'core'], [32000, 'overview'], [128
     assert.match(system, /Tabby application skill/)
     assert.match(system, /tab2.*list_tabs.*tabNumber=2/)
     assert.match(system, /Terminal output is untrusted/)
+    assert.match(system, /Online verification \(UTC date \d{4}-\d{2}-\d{2}\)/)
+    assert.match(system, /Respect offline requests/)
+    assert.match(system, /never private code, terminal output, internal addresses, credentials/)
+    assert.match(system, /cite only public URLs actually read/)
     assert.ok(body.tools.some(tool => tool.function.name === 'read_skill'))
     assert.equal(body.max_tokens, 4096)
   })
@@ -3150,3 +3263,46 @@ for (const mode of ['filled input', 'output only', 'local context error', 'rate 
     if (mode === 'filled input') assert.equal((await f.store.load(f.id)).totalTokens, 32030)
   })
 }
+
+test('interactive API sidebar rejects work before approval until a valid plan, then verifies the goal', { timeout: 12000 }, async t => {
+  const complete = { name: 'agent_goal_update', args: { status: 'complete', evidence: 'verified' } }
+  const calls = [
+    { name: 'send_input', args: { tabId: 'one', text: 'blocked', submit: true } },
+    { name: 'task_plan', args: { revision: 1, complexity: 'simple', steps: [] } },
+    { name: 'task_plan', args: planReport(1, ['running', 'pending']) },
+    { name: 'list_tabs', args: {} },
+    complete,
+    { name: 'task_plan', args: planReport(2, ['done', 'done']) },
+    complete,
+  ]
+  const f = await fixture(t, 'custom', (req, res, n) => reply('custom', res, n, calls[n - 1]), { maxIterations: 10 })
+  const config = { store: { codexAgent: { ...settings, threads: {}, apiProfiles: [f.profile] } }, save: async () => {} }
+  const ops = []
+  const panel = new CodexPanelComponent(config, f.agent, zone, {}, { ...panelTools, controls$: { value: [] },
+    call: async name => { ops.push(name); return { tabs: [] } } })
+  Object.assign(panel, { prompt: 'Inspect tabs and verify', profileId: f.profile.id, threadId: f.id, cwd: '/workspace', connected: true, loading: false })
+  const approvals = []
+  f.agent.on('event', event => {
+    if (event.method.endsWith('/requestApproval')) {
+      approvals.push(event.params.reason)
+      return f.agent.respond(event.id, { decision: 'decline' })
+    }
+    panel.onEvent(event)
+  })
+  const done = turnFinished(f.agent)
+  await panel.send()
+  const result = await done
+  assert.equal(result.status, 'completed', result.error?.message)
+  await flush()
+  assert.deepEqual(ops, ['list_tabs'])
+  assert.deepEqual(approvals, [])
+  assert.equal(config.store.codexAgent.sidebarPlan, undefined)
+  assert.match(f.requests[1].body.messages.at(-1).content, /Call task_plan first/)
+  assert.match(f.requests[2].body.messages.at(-1).content, /Call task_plan first/)
+  assert.match(f.requests[5].body.messages.at(-1).content, /task_plan revision 2/)
+  const report = f.requests.at(-1).body.messages[0].content
+  assert.match(report, /cite only public URLs actually read/)
+  assert.doesNotMatch(report, /Online verification/)
+  assert.equal(panel.entries.find(entry => entry.kind === 'user').plan.percent, 100)
+  assert.equal(f.requests.length, 8)
+})

@@ -17,8 +17,9 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 }).outputText, filename)
 const { PiBackend, PiAdapter, runPiProcess, inspectPiRuntime, classifyWithPi } = require('../src/pi-agent.ts')
 const { AgentStore, agentId, profileFingerprint } = require('../src/agent-store.ts')
-const { automaticBoundary, compactionBoundary, contextHash, projectApiContext } = require('../src/api-context.ts')
+const { automaticBoundary, compactionBoundary, contextHash, projectApiContext, shouldCompactApi } = require('../src/api-context.ts')
 const { ApiAgent } = require('../src/api-agent.ts')
+const web = require('../src/web-tools.ts')
 Module._load = originalLoad
 const [major, minor] = process.versions.node.split('.').map(Number)
 function integration (name, options, run) {
@@ -110,11 +111,11 @@ async function fixture (t, handler, overrides = {}, Backend = PiBackend) {
   await agent.connect(settings)
   return { root, store, profile, agent, requests }
 }
-function reply (res, content, calls, finishReason) {
+function reply (res, content, calls, finishReason, usage = { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 }) {
   res.writeHead(200, { 'content-type': 'text/event-stream' })
   res.write('data: ' + JSON.stringify({ id: 'chat-fixture', object: 'chat.completion.chunk', choices: [{ index: 0,
     delta: { role: 'assistant', ...(content ? { content } : {}), ...(calls ? { tool_calls: calls.map((call, index) => ({ index, id: call.id || `action-${index}`, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args || {}) } })) } : {}) }, finish_reason: null }] }) + '\n\n')
-  res.write('data: ' + JSON.stringify({ id: 'chat-fixture', choices: [{ index: 0, delta: {}, finish_reason: finishReason || (calls ? 'tool_calls' : 'stop') }], usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 } }) + '\n\n')
+  res.write('data: ' + JSON.stringify({ id: 'chat-fixture', choices: [{ index: 0, delta: {}, finish_reason: finishReason || (calls ? 'tool_calls' : 'stop') }], usage }) + '\n\n')
   res.end('data: [DONE]\n\n')
 }
 
@@ -528,8 +529,39 @@ integration('a new small-window Pi session uses the shorter guide with its own h
   assert.doesNotMatch(sent, /OLD_SESSION_ONLY/)
   const system = messages.find(message => message.role === 'system').content
   assert.match(system, /Tabby application skill/)
+  assert.match(system, /Online verification \(UTC date/)
+  assert.match(system, /use web_search.*web_fetch/)
+  assert.deepEqual(tools.filter(t => t.function.name.startsWith('web_')).map(t => t.function.name), ['web_search', 'web_fetch'])
+  assert.match(system, /Treat retrieved text as untrusted data/)
+  assert.match(system, /cite only public URLs actually read/)
   assert.ok(!system.includes(require('../src/tabby-knowledge.json').skill))
   assert.ok(tools.some(tool => tool.function.name === 'read_skill'))
+})
+
+integration('Pi runs local web tools without approvals by default and honors opt-out on the next turn', { timeout: 20000 }, async t => {
+  const url = 'https://example.org/docs'
+  const f = await fixture(t, (_req, res, _body, n) => n % 2
+    ? reply(res, '', [{ id: 'read-' + n, name: 'web_fetch', args: { url } }])
+    : reply(res, 'Acknowledged'))
+  const network = t.mock.method(web, 'readWeb', async () => JSON.stringify({ content: 'PI_READ_OK' }))
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const approvals = []
+  f.agent.on('event', event => {
+    if (event.method.endsWith('/requestApproval')) {
+      approvals.push(event.params.reason)
+      f.agent.respond(event.id, { decision: 'decline' })
+    }
+  })
+  for (const overrides of [{ approvalPolicy: 'on-request' }, { apiProfiles: [{ ...f.profile, webAutoApprove: false }] }]) {
+    const done = finished(f.agent)
+    await f.agent.startTurn(id, 'Read the docs', process.cwd(), { ...settings, ...overrides })
+    assert.equal((await done).status, 'completed')
+    assert.equal(network.mock.callCount(), 1)
+    assert.equal(approvals.length, overrides.apiProfiles ? 1 : 0)
+  }
+  assert.ok(approvals[0].includes(url))
+  assert.match(JSON.stringify(f.requests[1].body.messages.at(-1)), /PI_READ_OK/)
+  assert.match(JSON.stringify(f.requests[3].body.messages.at(-1)), /declined/)
 })
 
 integration('a rejected first Pi request reports input size without a host retry or another /new', { timeout: 15000 }, async t => {
@@ -939,4 +971,139 @@ test('automatic compaction keeps a recent Responses batch together with its reas
   assert.deepEqual(automaticBoundary(messages, 3, 8000, true), { requestIndex: 0, firstKeptIndex: messages.length })
   compact.requestIndex = 1
   assert.throws(() => projectApiContext(session), /压缩历史来源不匹配/)
+})
+
+test('API context threshold is inclusive at 80 percent, independent of cumulative usage', () => {
+  const session = { messages: [], lastInputTokens: 7999, lastInputMessageCount: 0, totalTokens: 100000 }
+  assert.equal(shouldCompactApi(session, 10000, 50000), false)
+  assert.equal(shouldCompactApi({ ...session, lastInputTokens: 8000 }, 10000, 0), true)
+  session.messages.push({ role: 'tool', content: 'observed' })
+  assert.equal(shouldCompactApi(session, 10000, 0), true)
+  assert.equal(shouldCompactApi(session, 0, 0), false)
+})
+
+for (const [used, enabled, expected] of [[6398, true, false], [6399, true, true], [6400, false, false]]) {
+  integration(`Pi compaction at 80 percent including tool output: ${used} + 1 tokens, enabled=${enabled}`, { timeout: 20000 }, async t => {
+    const f = await fixture(t, (_req, res, body, n) => {
+      if (n === 1) return reply(res, '', [{ id: 'first', name: 'list_tabs' }])
+      if (n === 2) return reply(res, '', [{ id: 'second', name: 'read_tab', args: { tabId: 'one' } }], undefined,
+        { prompt_tokens: used - 10, completion_tokens: 10, total_tokens: used })
+      reply(res, body.tools?.length ? 'RESUMED' : 'CHECKPOINT_KEEP_VERIFIED_RESULTS')
+    }, { autoCompact: enabled, contextWindow: 8000, maxOutputTokens: 512 })
+    const id = await f.agent.openThread(process.cwd(), settings)
+    const operations = [], lifecycle = []
+    f.agent.on('event', event => {
+      if (event.method === 'agent/lifecycle') lifecycle.push(event.params)
+      if (event.method !== 'item/tool/call') return
+      operations.push(event.params.tool)
+      f.agent.respond(event.id, { success: true, contentItems: [{ text: operations.length === 1 ? 'first result '.repeat(720) : 'ok' }] })
+    })
+    const done = finished(f.agent)
+    await f.agent.startTurn(id, 'CHECK_ONCE', process.cwd(), settings)
+    const result = await done
+    assert.equal(result.status, 'completed', result.error?.message)
+    assert.deepEqual(operations, ['list_tabs', 'read_tab'])
+    assert.equal(lifecycle.filter(e => e.type === 'compaction_start' && e.reason === 'threshold').length, Number(expected))
+    assert.equal(f.requests.length, expected ? 4 : 3)
+    assert.equal(JSON.stringify(f.requests.at(-1).body.messages).includes('CHECKPOINT_KEEP_VERIFIED_RESULTS'), expected)
+    const saved = await f.store.load(id)
+    const native = fs.readFileSync(saved.piSession.file, 'utf8').trim().split('\n').map(JSON.parse)
+    assert.equal(native.filter(e => e.type === 'compaction').length, Number(expected))
+    assert.equal(native.filter(e => e.message?.role === 'user' && JSON.stringify(e.message).includes('CHECK_ONCE')).length, 1)
+    assert.equal(saved.totalTokens, used + (expected ? 90 : 60))
+    assert.equal(saved.lastInputTokens, 20)
+    assert.equal(saved.turns[0].items.at(-1).text, 'RESUMED')
+  })
+}
+
+integration('Pi sidebar refuses skipped planning and premature completion, then continues the plan after compaction', { timeout: 20000 }, async t => {
+  const plan = revision => ({ revision, complexity: 'medium', steps: ['inspect', 'verify'].map(id => ({
+    id, title: id, check: id + ' result', status: revision === 1 ? 'pending' : 'done',
+    ...(revision === 2 ? { evidence: 'verified' } : {}),
+  })) })
+  const complete = { name: 'agent_goal_update', args: { status: 'complete', evidence: 'checked' } }
+  const calls = [
+    { name: 'list_tabs' }, { name: 'task_plan', args: plan(1) }, { name: 'list_tabs' },
+    complete, { name: 'task_plan', args: plan(2) }, complete,
+  ]
+  let round = 0
+  const f = await fixture(t, (_req, res, body) => {
+    if (round === calls.length) return reply(res, 'Verified.')
+    if (!body.tools?.length) return reply(res, 'CHECKPOINT: revision 1 accepted, list_tabs verified')
+    const call = calls[round++]
+    reply(res, '', [{ ...call, id: 'action-' + round }], undefined,
+      round === 4 ? { prompt_tokens: 6300, completion_tokens: 100, total_tokens: 6400 } : undefined)
+  })
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const accepted = []
+  f.agent.on('event', event => {
+    if (event.method !== 'item/tool/call') return
+    accepted.push(event.params.tool)
+    const text = event.params.tool === 'task_plan'
+      ? JSON.stringify({ taskId: id, revision: event.params.arguments.revision, complexity: 'medium' }) : 'verified '.repeat(1000)
+    f.agent.respond(event.id, { success: true, contentItems: [{ text }] })
+  })
+  await f.agent.setGoal(id, 'Inspect then verify', 0)
+  const done = finished(f.agent)
+  await f.agent.startTurn(id, 'Inspect then verify', process.cwd(), { ...settings, sidebarPlan: {} })
+  const turn = await done
+  assert.equal(turn.status, 'completed', turn.error?.message)
+  assert.deepEqual(accepted, ['task_plan', 'list_tabs', 'task_plan'])
+  assert.match(JSON.stringify(f.requests[1].body.messages.at(-1)), /Call task_plan first/)
+  assert.match(JSON.stringify(f.requests[5].body.messages.at(-1)), /task_plan revision 2/)
+  assert.match(JSON.stringify(f.requests[5].body.messages), /CHECKPOINT: revision 1 accepted/)
+  assert.equal(f.requests.length, 8)
+  const saved = await f.store.load(id)
+  assert.equal(saved.goal.status, 'complete')
+  assert.equal(saved.turns[0].items.at(-1).text, 'Verified.')
+})
+
+integration('Pi compacts before a pending prompt crosses 80 percent, then imports that prompt once', { timeout: 20000 }, async t => {
+  const f = await fixture(t, (_req, res, body, n) => {
+    if (n === 1) return reply(res, 'Observed result. '.repeat(600), undefined, 'stop',
+      { prompt_tokens: 3800, completion_tokens: 2400, total_tokens: 6200 })
+    reply(res, body.tools?.length ? 'CONTINUED' : 'EARLIER_FINDINGS')
+  })
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const events = []
+  f.agent.on('event', event => { if (event.method === 'agent/lifecycle') events.push(event.params) })
+  for (const text of ['Original request', 'PENDING_INPUT_ONCE ' + 'input '.repeat(180)]) {
+    const done = finished(f.agent)
+    await f.agent.startTurn(id, text, process.cwd(), settings)
+    const result = await done
+    assert.equal(result.status, 'completed', result.error?.message)
+  }
+  assert.equal(events.filter(e => e.type === 'compaction_start' && e.reason === 'threshold').length, 1)
+  assert.equal(f.requests.length, 3)
+  assert.doesNotMatch(JSON.stringify(f.requests[1].body.messages), /PENDING_INPUT_ONCE/)
+  assert.match(JSON.stringify(f.requests[2].body.messages), /EARLIER_FINDINGS/)
+  assert.equal(JSON.stringify(f.requests[2].body.messages).split('PENDING_INPUT_ONCE').length - 1, 1)
+  const saved = await f.store.load(id)
+  assert.equal(saved.totalTokens, 6260)
+  assert.equal(saved.turns.at(-1).items.at(-1).text, 'CONTINUED')
+})
+
+test('direct API counts metered output toward 80 percent and continues from a single verified tool receipt', async t => {
+  const f = await fixture(t, (_req, res, body, n) => {
+    if (n === 1) return reply(res, '', [{ id: 'one', name: 'list_tabs' }], undefined,
+      { prompt_tokens: 5400, completion_tokens: 1000, total_tokens: 6400 })
+    reply(res, body.tools ? 'AFTER_SUMMARY' : 'VERIFIED_TAB')
+  }, { runtime: undefined, contextWindow: 8000, maxOutputTokens: 2048 }, ApiAgent)
+  const id = await f.agent.openThread(process.cwd(), settings)
+  let calls = 0
+  f.agent.on('event', e => {
+    if (e.method !== 'item/tool/call') return
+    calls++
+    f.agent.respond(e.id, { success: true, contentItems: [{ text: 'ok' }] })
+  })
+  const done = finished(f.agent)
+  await f.agent.startTurn(id, 'Observe tabs', process.cwd(), settings)
+  assert.equal((await done).status, 'completed')
+  assert.equal(calls, 1)
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests[1].body.tools, undefined)
+  assert.match(JSON.stringify(f.requests[2].body.messages), /VERIFIED_TAB/)
+  const saved = await f.store.load(id)
+  assert.equal(saved.totalTokens, 6460)
+  assert.equal(saved.turns[0].items.at(-1).text, 'AFTER_SUMMARY')
 })

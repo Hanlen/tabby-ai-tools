@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events'
+import { isIPv4 } from 'net'
 import type { AgentSettings } from './config'
 import type { CodexModel, SavedSession, SessionPage, ThreadConfiguration } from './codex.service'
 import type { AgentInstructions } from './agent-instructions'
@@ -24,6 +25,8 @@ export interface ApiProfile {
   /** External Node >=22.19 executable, never the Electron executable. */
   piNodeExecutable?: string
   autoCompact?: boolean
+  webEnabled?: boolean
+  webAutoApprove?: boolean
   name: string
   provider: ApiProvider
   /** Custom OpenAI-compatible connections default to Chat Completions. */
@@ -47,6 +50,18 @@ export interface ApiProfile {
 
 export function apiKeySource (profile: ApiProfile): ApiKeySource {
   return profile.keySource || (profile.useVault ? 'vault' : 'environment')
+}
+
+/** Match local custom inference endpoints without resolving a user-configured hostname. */
+export function isLocalModelEndpoint (profile: Pick<ApiProfile, 'provider' | 'baseUrl' | 'piConnection' | 'runtime'>): boolean {
+  if ((profile.runtime && profile.runtime !== 'pi') || (profile.piConnection?.mode ?? profile.provider) !== 'custom') return false
+  let url: URL
+  try { url = new URL(profile.baseUrl) } catch { return false }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  const host = url.hostname.replace(/\.$/, '')
+  if (isIPv4(host)) return /^(?:127|10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./.test(host) || host === '0.0.0.0'
+  return host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
+    host === '[::1]' || /^\[f[cd][a-f0-9]{2}:/.test(host)
 }
 
 export interface ModelContextUsage {

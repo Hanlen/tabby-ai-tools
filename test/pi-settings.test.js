@@ -46,6 +46,22 @@ test('saving writes a detached connection; failure retains draft and original co
   assert.equal(f.config.store.codexAgent.apiProfiles[0].name, 'saved name')
   assert.equal(c.selectedProfile.name, 'draft after save'); assert.match(c.draftNotice, /retained/)
 })
+test('local web preferences default on and explicit opt-outs survive saving the connection', async () => {
+  const { component: c, config } = fixture()
+  assert.ok(c.isLocalModelEndpoint(c.selectedProfile))
+  assert.ok(c.selectedProfile.webEnabled !== false && c.selectedProfile.webAutoApprove !== false)
+  for (const [webEnabled, webAutoApprove] of [[true, false], [false, false], [true, true]]) {
+    Object.assign(c.selectedProfile, { webEnabled, webAutoApprove })
+    c.draftChanged(c.selectedProfile)
+    await c.saveDraft(c.selectedProfile)
+    assert.deepEqual(c.draftErrors, [])
+    assert.match(c.draftNotice, /联网设置从下一轮生效/)
+    const saved = config.store.codexAgent.apiProfiles[0]
+    assert.equal(saved.webEnabled, webEnabled)
+    assert.equal(saved.webAutoApprove, webAutoApprove)
+  }
+  c.ngOnDestroy()
+})
 test('custom connections save HTTP LAN addresses in direct, legacy Pi and Pi custom modes', async () => {
   for (const mode of [{}, { runtime: 'pi' }, { runtime: 'pi', piConnection: { version: 1, mode: 'custom', api: 'openai-completions', maxTokens: 1024 } }]) {
     const { component: c, config } = fixture()

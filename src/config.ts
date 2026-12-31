@@ -17,6 +17,8 @@ export interface AgentSettings {
   decisionOnly?: boolean
   /** A scheduled execution has no interactive sidebar to receive task plans. */
   backgroundTask?: 'run' | 'input'
+  /** Transient snapshot for a sidebar turn, including an explicitly resumed goal. */
+  sidebarPlan?: { complexity?: import('./task-routing').TaskComplexity; prior?: import('./task-plan').TaskPlan }
   taskRouting?: TaskRoutingPolicy
   /** Per-turn overlay. Never saved as connection configuration. */
   turnSpeed?: { threadId: string; model: string; tier: import('./model-speed').TurnSpeed; apiFast?: import('./model-speed').ApiFast }

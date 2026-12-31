@@ -185,7 +185,11 @@ export class PiAdapter extends ApiProviderAdapter {
         await this.store.save(this.session)
         send({ type: 'accepted' })
       } else if (message.type === 'text') { text += message.delta; onText(message.delta) }
-      else if (message.type === 'usage') { total = message.tokens; inputTokens = message.inputTokens; onUsage?.(total) }
+      else if (message.type === 'usage') {
+        total = message.tokens
+        if (message.inputTokens !== undefined) inputTokens = message.inputTokens
+        onUsage?.(total)
+      }
       else if (message.type === 'progress') onProgress?.(message.progress)
       else if (message.type === 'lifecycle') {
         const event = { ...message.event }

@@ -87,6 +87,52 @@ export function planProgress (taskId: string, report: Report, confirmed = false)
 }
 export type TaskPlan = ReturnType<typeof planProgress>
 
+/** Per-goal execution policy. Only the sidebar's accepted receipts advance it. */
+export class SidebarPlanGuard {
+  private required: boolean
+  private plan?: TaskPlan
+  constructor (initial: { complexity?: TaskComplexity; prior?: TaskPlan }) {
+    this.plan = initial.prior
+    this.required = initial.complexity === 'medium' || initial.complexity === 'hard' || !!initial.prior?.steps.length
+  }
+
+  instructions (): string {
+    const next = (this.plan?.report.revision || 0) + 1
+    const start = this.plan?.steps.length ? 'Continue the accepted plan. Do not restart completed work.'
+      : (this.required ? 'This task requires a plan before work or completion.' : 'A direct answer without tools needs no plan.') +
+        ' Before any operational tool (including terminal reads and online lookups), call task_plan with at least two steps, including final verification.'
+    return `\n${start} Use the user's language. Start updates at revision ${next} and increment by one after acceptance. Preserve step IDs, titles, checks and dependencies. Update the full plan after each verified milestone. Report all steps done with evidence before agent_goal_update complete.`
+  }
+
+  check (tool: string, args: any): void {
+    if (tool === 'agent_goal_update') {
+      // Always allow an honest blocker or a user-requested pause.
+      if (args.status !== 'complete' || !this.required) return
+      if (this.plan?.steps.length) {
+        if (this.plan.report.steps.every(step => step.status === 'done')) return
+        throw new Error(`Goal still active. Verify unfinished work, then call task_plan revision ${this.plan.report.revision + 1} with the full plan and evidence for each done step before completing the goal. Do not repeat completed actions.`)
+      }
+    } else if (tool === TASK_PLAN_TOOL.name) {
+      if (args.complexity === 'simple' && !this.required && !args.steps.length) return
+      this.required = true
+      if (args.steps.length >= 2) return
+    } else {
+      this.required = true
+      if (this.plan?.steps.length) return
+    }
+    const revision = (this.plan?.report.revision || 0) + 1
+    throw new Error(`Not executed. Call task_plan first. Adapt this example to the actual goal in the user's language: {"revision":${revision},"complexity":"medium","steps":[{"id":"1","title":"Inspect","check":"Current state identified","status":"running"},{"id":"2","title":"Verify","check":"Requested outcome verified","status":"pending"}]}. Wait for acceptance before acting.`)
+  }
+
+  observe (item: unknown): void {
+    const accepted = historyPlan(item)
+    if (accepted) {
+      this.plan = accepted
+      if (accepted.steps.length) this.required = true
+    }
+  }
+}
+
 export function updatePlan (taskId: string, args: unknown, prior?: TaskPlan, routed?: TaskComplexity): TaskPlan {
   const report = parseReport(args)
   const previous = prior?.report
