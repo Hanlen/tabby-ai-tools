@@ -3,17 +3,16 @@ import * as path from 'path'
 import * as os from 'os'
 import { randomBytes } from 'crypto'
 import { promises as fs } from 'fs'
-import { ApiAgent } from './api-agent'
-import { ApiProviderAdapter, ModelResult, ModelToolCall, StreamProgress, ToolDefinition, ToolResult } from './api-provider'
-import { ApiProfile } from './agent-types'
-import { AgentStore, ApiSession, agentId, profileFingerprint } from './agent-store'
+import { ApiAgent, finalReplyInstructions } from './api-agent'
+import { ApiProviderAdapter, ModelResult, ModelToolCall, StreamProgress, ToolDefinition, ToolResult, outputLimitError } from './api-provider'
+import { ApiProfile, apiPath, limitOutputToContext, supportsOutputDiscovery } from './agent-types'
+import { AgentStore, ApiSession, ApiTurn, agentId, profileFingerprint } from './agent-store'
 import { AgentSettings } from './config'
 import { apiSpeedForTurn, ApiSpeedRequest } from './model-speed'
 import { portableMessages } from './agent-context'
 import { resolveClaudeExecutable, runClaudeProcess } from './claude-code-client'
 import { terminateCodexProcess } from './codex-process'
 import { ApiContextOverflow, apiUrl, contextOverflow, withAbort } from './api-transport'
-import { apiPath } from './agent-types'
 import { validatePiProfile, piModels, piModel } from './pi-config'
 import { redactMemory } from './task-memory'
 import { journaledToolCall } from './host-tool-bridge'
@@ -167,10 +166,13 @@ export class PiAdapter extends ApiProviderAdapter {
     } : undefined
     const key = await withAbort(this.getKey(), signal)
     const safe = (value: string) => redactMemory(key ? value.split(key).join('[redacted]') : value, 2000)
-    let text = '', total = 0, inputTokens = 0
+    let streamed = false, total = 0, inputTokens = 0
+    let truncation: Error | undefined
     const recorded: any[] = []
     const result = await runPiProcess(this.runtime, { profile: { ...this.profile, apiKey: undefined, threads: undefined }, key, directory,
+      limitToContext: limitOutputToContext(this.profile),
       file: prior?.file, system, tools, sourceMessages, sourceOffset: start, userAttachments, compact, activeGoal: this.session.goal?.status === 'active',
+      reportInstructions: finalReplyInstructions(this.profile.maxOutputTokens),
       speed: compact || this.classificationOnly ? undefined : this.piSpeed,
       classificationOnly: this.classificationOnly, routed: this.routed || this.session.piRouted === true,
       budget: this.session.goal?.tokenBudget ? Math.max(1, this.session.goal.tokenBudget - this.session.goal.usedTokens) : 0 }, signal, async (message, send, bridgeSignal) => {
@@ -184,7 +186,12 @@ export class PiAdapter extends ApiProviderAdapter {
         this.session.piSession!.messageCount = messages.length
         await this.store.save(this.session)
         send({ type: 'accepted' })
-      } else if (message.type === 'text') { text += message.delta; onText(message.delta) }
+      } else if (message.type === 'text') { streamed = true; onText(message.delta) }
+      else if (message.type === 'assistant_message') {
+        if (message.status === 'incomplete') truncation = outputLimitError(message.maxTokens || this.profile.maxOutputTokens, !message.text?.trim())
+        if (message.text) recorded.push({ role: 'assistant', content: message.text })
+        onProgress?.({ phase: 'assistant_message', text: message.text, status: message.status })
+      }
       else if (message.type === 'usage') {
         total = message.tokens
         if (message.inputTokens !== undefined) inputTokens = message.inputTokens
@@ -209,10 +216,12 @@ export class PiAdapter extends ApiProviderAdapter {
     }).catch(error => {
       // Pi owns recovery. Classify a fresh failure for the sidebar without
       // restarting Pi or resending its accepted prompt.
-      if (!prior && !compact && !this.classificationOnly && !recorded.length && !text && piContextOverflow(error)) throw new ApiContextOverflow()
+      if (truncation) throw truncation
+      if (!prior && !compact && !this.classificationOnly && !recorded.length && !streamed && piContextOverflow(error)) throw new ApiContextOverflow()
       throw new Error(safe(String(error.message || error)))
     })
-    if (compact) { text = result.text; onText(text) }
+    const text = result.text
+    if (compact) onText(text)
     // Only UI/portable history is kept here; Pi JSONL is the sole native model context.
     // Compaction does not import host messages. Keep its input, queued steering and
     // recovery notices pending until a normal prompt acknowledges them in Pi.
@@ -238,11 +247,54 @@ export class PiBackend extends ApiAgent {
       this.runtimeInfo = `Pi SDK · ${runtime.source === 'host' ? 'Tabby built-in Node' : 'compatibility Node'} ${runtime.version} · Electron ${process.versions.electron || 'unavailable'}`
     } finally { if (this.discovery === controller) this.discovery = undefined }
   }
-  async listModels () { return this.profile.piConnection ? piModels(this.profile) : super.listModels() }
-  protected async createAdapter (session: ApiSession, _settings: AgentSettings, call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>): Promise<ApiProviderAdapter> {
+  async listModels () { return this.profile.piConnection && !supportsOutputDiscovery(this.profile) ? piModels(this.profile) : super.listModels() }
+
+  /** Older Pi turns appended every delta to the first progress item. Match the
+   * last tool receipt and exact text suffix before splitting the display copy. */
+  protected async historyTurns (session: ApiSession): Promise<ApiTurn[]> {
+    const turns = await super.historyTurns(session)
+    const file = session.piSession?.file
+    if (!file || path.dirname(file) !== this.piStore.piDirectory(session.id) || !file.endsWith('.jsonl')) return turns
+    const candidates = new Map<string, ApiTurn>()
+    for (const turn of turns) {
+      const last = turn.items[turn.items.length - 1]
+      if (!turn.sourceThreadId && ['completed', 'failed'].includes(turn.status) && last?.type === 'commandExecution' &&
+          last.id?.startsWith('pi-') && turn.items.some(item => item.type === 'agentMessage' && !item.status)) {
+        candidates.set(last.id.slice(3), turn)
+      }
+    }
+    if (!candidates.size) return turns
+    try {
+      const stat = await fs.lstat(file)
+      if (!stat.isFile() || stat.size > 32 * 1024 * 1024) return turns
+      const restored = new Map<ApiTurn, ApiTurn>()
+      let previous: any
+      for (const line of (await fs.readFile(file, 'utf8')).split('\n')) {
+        if (!line.trim()) continue
+        const entry = JSON.parse(line)
+        const message = entry.message
+        const turn = previous?.message?.role === 'toolResult' && previous.id && previous.id === entry.parentId
+          ? candidates.get(previous.message.toolCallId) : undefined
+        previous = entry
+        if (!turn || entry.type !== 'message' || message?.role !== 'assistant' ||
+            message.stopReason !== (turn.status === 'completed' ? 'stop' : 'length') ||
+            message.content.some((part: any) => part.type === 'toolCall')) continue
+        const text = message.content.filter((part: any) => part.type === 'text').map((part: any) => part.text).join('')
+        const merged = turn.items.find(item => item.type === 'agentMessage' && !item.status && item.text?.endsWith(text))
+        if (!merged || !text.trim()) continue
+        const items = turn.items.map(item => item === merged ? { ...item, text: item.text.slice(0, -text.length) } : item)
+        if (merged.text === text) items.splice(turn.items.indexOf(merged), 1)
+        items.push({ id: merged.id + '-result', type: 'agentMessage', text,
+          ...(turn.status === 'completed' ? { status: 'completed', phase: 'final_answer' } : { status: 'incomplete', phase: 'truncated' }) })
+        restored.set(turn, { ...turn, items })
+      }
+      return turns.map(turn => restored.get(turn) || turn)
+    } catch { return turns }
+  }
+
+  protected async createAdapter (session: ApiSession, _settings: AgentSettings, call: (call: ModelToolCall, signal?: AbortSignal) => Promise<ToolResult>, profile: ApiProfile): Promise<ApiProviderAdapter> {
     if (!this.runtime) throw new Error('Pi 尚未连接')
     const target = _settings.routedModel
-    const profile = target ? { ...this.profile, model: target.model, reasoningEffort: target.reasoningEffort } : this.profile
     return new PiAdapter(profile, this.runtime, session, this.piStore, this.key, call, event => this.emit('event', {
       method: 'agent/lifecycle', params: { threadId: session.id, turnId: session.turns[session.turns.length - 1]?.id, ...event },
     }), false, !!target, apiSpeedForTurn(_settings, session.id, profile.model))

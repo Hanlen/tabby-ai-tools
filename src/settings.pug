@@ -274,10 +274,19 @@
                 button.btn.btn-primary(type='button', (click)='saveDraft(profile)', [disabled]='draftSaving || !dirty') {{t("Save connection")}}
                 button.btn.btn-outline-secondary(type='button', (click)='discardDraft(profile)', [disabled]='draftSaving') {{t("Discard draft")}}
                 button.btn.btn-outline-secondary(type='button', (click)='copyProfile(profile)', [disabled]='draftSaving') {{t("Copy as new connection")}}
-                span.settings-muted {{dirty ? t("Unsaved draft — retained when switching connections") : t("Saved locally — reconnect when idle to apply")}}
+                span.settings-muted(*ngIf='dirty || !supportsOutputDiscovery(profile)') {{dirty ? t("Unsaved draft — retained when switching connections") : t("Saved locally — reconnect when idle to apply")}}
               div#connection-draft-status.field-notice(tabindex='-1', *ngIf='draftNotice', [attr.role]='draftErrors.length ? "alert" : "status"')
                 span {{t(draftNotice)}}
                 a(*ngFor='let error of draftErrors', [attr.href]='"#" + error.field') {{t(error.message)}}
+              ng-template(#outputBudget)
+                label.settings-checkbox-label(*ngIf='supportsOutputDiscovery(profile)', [attr.for]='"api-auto-output-" + profile.id')
+                  input(type='checkbox', [id]='"api-auto-output-" + profile.id', [ngModel]='automaticOutput(profile)', (ngModelChange)='setAutomaticOutput(profile, $event)')
+                  span {{t("自动读取模型输出上限")}}
+                small.settings-muted(*ngIf='automaticOutput(profile)') {{t("每次请求按剩余上下文调整。模型未提供上限时沿用配置值。")}}
+                label([attr.for]='"api-output-" + profile.id') {{t("单次最大输出 tokens")}}
+                small.field-notice([id]='"api-output-error-" + profile.id', *ngIf='fieldError("api-output-" + profile.id)') {{fieldError("api-output-" + profile.id)}}
+                input.form-control(type='number', [id]='"api-output-" + profile.id', min='256', [max]='piModel(profile)?.maxTokens || profile.piConnection?.maxTokens || 131072', [disabled]='automaticOutput(profile)', [ngModel]='outputLimit(profile)', (ngModelChange)='setOutputLimit(profile, $event)', [attr.aria-describedby]='"api-output-error-" + profile.id', [attr.aria-invalid]='!!fieldError("api-output-" + profile.id)')
+                small.settings-muted(*ngIf='supportsOutputDiscovery(profile)') {{t("思考和正文共用单次输出额度。保存连接后，新额度从下一轮生效。")}}
               section.settings-section(aria-labelledby='api-basic-heading')
                 h5#api-basic-heading.section-heading
                   span.section-dot(aria-hidden='true')
@@ -300,11 +309,13 @@
                     small.settings-muted {{t("Catalog availability does not prove credentials, account access or tool support. OAuth and cloud identity adapters are pending.")}}
                   .settings-field.settings-field-wide(*ngIf='profile.piConnection && !piModel(profile)')
                     label(for='pi-protocol') {{t("Manual model protocol")}}
-                    select#pi-protocol.form-control([(ngModel)]='profile.piConnection.api', (ngModelChange)='draftChanged(profile)')
+                    select#pi-protocol.form-control([(ngModel)]='profile.piConnection.api', (ngModelChange)='modelConnectionChanged(profile)')
                       option(value='') {{t("Choose an explicit protocol")}}
                       option(*ngFor='let protocol of piProtocols', [value]='protocol') {{protocol}}
                     label(for='pi-model-maximum') {{t("Model maximum output capability (tokens)")}}
                     input#pi-model-maximum.form-control(type='number', min='256', [(ngModel)]='profile.piConnection.maxTokens', (ngModelChange)='draftChanged(profile)')
+                    ng-container(*ngIf='supportsOutputDiscovery(profile)')
+                      ng-container(*ngTemplateOutlet='outputBudget')
                     label(for='pi-model-context') {{t("Explicit context window (tokens)")}}
                     input#pi-model-context.form-control(type='number', min='256', [(ngModel)]='profile.contextWindow', (ngModelChange)='draftChanged(profile)')
                     label.settings-checkbox-label(for='pi-manual-reasoning')
@@ -353,14 +364,16 @@
                     label([attr.for]='"api-model-" + profile.id') {{t("模型 ID")}}
                     small.field-notice([id]='"api-model-error-" + profile.id', *ngIf='fieldError("api-model-" + profile.id)') {{fieldError("api-model-" + profile.id)}}
                     .settings-input-action
-                      input.form-control([id]='"api-model-" + profile.id', [(ngModel)]='profile.model', (ngModelChange)='draftChanged(profile)', (focus)='fetchModels(profile)', [attr.list]='"api-models-" + profile.id', [attr.placeholder]='t("选择或输入模型 ID")', [attr.aria-describedby]='"api-model-hint-" + profile.id + " api-model-error-" + profile.id')
+                      input.form-control([id]='"api-model-" + profile.id', [ngModel]='profile.model', (ngModelChange)='changeModel(profile, $event)', (focus)='fetchModels(profile)', [attr.list]='"api-models-" + profile.id', [attr.placeholder]='t("选择或输入模型 ID")', [attr.aria-describedby]='"api-model-hint-" + profile.id + " api-model-error-" + profile.id')
                       button.btn.btn-outline-secondary(type='button', (click)='fetchModels(profile, true)', [disabled]='modelLists[profile.id]?.running') {{modelLists[profile.id]?.running ? t("获取中…") : t("获取模型")}}
                     datalist([id]='"api-models-" + profile.id')
                       option(*ngFor='let model of modelLists[profile.id]?.models', [value]='model.model') {{model.displayName}}
-                    small.settings-muted(*ngIf='!profile.piConnection', [id]='"api-model-hint-" + profile.id') {{t("聚焦时自动获取模型列表，也可手动输入完整模型 ID。")}}
+                    small.settings-muted(*ngIf='!profile.piConnection || supportsOutputDiscovery(profile)', [id]='"api-model-hint-" + profile.id') {{t("聚焦时自动获取模型列表，也可手动输入完整模型 ID。")}}
                     small.settings-muted(*ngIf='piModel(profile) as model') SDK 1.4.0 · {{model.api}} · context {{model.contextWindow}} · max output {{model.maxTokens}} · {{t("Text input only in Tabby; catalog image capabilities are informational.")}}
-                    small.settings-muted(*ngIf='profile.piConnection') {{t("Offline SDK catalog; no inference or account authorization check. Manual IDs require explicit capabilities.")}}
+                    small.settings-muted(*ngIf='profile.piConnection && !supportsOutputDiscovery(profile)') {{t("Offline SDK catalog; no inference or account authorization check. Manual IDs require explicit capabilities.")}}
                     p.field-notice(role='status', aria-live='polite', *ngIf='modelLists[profile.id]') {{modelLists[profile.id].notice}}
+                  .settings-field.settings-field-wide(*ngIf='!profile.piConnection && supportsOutputDiscovery(profile)')
+                    ng-container(*ngTemplateOutlet='outputBudget')
               section.settings-section(aria-labelledby='api-auth-heading')
                 h5#api-auth-heading.section-heading
                   span.section-dot(aria-hidden='true')
@@ -371,7 +384,7 @@
                     select.form-control([id]='"api-source-" + profile.id', [ngModel]='keySource(profile)', (ngModelChange)='changeKeySource(profile, $event)')
                       option(value='direct') {{t("直接输入")}}
                       option(value='environment') {{t("环境变量")}}
-                      option(*ngIf='profile.provider === "custom" && !profile.piConnection', value='none') {{t("无需密钥")}}
+                      option(*ngIf='profile.provider === "custom" && profile.piConnection?.mode !== "native"', value='none') {{t("无需密钥")}}
                       option(*ngIf='keySource(profile) === "vault"', value='vault', disabled='') {{t("旧 Vault 配置（请选择其他来源）")}}
                   .settings-field.settings-field-wide(*ngIf='keySource(profile) === "direct"')
                     label([attr.for]='"api-key-" + profile.id') {{t("API Key")}}
@@ -430,10 +443,8 @@
                     label([attr.for]='"api-context-" + profile.id') {{t("上下文窗口 tokens")}}
                     input.form-control(type='number', [id]='"api-context-" + profile.id', min='0', [(ngModel)]='profile.contextWindow', (ngModelChange)='draftChanged(profile)')
                     small.settings-muted {{t("填写模型的上下文窗口以便提前压缩。0 表示未知。")}}
-                  .settings-field
-                    label([attr.for]='"api-output-" + profile.id') {{t("单次最大输出 tokens")}}
-                    small.field-notice([id]='"api-output-error-" + profile.id', *ngIf='fieldError("api-output-" + profile.id)') {{fieldError("api-output-" + profile.id)}}
-                    input.form-control(type='number', [id]='"api-output-" + profile.id', min='256', [max]='piModel(profile)?.maxTokens || profile.piConnection?.maxTokens || 131072', [(ngModel)]='profile.maxOutputTokens', (ngModelChange)='draftChanged(profile)', [attr.aria-describedby]='"api-output-error-" + profile.id', [attr.aria-invalid]='!!fieldError("api-output-" + profile.id)')
+                  .settings-field(*ngIf='!supportsOutputDiscovery(profile)')
+                    ng-container(*ngTemplateOutlet='outputBudget')
                   .settings-field.settings-field-wide
                     label([attr.for]='"api-iterations-" + profile.id') {{t("每回合工具轮数上限")}}
                     input.form-control(type='number', [id]='"api-iterations-" + profile.id', min='0', max='100', [ngModel]='profile.maxIterations', (ngModelChange)='setToolRoundLimit(profile, $event)')
@@ -680,4 +691,4 @@
                   pre(dir='ltr') {{nativeCommand}}
                   button.btn.btn-outline-secondary(type='button', (click)='copyNativeCommand()') {{t("Copy login command")}}
                 p.settings-muted(*ngIf='nativeSpaceChoice === "tabby" && !claudeCodeSelected') {{t("An empty private space can import an existing local login. System history stays in the system space.")}}
-  p.settings-footer.settings-muted {{t("连接使用草稿：保存或放弃；其他设置自动保存。保存后在侧栏空闲时重新连接以应用，输入 /new 开始新对话。")}}
+  p.settings-footer.settings-muted(*ngIf='settingsSection !== "connections" || !selectedProfile || !supportsOutputDiscovery(selectedProfile)') {{t("连接使用草稿：保存或放弃；其他设置自动保存。保存后在侧栏空闲时重新连接以应用，输入 /new 开始新对话。")}}

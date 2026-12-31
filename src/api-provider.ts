@@ -1,5 +1,7 @@
 import { randomUUID } from 'crypto'
-import { ApiProfile, ModelContextUsage, apiKeySource, apiPath, usesResponsesApi, isKimiProvider, kimiAlwaysThinks } from './agent-types'
+import { translate } from './i18n'
+import { ApiProfile, ModelContextUsage, limitOutputToContext, apiKeySource, apiPath, usesResponsesApi, isKimiProvider, kimiAlwaysThinks } from './agent-types'
+import { estimatedApiInput } from './api-context'
 import { ApiContextOverflow, apiUrl, contextOverflow, streamApi } from './api-transport'
 import type { ApiSpeedRequest } from './model-speed'
 import { modelReasoningEfforts } from './model-reasoning'
@@ -15,7 +17,17 @@ export function apiHeaders (profile: ApiProfile, key: string): Record<string, st
 export interface ToolDefinition { name: string; description: string; inputSchema: any }
 export interface ModelToolCall { id: string; name: string; arguments: string }
 export interface ToolResult { id: string; result: string; error?: boolean }
-export interface StreamProgress { phase: 'thinking' | 'tools'; receivedChars: number; delta?: string }
+export type StreamProgress =
+  | { phase: 'thinking' | 'tools'; receivedChars: number; delta?: string }
+  | { phase: 'assistant_message'; text: string; status: 'completed' | 'incomplete' }
+
+export function outputLimitError (maxTokens: number, noText = false): Error {
+  const message = noText
+    ? translate('模型在生成正文前已达到本次 {0} tokens 的输出上限。思考也计入额度。', [maxTokens])
+    : translate('回复已截断，当前输出上限为 {0} tokens。请调高连接的最大输出或要求模型简短回复。', [maxTokens])
+  return Object.assign(new Error(message), { terminationReason: 'execution_limit' })
+}
+
 export interface ModelResult {
   text: string
   needsTaskReport?: boolean
@@ -61,8 +73,16 @@ export class ApiProviderAdapter {
   }
 
   async generate (messages: any[], system: string, tools: ToolDefinition[], signal: AbortSignal, onText: (text: string) => void, onProgress?: (progress: StreamProgress) => void, onUsage?: (totalTokens: number) => void, _onContext?: (usage: ModelContextUsage) => void): Promise<ModelResult> {
-    messages = messages.map(message => this.wireMessage(message))
     const p = this.profile
+    let maxOutputTokens = p.maxOutputTokens
+    if (limitOutputToContext(p) && p.contextWindow) {
+      const input = Math.ceil(estimatedApiInput(messages) + (system.length + JSON.stringify(tools).length) / 3)
+      // A character estimate can exceed the entire window on a small model.
+      // Keep the planned reserve in that case and let real overflow trigger recovery.
+      const remaining = p.contextWindow - input
+      maxOutputTokens = Math.min(maxOutputTokens, remaining > 0 ? remaining : Math.floor(p.contextWindow / 4))
+    }
+    messages = messages.map(message => this.wireMessage(message))
     const openai = usesResponsesApi(p)
     const claude = p.provider === 'claude'
     const path = apiPath(p)
@@ -73,7 +93,7 @@ export class ApiProviderAdapter {
       if (claude && body.speed === 'fast' && p.model === 'claude-opus-5') headers['anthropic-beta'] = 'fast-mode-2026-02-01'
     }
     if (openai) {
-      Object.assign(body, { instructions: system, input: messages, store: false, include: ['reasoning.encrypted_content'], max_output_tokens: p.maxOutputTokens,
+      Object.assign(body, { instructions: system, input: messages, store: false, include: ['reasoning.encrypted_content'], max_output_tokens: maxOutputTokens,
         ...(tools.length ? { tools: tools.map(tool => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.inputSchema, strict: false })) } : {}) })
       if (p.reasoningEffort) body.reasoning = { effort: p.reasoningEffort }
       if (p.provider === 'openai' && p.reasoningEffort !== 'none' &&
@@ -81,7 +101,7 @@ export class ApiProviderAdapter {
         body.reasoning = { ...body.reasoning, summary: 'auto' }
       }
     } else if (claude) {
-      Object.assign(body, { system, messages, max_tokens: p.maxOutputTokens,
+      Object.assign(body, { system, messages, max_tokens: maxOutputTokens,
         ...(tools.length ? { tools: tools.map(tool => ({ name: tool.name, description: tool.description, input_schema: tool.inputSchema })) } : {}) })
       if (p.thinking === 'enabled') body.thinking = { type: 'adaptive' }
       if (p.thinking === 'disabled') body.thinking = { type: 'disabled' }
@@ -89,7 +109,7 @@ export class ApiProviderAdapter {
     } else {
       const history = p.provider === 'deepseek' ? messages.map(message => message.role === 'assistant'
         ? { ...message, content: message.content || '', reasoning_content: message.reasoning_content || '' } : message) : messages
-      Object.assign(body, { messages: [{ role: 'system', content: system }, ...history], max_tokens: p.maxOutputTokens,
+      Object.assign(body, { messages: [{ role: 'system', content: system }, ...history], max_tokens: maxOutputTokens,
         ...(p.provider === 'deepseek' || isKimiProvider(p.provider) || p.provider === 'bailian-coding' ? { stream_options: { include_usage: true } } : {}),
         ...(isKimiProvider(p.provider) ? { prompt_cache_key: this.cacheKey } : {}),
         ...(tools.length ? { tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } })) } : {}) })
@@ -113,7 +133,7 @@ export class ApiProviderAdapter {
     let responseOutput: any[] | undefined
     let claudeStopped = false
     let reasoningChars = 0, toolChars = 0
-    const progress = (phase: StreamProgress['phase'], delta: string) => {
+    const progress = (phase: 'thinking' | 'tools', delta: string) => {
       if (!delta) return
       if (phase === 'thinking') reasoningChars += delta.length
       else toolChars += delta.length
@@ -139,6 +159,10 @@ export class ApiProviderAdapter {
         }
         if (['response.failed', 'response.incomplete'].includes(event.type)) {
           if (contextOverflow(event.response?.error ?? event.response?.incomplete_details)) throw new ApiContextOverflow()
+          if (p.provider === 'custom' && event.response?.incomplete_details?.reason === 'max_output_tokens') {
+            onProgress?.({ phase: 'assistant_message', text: '', status: 'incomplete' })
+            throw outputLimitError(maxOutputTokens)
+          }
           throw new Error('模型输出失败或达到输出上限；本轮未完成')
         }
       } else if (claude) {
@@ -196,6 +220,10 @@ export class ApiProviderAdapter {
     if (claude && !claudeStopped) throw new Error('Claude 流意外中断')
     // Some compatible endpoints truncate the input to the entire window and return an empty length stop.
     if (contextOverflow({ code: stop }) || (stop === 'length' && inputFilledWindow && !text && !reasoning && !calls.size)) throw new ApiContextOverflow()
+    if (p.provider === 'custom' && stop === 'length') {
+      onProgress?.({ phase: 'assistant_message', text, status: 'incomplete' })
+      throw outputLimitError(maxOutputTokens, !text.trim())
+    }
     if (!['end', 'stop', 'tool_calls', 'end_turn', 'tool_use', 'stop_sequence'].includes(stop)) throw new Error(`模型回复未正常完成（${stop || '流中断'}）`)
     let output: any[], toolCalls: ModelToolCall[]
     if (openai) {

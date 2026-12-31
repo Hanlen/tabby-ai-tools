@@ -41,6 +41,8 @@ export interface ApiProfile {
   reasoningEffort: string
   contextWindow: number
   maxOutputTokens: number
+  /** Resolve the selected model's output ceiling at the start of each task. */
+  autoOutputTokens?: boolean
   /** Maximum tool rounds per turn; 0 means no fixed limit. */
   maxIterations: number
   /** Distinguishes a user-selected limit from the historical default of 20. */
@@ -151,6 +153,21 @@ export function usesResponsesApi (profile: ApiProfile): boolean {
   return profile.provider === 'openai' || profile.provider === 'custom' && profile.apiFormat === 'responses'
 }
 
+export function supportsOutputDiscovery (profile: ApiProfile): boolean {
+  if (profile.provider !== 'custom' || (profile.runtime && profile.runtime !== 'pi')) return false
+  const config = profile.piConnection
+  return !config || (config.mode === 'custom' && (config.api === 'openai-completions' || config.api === 'openai-responses'))
+}
+
+export function automaticOutput (profile: ApiProfile): boolean {
+  return supportsOutputDiscovery(profile) && (profile.autoOutputTokens ?? !profile.maxOutputTokens)
+}
+
+/** Large manual ceilings also need room for the input and tool history. */
+export function limitOutputToContext (profile: ApiProfile): boolean {
+  return automaticOutput(profile) || (supportsOutputDiscovery(profile) && profile.contextWindow > 0 && profile.maxOutputTokens > profile.contextWindow / 2)
+}
+
 export function apiPath (profile: ApiProfile): string {
   return usesResponsesApi(profile) ? 'responses' : profile.provider === 'claude' ? 'messages' : 'chat/completions'
 }
@@ -180,10 +197,13 @@ export function configuredToolRoundLimit (profile: ApiProfile): number {
 
 export function normalizeApiProfile (configured: ApiProfile): ApiProfile {
   if (configured.runtime && !['claude-code', 'pi'].includes(configured.runtime)) throw new Error('不支持的 Agent 运行时')
+  const auto = automaticOutput(configured)
+  const output = auto ? configured.piConnection?.maxTokens || configured.maxOutputTokens || 4096 : configured.maxOutputTokens
   return { ...configured, threads: configured.threads || {}, baseUrl: configured.baseUrl?.trim() || (configured.piConnection ? '' : PROVIDER_URLS[configured.provider]),
     model: configured.model?.trim() || '', thinking: configured.thinking || 'default', reasoningEffort: configured.reasoningEffort || '',
-    maxOutputTokens: configured.piConnection ? Math.floor(Number(configured.maxOutputTokens))
-      : Math.floor(Math.max(256, Math.min(131072, Number(configured.maxOutputTokens) || 4096))),
+    ...(auto ? { autoOutputTokens: true } : {}),
+    maxOutputTokens: configured.piConnection ? Math.floor(Number(output))
+      : Math.floor(Math.max(256, Math.min(131072, Number(output) || 4096))),
     maxIterations: configuredToolRoundLimit(configured) }
 }
 export type { SavedSession }

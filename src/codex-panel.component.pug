@@ -275,7 +275,7 @@
                 button.btn.btn-link.btn-sm.codex-copy(type='button', (click)='copyEntry(entry)') {{copiedEntryId === entry.id ? t("已复制") : t("复制")}}
                 .codex-text(dir='auto') {{entry.text}}
             .codex-entry-header(*ngIf='entry.kind !== "tool" && entry.kind !== "thinking"')
-              .codex-role {{entry.kind === 'user' ? t("你") : entry.kind === 'tool' ? t("工具输出") : entry.kind === 'system' ? t("系统") : t("助手")}}
+              .codex-role {{entry.kind === 'user' ? t("你") : entry.kind === 'system' ? t("系统") : entry.replyPhase === 'truncated' ? t("回复已截断") : entry.replyPhase === 'final_answer' ? t("任务结果") : t("助手")}}
               button.btn.btn-link.btn-sm.codex-read(*ngIf='entry.kind === "agent" && entry.replyReady', type='button', (click)='readRequested.emit(entry)', aria-haspopup='dialog', [attr.aria-pressed]='isReading(entry)', [attr.title]='t("浮窗阅读")')
                 svg(viewBox='0 0 24 24', fill='none', stroke='currentColor', stroke-width='1.7', stroke-linejoin='round', aria-hidden='true')
                   path(d='M6 17H3V4h15v3M9 10h12v10H9zM9 13h12')

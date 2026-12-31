@@ -30,7 +30,7 @@ const { ApiProviderAdapter } = require('../src/api-provider.ts')
 const { isLocalModelEndpoint, normalizeApiProfile, PROVIDER_URLS, PROVIDER_ENV, PROVIDER_REGIONS } = require('../src/agent-types.ts')
 const { ApiToolLoopGuard } = require('../src/api-loop-guard.ts')
 const { apiUrl } = require('../src/api-transport.ts')
-const { discoverApiModels } = require('../src/api-models.ts')
+const { discoverApiModels, resolveModelOutput } = require('../src/api-models.ts')
 const { apiFastMode, apiSpeedForTurn, fastTier } = require('../src/model-speed.ts')
 const { AgentSecretsService } = require('../src/agent-secrets.service.ts')
 const { AgentBackendFactory } = require('../src/agent-backend.service.ts')
@@ -1504,6 +1504,118 @@ test('restoring a stopped loop prevents replaying the same command before anothe
   assert.match((await completed).error.message, /重复工具循环/)
   assert.equal(dispatched, 9)
 })
+
+for (const apiFormat of ['chat-completions', 'responses']) {
+  test(`custom ${apiFormat} reads the routed model output once per turn and accounts for input`, async t => {
+    let ceiling = 8192
+    const f = await fixture(t, 'custom', (req, res, round) => {
+      if (req.method === 'GET') return res.end(JSON.stringify({ data: [
+        { id: 'test-model', max_output_tokens: 2048 }, { id: 'selected', limit: { context: 98304, output: ceiling } },
+      ] }))
+      reply(apiFormat === 'responses' ? 'openai' : 'custom', res, round)
+    }, { autoOutputTokens: true, apiFormat, contextWindow: 0 })
+    for (const max of [8192, 98296]) {
+      ceiling = max
+      const done = turnFinished(f.agent)
+      await f.agent.startTurn(f.id, 'Hello', '/workspace', { ...settings, routedModel: { model: 'selected' } })
+      assert.equal((await done).status, 'completed')
+      const body = f.requests.at(-1).body
+      assert.equal(body.model, 'selected')
+      const tokens = apiFormat === 'responses' ? body.max_output_tokens : body.max_tokens
+      if (max === 8192) assert.equal(tokens, max)
+      else assert.ok(tokens > 8192 && tokens < max)
+    }
+    assert.deepEqual(f.requests.map(r => r.method), ['GET', 'POST', 'GET', 'POST'])
+    assert.equal(f.profile.maxOutputTokens, 4096)
+  })
+}
+
+test('direct output limit refresh applies to the same connection only and stays fixed during tools', async t => {
+  let saved
+  const f = await fixture(t, 'custom', (_req, res, n) => {
+    if (n === 1) saved.maxOutputTokens = 16384
+    reply('custom', res, n, n === 1 ? { name: 'agent_goal_update', args: { status: 'complete', evidence: 'done' } } : undefined)
+  }, { maxOutputTokens: 1024, contextWindow: 98304 })
+  saved = { ...f.profile, maxOutputTokens: 8192 }
+  await f.agent.setGoal(f.id, 'Verify', 0)
+  for (const baseUrl of [f.profile.baseUrl, f.profile.baseUrl, 'https://changed.invalid/v1']) {
+    saved.baseUrl = baseUrl
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'Hello', '/workspace', { ...settings, apiProfiles: [saved] })
+    assert.equal((await done).status, 'completed')
+  }
+  assert.deepEqual(f.requests.map(r => r.body.max_tokens), [8192, 8192, 16384, 1024])
+})
+
+test('large custom limits account for input without forcing a one-token reply on an oversized estimate', async t => {
+  const f = await fixture(t, 'custom', (_req, res, n) => reply('custom', res, n), { contextWindow: 98304, maxOutputTokens: 88265 })
+  const adapter = new ApiProviderAdapter(f.profile, '')
+  for (const size of [92000, 300000]) {
+    await adapter.generate([adapter.user('x'.repeat(size))], 'Answer', [], new AbortController().signal, () => {})
+    const limit = f.requests.at(-1).body.max_tokens
+    assert.ok(limit > 1024 && limit < f.profile.maxOutputTokens)
+  }
+})
+
+test('custom automatic output falls back on missing or unavailable model data and honors cancellation', async t => {
+  const f = await fixture(t, 'custom', (_req, res, n) => {
+    if (n === 1) res.end(JSON.stringify({ data: [{ id: 'other', max_output_tokens: 9999 }, { id: 'test-model', max_model_len: 16000 }] }))
+    else if (n === 2) { res.writeHead(404); res.end() }
+    else res.end(JSON.stringify({ data: [{ id: 'test-model', meta: { llamaswap: { max_output_tokens: 12000 } } }] }))
+  }, { autoOutputTokens: true })
+  const controller = new AbortController()
+  const resolve = profile => resolveModelOutput(profile, async () => '', controller.signal)
+  const contextOnly = await resolve(f.profile)
+  assert.equal(contextOnly.contextWindow, 16000)
+  assert.equal(contextOnly.maxOutputTokens, 4096)
+  assert.equal((await resolve(f.profile)).maxOutputTokens, 4096)
+  assert.equal((await resolve(f.profile)).maxOutputTokens, 12000)
+  for (const autoOutputTokens of [false, undefined]) {
+    assert.equal((await resolve({ ...f.profile, autoOutputTokens, maxOutputTokens: 1024 })).maxOutputTokens, 1024)
+  }
+  controller.abort()
+  await assert.rejects(resolve(f.profile), /取消/)
+  assert.equal(f.requests.length, 3)
+})
+
+for (const mode of ['reply', 'length', 'empty', 'extra call']) {
+  test(`custom direct: goal receipt closes tools and preserves the final ${mode}`, async t => {
+    const f = await fixture(t, 'custom', (req, res, round) => {
+      if (round === 1) return sse(res, [{ choices: [{ delta: { content: 'Progress', tool_calls: [
+        { index: 0, id: 'end', function: { name: 'agent_goal_update', arguments: JSON.stringify({ status: 'complete', evidence: 'Verified' }) } },
+        { index: 1, id: 'late', function: { name: 'list_tabs', arguments: '{}' } },
+      ] }, finish_reason: 'tool_calls' }] }])
+      if (mode === 'extra call' && round === 2) return reply('custom', res, round, { name: 'list_tabs', args: {} })
+      return sse(res, [{ choices: [{ delta: { content: mode === 'empty' ? '' : 'Report' }, finish_reason: mode === 'length' ? 'length' : 'stop' }] }])
+    }, { maxIterations: 0 })
+    const requests = []
+    f.agent.on('event', e => {
+      if (e.id) { requests.push(e.method); f.agent.respond(e.id, { success: true }) }
+    })
+    await f.agent.setGoal(f.id, 'Inspect', 0)
+    const done = turnFinished(f.agent)
+    await f.agent.startTurn(f.id, 'Inspect', '/workspace', settings)
+    const turn = await done
+    assert.deepEqual(requests, [])
+    assert.equal(f.requests.length, 2)
+    const report = f.requests[1].body
+    assert.equal(report.tools, undefined)
+    assert.deepEqual(report.messages.slice(-2).map(m => m.tool_call_id), ['end', 'late'])
+    assert.match(report.messages.at(-1).content, /not executed/)
+    const saved = await f.store.load(f.id)
+    const items = saved.turns[0].items
+    assert.equal(items[1].text, 'Progress')
+    assert.equal(items[1].phase, undefined)
+    assert.equal(turn.status, mode === 'reply' ? 'completed' : 'failed')
+    if (mode === 'reply' || mode === 'length') {
+      assert.equal(items.at(-1).text, 'Report')
+      assert.equal(items.at(-1).phase, mode === 'reply' ? 'final_answer' : 'truncated')
+    } else {
+      assert.equal(turn.terminationReason, 'unfinished')
+      assert.match(turn.error.message, /final reply/)
+    }
+  })
+}
 
 test('goal completion is explicit and persisted', async t => {
   const f = await fixture(t, 'openai', (req, res, round) => reply('openai', res, round,

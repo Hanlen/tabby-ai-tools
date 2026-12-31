@@ -11,6 +11,7 @@ export interface ChatEntry {
   sourceThreadId?: string
   /** Only a finished assistant message can be opened in the reader. */
   replyReady?: boolean
+  replyPhase?: 'final_answer' | 'truncated'
   outcome?: import('./agent-conversation-state').ConversationOutcome
   id: string
   kind: 'user' | 'agent' | 'tool' | 'system' | 'thinking'

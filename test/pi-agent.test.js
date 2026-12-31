@@ -98,7 +98,7 @@ async function fixture (t, handler, overrides = {}, Backend = PiBackend) {
   const requests = []
   const server = http.createServer(async (req, res) => {
     let body = ''; for await (const chunk of req) body += chunk
-    const data = JSON.parse(body)
+    const data = body ? JSON.parse(body) : undefined
     requests.push({ url: req.url, headers: req.headers, body: data })
     handler(req, res, data, requests.length)
   })
@@ -281,6 +281,42 @@ integration('Pi real HTTP: quota exhaustion is terminal and token budget prevent
   assert.ok(saved.goal.usedTokens >= 25)
 })
 
+test('legacy Pi display splits only the exact final suffix linked to the last receipt, leaving both histories intact', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-pi-history-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const store = new AgentStore(root)
+  const agent = new PiBackend({ id: 'pi', runtime: 'pi', provider: 'custom' }, store, async () => '')
+  const id = agentId(), directory = store.piDirectory(id)
+  fs.mkdirSync(directory, { recursive: true })
+  const file = path.join(directory, 'native.jsonl')
+  const turns = [], entries = []
+  for (const name of ['normal', 'limited', 'mismatch', 'wrong-parent', 'foreign']) {
+    const limited = name === 'limited'
+    turns.push({ id: name, status: limited ? 'failed' : 'completed', ...(name === 'foreign' ? { sourceThreadId: 'original' } : {}), items: [
+      { id: name + '-text', type: 'agentMessage', text: 'Progress.Answer.' },
+      { id: 'pi-' + name, type: 'commandExecution', command: 'agent_goal_update {}' },
+    ] })
+    entries.push({ type: 'message', id: name, message: { role: 'toolResult', toolCallId: name } },
+      { type: 'message', parentId: name === 'wrong-parent' ? 'other' : name, message: { role: 'assistant',
+        stopReason: limited ? 'length' : 'stop', content: [{ type: 'thinking', thinking: 'private' },
+          { type: 'text', text: name === 'mismatch' ? 'Different.' : 'Answer.' }] } })
+  }
+  const raw = entries.map(e => JSON.stringify(e)).join('\n')
+  fs.writeFileSync(file, raw)
+  const session = { id, piSession: { file }, turns, messages: [] }
+  const before = JSON.stringify(session)
+  const history = await agent.historyTurns(session)
+  assert.deepEqual(history[0].items.map(item => item.text || item.type), ['Progress.', 'commandExecution', 'Answer.'])
+  assert.equal(history[0].items.at(-1).phase, 'final_answer')
+  assert.equal(history[1].items.at(-1).phase, 'truncated')
+  assert.equal(history[1].items.at(-1).status, 'incomplete')
+  assert.deepEqual(history.slice(2), turns.slice(2))
+  assert.equal(JSON.stringify(session), before)
+  assert.equal(fs.readFileSync(file, 'utf8'), raw)
+  fs.writeFileSync(file, '{')
+  assert.deepEqual(await agent.historyTurns(session), turns)
+})
+
 integration('Pi real HTTP: the native goal loop finishes once without an outer API replay', { timeout: 20000 }, async t => {
   const f = await fixture(t, (_req, res, _data, n) => {
     if (n === 1) reply(res, 'Checking the observed result.')
@@ -294,6 +330,136 @@ integration('Pi real HTTP: the native goal loop finishes once without an outer A
   assert.equal((await done).status, 'completed')
   assert.equal(f.requests.length, 3)
   assert.equal((await f.agent.getGoal(id)).status, 'complete')
+  const saved = await f.store.load(id)
+  assert.deepEqual(saved.turns[0].items.slice(1).map(item => item.text || item.type),
+    ['Checking the observed result.', 'commandExecution', 'Task verified complete.'])
+  assert.equal(saved.turns[0].items.at(-1).phase, 'final_answer')
+  assert.deepEqual(f.requests[2].body.tools || [], [])
+})
+
+integration('Pi reports when a reasoning-only response exhausts the output limit before any visible text', { timeout: 15000 }, async t => {
+  const f = await fixture(t, (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end('data: ' + JSON.stringify({ id: 'thinking', choices: [{ index: 0,
+      delta: { role: 'assistant', reasoning_content: 'thinking' }, finish_reason: 'length' }],
+      usage: { prompt_tokens: 1234, completion_tokens: 1024, total_tokens: 2258 } }) + '\n\ndata: [DONE]\n\n')
+  }, { maxOutputTokens: 1024, contextWindow: 98304 })
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const done = finished(f.agent)
+  await f.agent.startTurn(id, 'Test', process.cwd(), settings)
+  const turn = await done
+  assert.equal(turn.terminationReason, 'execution_limit')
+  assert.match(turn.error.message, /1024.*before writing a reply/i)
+  assert.equal(f.requests.length, 1)
+})
+
+integration('Pi uses newly saved output settings in the next turn of an open connection', { timeout: 20000 }, async t => {
+  const f = await fixture(t, (req, res) => {
+    if (req.method === 'GET') return res.end(JSON.stringify({ data: [{ id: 'fixture', limit: { context: 98304, output: 98296 } }] }))
+    reply(res, 'OK')
+  }, { piConnection: { version: 1, mode: 'custom', api: 'openai-completions', maxTokens: 98296 },
+    maxOutputTokens: 1024, contextWindow: 98304 })
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const send = async changes => {
+    const done = finished(f.agent)
+    await f.agent.startTurn(id, 'Test', process.cwd(), { ...settings, apiProfiles: [{ ...f.profile, ...changes }] })
+    const turn = await done
+    assert.equal(turn.status, 'completed', turn.error?.message)
+    const body = f.requests.at(-1).body
+    return body.max_tokens ?? body.max_completion_tokens
+  }
+  assert.equal(await send({}), 1024)
+  assert.equal(await send({ autoOutputTokens: false, maxOutputTokens: 8192 }), 8192)
+  const auto = await send({ autoOutputTokens: true })
+  assert.ok(auto > 8192 && auto < 98296)
+  assert.equal(await send({ autoOutputTokens: false, maxOutputTokens: 4096 }), 4096)
+  const large = await send({ maxOutputTokens: 88265 })
+  assert.ok(large > 8192 && large < 88265)
+  assert.equal(f.requests.length, 6, 'a large manual limit must not force compaction')
+  assert.equal(f.requests.filter(r => r.url === '/v1/models').length, 1)
+  assert.equal(f.agent.profile.maxOutputTokens, 1024)
+})
+
+integration('Pi custom reads the selected local model ceiling once and reserves input space across tools', { timeout: 20000 }, async t => {
+  const f = await fixture(t, (req, res, _body, n) => {
+    if (req.method === 'GET') return res.end(JSON.stringify({ data: [
+      { id: 'other', limit: { output: 2048 } }, { id: 'fixture', limit: { context: 98304, output: 98296 } },
+    ] }))
+    if (n === 2 || n === 5) return reply(res, 'Verified.', [{ id: 'verified-' + n, name: 'agent_goal_update', args: { status: 'complete', evidence: 'done' } }])
+    reply(res, 'All done.')
+  }, { piConnection: { version: 1, mode: 'custom', api: 'openai-completions', maxTokens: 4096 },
+    maxOutputTokens: 1024, autoOutputTokens: true, contextWindow: 98304 })
+  const id = await f.agent.openThread(process.cwd(), settings)
+  await f.agent.setGoal(id, 'Verify', 0)
+  const done = finished(f.agent)
+  await f.agent.startTurn(id, 'Verify', process.cwd(), settings)
+  const turn = await done
+  assert.equal(turn.status, 'completed', turn.error?.message)
+  assert.deepEqual(f.requests.map(r => r.url), ['/v1/models', '/v1/chat/completions', '/v1/chat/completions'])
+  const limits = f.requests.slice(1).map(r => r.body.max_tokens ?? r.body.max_completion_tokens)
+  assert.ok(limits.every(n => n > 4096 && n < 98296), JSON.stringify(limits))
+  assert.notEqual(limits[0], limits[1])
+  // Pi records a system section edit for the new goal, but the endpoint
+  // receives only the current section. Counting both would consume ~30k tokens.
+  await f.agent.setGoal(id, 'Verify again', 0)
+  const next = finished(f.agent)
+  await f.agent.startTurn(id, 'Verify again', process.cwd(), settings)
+  assert.equal((await next).status, 'completed')
+  assert.equal(f.requests.length, 6)
+  const resumed = f.requests[4].body
+  assert.ok(Math.abs((resumed.max_tokens ?? resumed.max_completion_tokens) - limits[0]) < 1024)
+  assert.equal(f.profile.piConnection.maxTokens, 4096)
+  assert.equal(f.profile.maxOutputTokens, 1024)
+})
+
+for (const limited of [false, true]) integration(`Pi preserves progress, tools and a separate ${limited ? 'truncated' : 'final'} reply in delivery order`, { timeout: 20000 }, async t => {
+  const answer = limited ? 'Partial report' : 'The check passed.'
+  const f = await fixture(t, (_req, res, _data, n) => {
+    if (n === 1) reply(res, 'Checking.', [{ id: 'inspect', name: 'list_tabs' }])
+    else if (n === 2) reply(res, 'Verifying.', [{ id: 'verify', name: 'read_tab', args: { tabId: 'one' } }])
+    else if (n === 3) reply(res, '', [
+      { id: 'goal', name: 'agent_goal_update', args: { status: 'complete', evidence: 'Check passed' } },
+      { id: 'extra', name: 'send_input', args: { tabId: 'one', text: 'must not run', submit: true } },
+    ])
+    else reply(res, answer, undefined, limited ? 'length' : 'stop')
+  }, { piConnection: { version: 1, mode: 'custom', api: 'openai-completions', maxTokens: 4096 }, maxOutputTokens: 1024, contextWindow: 98304 })
+  const id = await f.agent.openThread(process.cwd(), settings)
+  const calls = [], deltas = [], completed = []
+  f.agent.on('event', event => {
+    if (event.method === 'item/tool/call') {
+      calls.push(event.params.tool)
+      f.agent.respond(event.id, { success: true, contentItems: [{ text: 'Observed result' }] })
+    }
+    if (event.method === 'item/agentMessage/delta') deltas.push(event.params.itemId)
+    if (event.method === 'item/completed') completed.push(event.params.item)
+  })
+  await f.agent.setGoal(id, 'Verify fixture', 0)
+  const done = finished(f.agent)
+  await f.agent.startTurn(id, 'Verify fixture', process.cwd(), settings)
+  const turn = await done
+  assert.equal(turn.status, limited ? 'failed' : 'completed', turn.error?.message)
+  const saved = await f.store.load(id)
+  const items = saved.turns[0].items.slice(1)
+  assert.deepEqual(items.map(item => item.type === 'agentMessage' ? item.text : item.command.split(' ')[0]),
+    ['Checking.', 'list_tabs', 'Verifying.', 'read_tab', 'agent_goal_update', answer])
+  assert.deepEqual(calls, ['list_tabs', 'read_tab'])
+  assert.deepEqual([...new Set(deltas)], items.filter(item => item.type === 'agentMessage').map(item => item.id))
+  assert.equal(new Set(deltas).size, 3)
+  assert.deepEqual(completed.map(item => item.id), items.map(item => item.id))
+  assert.equal(items[0].phase, undefined)
+  assert.equal(f.requests.length, 4)
+  assert.deepEqual(f.requests.at(-1).body.tools || [], [])
+  if (limited) {
+    assert.equal(turn.terminationReason, 'execution_limit')
+    assert.equal(items.at(-1).status, 'incomplete')
+    assert.notEqual(items.at(-1).phase, 'final_answer')
+    assert.match(turn.error.message, /1024/)
+  } else {
+    assert.equal(items.at(-1).phase, 'final_answer')
+    assert.equal(saved.piSession.messageCount, saved.messages.length)
+    assert.deepEqual(saved.messages.filter(m => m.role === 'assistant' && !m.content.startsWith('Historical tool')).map(m => m.content),
+      ['Checking.', 'Verifying.', answer])
+  }
 })
 
 // Ten turns launch separate sidecars; Windows Node 22.19 takes ~34s even without model latency.

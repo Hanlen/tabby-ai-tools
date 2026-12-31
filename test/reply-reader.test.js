@@ -38,6 +38,32 @@ function panel (turns = []) {
 
 const reply = (id, text = 'Done') => ({ type: 'agentMessage', id, text })
 
+test('live and restored reports keep explicit result and truncation labels separate from progress', async () => {
+  for (const truncated of [false, true]) {
+    const phase = truncated ? 'truncated' : 'final_answer'
+    const items = [
+      { ...reply('progress', 'Progress'), status: 'completed' },
+      { type: 'commandExecution', id: 'check', command: 'read_tab' },
+      { ...reply('answer', 'Report'), phase, status: truncated ? 'incomplete' : 'completed' },
+    ]
+    const p = panel([{ id: 'a', status: truncated ? 'failed' : 'completed', items }])
+    const check = () => {
+      assert.deepEqual(p.entries.map(entry => entry.id), ['progress', 'check', 'answer'])
+      assert.equal(p.entries[0].replyPhase, undefined)
+      assert.equal(p.entries[2].replyPhase, phase)
+      assert.equal(p.entries[2].text, 'Report')
+      assert.equal(p.entries[2].replyReady, !truncated)
+    }
+    for (const item of items) {
+      if (item.text) p.handleEvent({ method: 'item/agentMessage/delta', params: { threadId: 'session', turnId: 'a', itemId: item.id, delta: item.text } })
+      p.handleEvent({ method: 'item/completed', params: { threadId: 'session', turnId: 'a', item } })
+    }
+    check()
+    await p.loadHistory()
+    check()
+  }
+})
+
 test('restored and legacy assistant messages are readable even while another turn is streaming', async () => {
   const p = panel([
     { id: 'legacy', items: [reply('short')] },

@@ -1,7 +1,7 @@
 import { createInterface } from 'node:readline'
 import { mkdir, chmod } from 'node:fs/promises'
 import path from 'node:path'
-import { createAssistantMessageEventStream, getSupportedThinkingLevels, isContextOverflow, type AssistantMessage, type ImageContent } from '@earendil-works/pi-ai'
+import { collapseSystemMessages, createAssistantMessageEventStream, getSupportedThinkingLevels, isContextOverflow, normalizeContext, type AssistantMessage, type ImageContent } from '@earendil-works/pi-ai'
 import { createAgentSession, DefaultResourceLoader, estimateTokens, SessionManager, SettingsManager, type AgentSession } from '@earendil-works/pi-coding-agent'
 import { applySpeed, providerPayload } from './provider.mjs'
 import { resolveConnection, createRuntime, catalogDTO } from './resolver.mjs'
@@ -65,10 +65,12 @@ async function run (input: any) {
       model.contextWindow = Math.min(model.contextWindow, variant.contextWindow)
     }
   }
+  const limitToContext = input.limitToContext ?? profile.autoOutputTokens
   // Pi checks used > window - reserveTokens, including between tool batches.
   // Start at the first whole token at or above 80%, independent of output limits.
   const compactAt = Math.ceil(model.contextWindow * 0.8)
   const reserveTokens = model.contextWindow - compactAt + 1
+  let lastMaxTokens = profile.maxOutputTokens
   const settings = SettingsManager.inMemory({ cacheWarming: 'off',
     // The packaged runtime has no Pi image-resize worker. Forward the verified
     // raster directly so normalization cannot replace it with an omission note.
@@ -92,14 +94,21 @@ async function run (input: any) {
   })
   let accepted = false, summarizing = false, beforePrompt = false
   let activeGoal = !!input.activeGoal, tokens = 0, requests = 0, settled = false, lastError = '', lastText = '', stalls = 0, previousText = ''
+  let finalGoal = ''
   let thinkingChars = 0, toolChars = 0
   let nativeTools = 0, previousTools = 0
   const customTools = input.tools.map((tool: any) => ({ name: tool.name, label: tool.name, description: tool.description, parameters: tool.inputSchema,
     execute: async (id: string, args: unknown) => {
       if (cancelled) throw new Error('Cancelled')
+      // Sequential execution also gates the tail of a single model tool batch.
+      if (finalGoal) throw new Error('Goal ended. This tool was not executed.')
       nativeTools++
       const output: any = await new Promise(resolve => { pending.set(id, resolve); send({ type: 'tool', id, name: tool.name, arguments: JSON.stringify(args) }) })
-      if (tool.name === 'agent_goal_update' && !output.error) activeGoal = JSON.parse(output.result).status === 'active'
+      if (tool.name === 'agent_goal_update' && !output.error) {
+        const status = JSON.parse(output.result).status
+        activeGoal = status === 'active'
+        if (!activeGoal) finalGoal = status
+      }
       // Error results remain in Pi's durable transcript, including policy denials.
       if (output.error) throw new Error(output.result)
       return { content: [{ type: 'text' as const, text: output.result }], details: {} }
@@ -149,7 +158,23 @@ async function run (input: any) {
         if (input.budget && tokens >= input.budget) throw new Error('Goal token budget exhausted')
         if (++requests > (input.classificationOnly ? 1 : 100)) throw new Error('Pi request safety limit reached')
         const requestSpeed = selected.id === model.id && selected.provider === model.provider ? speed : undefined
-        const source = await stream(selected, context, { ...options, maxRetries: 0, maxTokens: profile.maxOutputTokens,
+        // Only change the final inference request. The durable Pi transcript and
+        // any compaction prompts retain their own system instructions.
+        const reporting = finalGoal && context.messages.at(-1)?.role === 'toolResult'
+        const request = reporting ? normalizeContext({
+          messages: [...context.messages.map(message => message.role === 'system'
+            ? { ...message, toolsAdded: undefined, toolsRemoved: undefined } : message),
+          { role: 'user', content: `Recorded goal status: ${finalGoal}. ${input.reportInstructions || 'Give a concise final answer without calling more tools.'}`, timestamp: Date.now() }],
+        }) : context
+        if (limitToContext) {
+          // Custom OpenAI protocols send the current system sections and tools
+          // once. Count the merged prompt, not every previous goal's revision.
+          const projected = collapseSystemMessages(request)
+          const inputTokens = Math.ceil(projected.messages.reduce((sum, message) => sum + estimateTokens(message), 0) * 4 / 3)
+          const remaining = selected.contextWindow - inputTokens
+          lastMaxTokens = Math.min(profile.maxOutputTokens, remaining > 0 ? remaining : Math.floor(selected.contextWindow / 4))
+        }
+        const source = await stream(selected, request, { ...options, maxRetries: 0, maxTokens: lastMaxTokens,
           identity: { userAgent: { custom: 'tabby-ai-tools (Pi SDK)' }, attribution: null },
           ...(!profile.piConnection || requestSpeed ? { onPayload: (payload: unknown) => {
             const body = profile.piConnection ? payload : providerPayload(profile, payload)
@@ -163,6 +188,9 @@ async function run (input: any) {
             // A summary is billable but its prompt is not the new context size.
             send({ type: 'usage', tokens, inputTokens: summarizing ? undefined :
               (message.usage?.input || 0) + (message.usage?.cacheRead || 0) + (message.usage?.cacheWrite || 0) })
+            if (reporting && event.type === 'done' && message.content.some(part => part.type === 'toolCall')) {
+              throw new Error('The model requested more tools instead of a final reply.')
+            }
           }
           output.push(event)
         }
@@ -193,6 +221,13 @@ async function run (input: any) {
       lastError = message.stopReason === 'length' ? 'Pi response reached the output token limit; the reply is incomplete.'
         : message.stopReason === 'error' ? message.errorMessage || 'Pi inference failed' : ''
       lastText = message.content.filter(part => part.type === 'text').map(part => part.text).join('')
+      // One session.prompt can include many assistant messages. Only the last
+      // successful reply is delivered by "done" after the SDK settles.
+      if (message.stopReason === 'length' && (message.content.length || !isContextOverflow(message, model.contextWindow))) {
+        send({ type: 'assistant_message', text: lastText, status: 'incomplete', maxTokens: lastMaxTokens })
+      } else if (!lastError && lastText && (activeGoal || message.content.some(part => part.type === 'toolCall'))) {
+        send({ type: 'assistant_message', text: lastText, status: 'completed' })
+      }
     }
     if (event.type === 'compaction_start' || event.type === 'compaction_end') {
       summarizing = event.type === 'compaction_start'

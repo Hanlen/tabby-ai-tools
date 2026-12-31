@@ -5,7 +5,7 @@ import * as path from 'path'
 import { pluginAgentsPath } from './plugin-agents'
 import * as os from 'os'
 import { promises as fs } from 'fs'
-import { AgentBackend, ApiProfile, apiPath, normalizeApiProfile } from './agent-types'
+import { AgentBackend, ApiProfile, apiPath, normalizeApiProfile, supportsOutputDiscovery } from './agent-types'
 import { CodexService } from './codex.service'
 import { AgentSecretsService } from './agent-secrets.service'
 import { AgentStore, profileFingerprint } from './agent-store'
@@ -90,10 +90,11 @@ export class AgentBackendFactory {
     }
     const configured = this.config.store.codexAgent.apiProfiles?.find((profile: ApiProfile) => profile.id === profileId)
     const active = backend.profile
-    const fields = ['keySource', 'apiKey', 'apiKeyEnv', 'useVault', 'thinking', 'maxOutputTokens', 'runtime', 'piNodeExecutable'] as const
+    const fields = ['keySource', 'apiKey', 'apiKeyEnv', 'useVault', 'thinking', 'runtime', 'piNodeExecutable'] as const
     if (!active || !configured) throw new Error('找不到任务分配使用的连接')
     const saved = normalizeApiProfile(configured)
-    if (profileFingerprint(active) !== profileFingerprint(saved) || fields.some(field => active[field] !== saved[field])) throw new Error('连接配置已变化，请先重连')
+    const fixedOutputChanged = !supportsOutputDiscovery(active) && active.maxOutputTokens !== saved.maxOutputTokens
+    if (profileFingerprint(active) !== profileFingerprint(saved) || fixedOutputChanged || fields.some(field => active[field] !== saved[field])) throw new Error('连接配置已变化，请先重连')
   }
 
   async classifyTaskInput (target: TaskRouteTarget, input: string, signal: AbortSignal, reportUsage: (tokens: number) => void, onText?: (text: string) => void): Promise<string> {

@@ -3,7 +3,7 @@ import { ConfigService, PlatformService } from 'tabby-core'
 import { SettingsTabProvider } from 'tabby-settings'
 import { AgentSettings } from './config'
 import type { WebPreferences } from './web-lookup'
-import { ApiProfile, ApiProvider, ApiFormat, ApiKeySource, apiKeySource, apiPath, isLocalModelEndpoint, normalizeApiProfile, PROVIDER_ENV, PROVIDER_URLS, PROVIDER_REGIONS } from './agent-types'
+import { ApiProfile, ApiProvider, ApiFormat, ApiKeySource, apiKeySource, apiPath, automaticOutput, isLocalModelEndpoint, supportsOutputDiscovery, normalizeApiProfile, PROVIDER_ENV, PROVIDER_URLS, PROVIDER_REGIONS } from './agent-types'
 import { AgentSecretsService } from './agent-secrets.service'
 import { agentId } from './agent-store'
 import { apiUrl, withAbort } from './api-transport'
@@ -125,6 +125,8 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
   readonly piProtocols = piProtocols
   readonly piProvider = piProvider
   readonly piModel = piModel
+  readonly supportsOutputDiscovery = supportsOutputDiscovery
+  readonly automaticOutput = automaticOutput
   providerSearch = ''
   draftNotice = ''
   draftErrors: { field: string; message: string }[] = []
@@ -145,6 +147,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
     if (!prior) return false
     Object.assign(profile, JSON.parse(JSON.stringify(prior)), { name: profile.name })
     if (!prior.piConnection) delete profile.piConnection
+    if (prior.autoOutputTokens === undefined) delete profile.autoOutputTokens
     this.modelConnectionChanged(profile); return true
   }
   get piProviders () { const query = this.providerSearch.toLowerCase(); return piCatalog.providers.filter(p => (p.id + ' ' + p.name + (p.id === 'google' ? ' Gemini' : '')).toLowerCase().includes(query)) }
@@ -154,7 +157,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
   }
   profileName (profile: ApiProfile): string { return piProvider(profile)?.name || (profile.piConnection?.mode === 'custom' ? 'Pi custom' : this.providerNames[profile.provider]) }
   fieldError (field: string): string { return this.draftErrors.find(e => e.field === field)?.message || '' }
-  draftChanged (profile: ApiProfile): void { this.modelConnectionChanged(profile) }
+  draftChanged (profile: ApiProfile): void { this.clearConnectionTest(profile) }
   discardDraft (profile: ApiProfile): void {
     this.instructionDrafts.delete(profile.id)
     this.drafts.delete(profile.id); this.clearModelList(profile); this.testing.get(profile.id)?.abort(); this.testing.delete(profile.id); delete this.connectionTests[profile.id]
@@ -173,12 +176,12 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
       const edit = this.instructionDrafts.get(profile.id)
       if (edit) profile.instructions = this.instructionValue(edit)
       validateInstructions(profile.instructions)
-      if (profile.piConnection) validatePiProfile(profile)
+      if (profile.piConnection) validatePiProfile(normalizeApiProfile(profile))
       else apiUrl(profile, apiPath(profile))
     } catch (error: any) {
       const message = String(error.message)
       const field = /name/i.test(message) ? 'api-name-' + profile.id : /Model ID/i.test(message) ? 'api-model-' + profile.id : /protocol/i.test(message) ? 'pi-protocol' : /context/i.test(message) ? 'pi-model-context' : /maximum output capability/i.test(message) ? 'pi-model-maximum' : /output budget/i.test(message) ? 'api-output-' + profile.id : /thinking/i.test(message) ? 'api-effort-' + profile.id : /URL|HTTPS|endpoint/i.test(message) ? 'api-url-' + profile.id : 'pi-provider'
-      if (field.startsWith('api-output') || field.startsWith('api-effort')) this.advancedOpen = true
+      if ((field.startsWith('api-output') && !supportsOutputDiscovery(profile)) || field.startsWith('api-effort')) this.advancedOpen = true
       this.draftErrors = [{ field, message }]
       this.draftNotice = message
       setTimeout(() => { if (typeof document !== 'undefined') document.getElementById('connection-draft-status')?.focus() })
@@ -196,6 +199,8 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
       await this.config.save()
       profile.threads = { ...saved.threads }
       this.draftNotice = webChanged ? '已保存。联网设置从下一轮生效。更换模型或地址后，请在空闲时重连。'
+        : supportsOutputDiscovery(profile)
+        ? '已保存。输出额度从下一轮生效，其他连接更改请在空闲时重连。'
         : 'Saved locally; account access unverified. Reconnect in the sidebar when idle to apply.'
     } catch {
       this.settings.apiProfiles = previous
@@ -217,6 +222,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
       profile.provider = 'custom'; profile.baseUrl = ''; profile.model = ''; profile.reasoningEffort = ''; profile.thinking = 'default'
       if (mode === 'native' && profile.keySource === 'none') profile.keySource = 'direct'
     }
+    if (supportsOutputDiscovery(profile)) profile.autoOutputTokens = true
     this.modelConnectionChanged(profile)
   }
   changePiProvider (profile: ApiProfile, id: string): void {
@@ -234,7 +240,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
     this.connectionTests[profile.id] = { running: true, notice: 'Checking local configuration and runtime…' }
     const timer = setTimeout(() => controller.abort(), 20000)
     try {
-      const notice = await checkPiConfiguration(snapshot, () => this.secrets.read(snapshot), controller.signal)
+      const notice = await checkPiConfiguration(normalizeApiProfile(snapshot), () => this.secrets.read(snapshot), controller.signal)
       if (this.testing.get(profile.id) === controller && !this.destroyed) this.connectionTests[profile.id] = { running: false, notice }
     } catch (error: any) {
       if (this.testing.get(profile.id) === controller && !this.destroyed) this.connectionTests[profile.id] = { running: false, notice: error.message }
@@ -821,6 +827,7 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
     const customUrl = profile.baseUrl?.trim().replace(/\/+$/, '') !== PROVIDER_URLS[profile.provider] ? profile.baseUrl : ''
     profile.apiKey = ''
     profile.provider = provider
+    if (provider === 'custom') profile.autoOutputTokens = true
     profile.baseUrl = provider === 'custom' ? customUrl : PROVIDER_URLS[provider]
     profile.apiKeyEnv = PROVIDER_ENV[provider]
     profile.apiFormat = 'chat-completions'
@@ -839,7 +846,10 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
   }
   changeRuntime (profile: ApiProfile, runtime: 'api' | 'pi'): void {
     if (runtime === 'pi') profile.runtime = 'pi'
-    else { delete profile.runtime; delete profile.piConnection; profile.baseUrl ||= PROVIDER_URLS[profile.provider] }
+    else {
+      if (profile.piConnection?.mode === 'native') profile.autoOutputTokens = true
+      delete profile.runtime; delete profile.piConnection; profile.baseUrl ||= PROVIDER_URLS[profile.provider]
+    }
     this.modelConnectionChanged(profile)
   }
   keySource (profile: ApiProfile): ApiKeySource { return apiKeySource(profile) }
@@ -866,9 +876,45 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
   }
   modelConnectionChanged (profile: ApiProfile): void {
     this.clearModelList(profile)
+    this.clearConnectionTest(profile)
+  }
+  private clearConnectionTest (profile: ApiProfile): void {
     this.testing.get(profile.id)?.abort()
     this.testing.delete(profile.id)
     delete this.connectionTests[profile.id]
+  }
+  private selectedModelInfo (profile: ApiProfile): CodexModel | undefined {
+    return this.modelLists[profile.id]?.models.find(m => m.model === profile.model.trim())
+  }
+  private applyModelLimits (profile: ApiProfile): void {
+    if (!automaticOutput(profile)) return
+    const model = this.selectedModelInfo(profile)
+    if (model?.contextWindow) profile.contextWindow = model.contextWindow
+    if (model?.maxOutputTokens && profile.piConnection) profile.piConnection.maxTokens = model.maxOutputTokens
+  }
+  outputLimit (profile: ApiProfile): number {
+    if (!automaticOutput(profile)) return profile.maxOutputTokens
+    return profile.piConnection?.maxTokens || this.selectedModelInfo(profile)?.maxOutputTokens || profile.maxOutputTokens
+  }
+  changeModel (profile: ApiProfile, value: string): void {
+    profile.model = value
+    this.clearConnectionTest(profile)
+    this.applyModelLimits(profile)
+  }
+  setOutputLimit (profile: ApiProfile, value: number): void {
+    // Clearing the numeric input while typing must not switch a legacy
+    // connection to automatic mode and disable the field.
+    if (supportsOutputDiscovery(profile)) profile.autoOutputTokens = false
+    profile.maxOutputTokens = value
+    this.clearConnectionTest(profile)
+  }
+  setAutomaticOutput (profile: ApiProfile, enabled: boolean): void {
+    profile.autoOutputTokens = enabled
+    this.clearConnectionTest(profile)
+    if (enabled) {
+      this.applyModelLimits(profile)
+      void this.fetchModels(profile, true)
+    }
   }
   async fetchModels (profile: ApiProfile, refresh = false): Promise<void> {
     if (this.fetchingModels.has(profile.id) || (!refresh && this.modelLists[profile.id])) return
@@ -877,11 +923,15 @@ export class CodexSettingsComponent implements OnInit, OnDestroy {
     this.fetchingModels.set(profile.id, controller)
     const update = (running: boolean, notice: string, models: CodexModel[] = []) => {
       if (this.destroyed || this.fetchingModels.get(profile.id) !== controller) return
-      this.zone.run(() => { this.modelLists[profile.id] = { running, notice, models }; this.changeDetector?.detectChanges() })
+      this.zone.run(() => {
+        this.modelLists[profile.id] = { running, notice, models }
+        if (models.length) this.applyModelLimits(profile)
+        this.changeDetector?.detectChanges()
+      })
     }
     update(true, '正在获取模型列表…')
     try {
-      if (snapshot.piConnection) { update(false, 'SDK 1.4.0 bundled catalog; account access unverified. Manual IDs supported.', piModels(snapshot)); return }
+      if (snapshot.piConnection && !supportsOutputDiscovery(snapshot)) { update(false, 'SDK 1.4.0 bundled catalog; account access unverified. Manual IDs supported.', piModels(snapshot)); return }
       const models = await discoverApiModels(snapshot, () => this.secrets.read(snapshot), controller.signal)
       update(false, models.length ? `已获取 ${models.length} 个模型，可选择或手动输入模型 ID` : '服务端未返回可用模型，请手动填写模型 ID', models)
     } catch (error: any) { update(false, `获取模型列表失败：${error.message}`) }

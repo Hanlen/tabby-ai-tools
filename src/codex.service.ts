@@ -37,6 +37,8 @@ export interface SessionPage {
 export interface CodexModel {
   model: string
   displayName: string
+  contextWindow?: number
+  maxOutputTokens?: number
   description?: string
   isDefault?: boolean
   hidden?: boolean

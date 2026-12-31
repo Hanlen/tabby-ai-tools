@@ -1,18 +1,49 @@
-import { ApiProfile, normalizeApiProfile } from './agent-types'
+import { ApiProfile, automaticOutput, normalizeApiProfile, supportsOutputDiscovery } from './agent-types'
 import type { CodexModel } from './codex.service'
 import { apiUrl, getApiJson, withAbort } from './api-transport'
 import { modelReasoningEfforts } from './model-reasoning'
 import { apiFastMode, ApiModelSpeedMetadata } from './model-speed'
 import { apiHeaders } from './api-provider'
 
+function firstLimit (...values: unknown[]): number | undefined {
+  return values.find((n): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 256)
+}
+
+/** Context length includes input. Only explicit generation limits can set output. */
+function modelLimits (item: any): Pick<CodexModel, 'contextWindow' | 'maxOutputTokens'> {
+  const contextWindow = firstLimit(item.limit?.context, item.context_length, item.max_model_len, item.max_context_length, item.context_window, item.meta?.n_ctx)
+  const maxOutputTokens = firstLimit(item.limit?.output, item.max_output_tokens, item.max_completion_tokens,
+    item.meta?.llamaswap?.max_output_tokens, item.top_provider?.max_completion_tokens)
+  return { ...(contextWindow ? { contextWindow } : {}), ...(maxOutputTokens ? { maxOutputTokens } : {}) }
+}
+
+/** Resolve once per turn, after routing. A missing or slow model listing must
+ * not prevent a manual ID from working or replay a generation request. */
+export async function resolveModelOutput (profile: ApiProfile, getKey: () => Promise<string>, signal: AbortSignal): Promise<ApiProfile> {
+  if (!automaticOutput(profile)) return profile
+  const fallback = normalizeApiProfile(profile)
+  try {
+    const models = await discoverApiModels(fallback, getKey, signal, 3000)
+    const selected = models.find(model => model.model === fallback.model)
+    if (!selected) return fallback
+    const maxOutputTokens = selected.maxOutputTokens || fallback.maxOutputTokens
+    const contextWindow = selected.contextWindow ? Math.min(selected.contextWindow, fallback.contextWindow || selected.contextWindow) : fallback.contextWindow
+    return { ...fallback, contextWindow, maxOutputTokens,
+      ...(fallback.piConnection ? { piConnection: { ...fallback.piConnection, maxTokens: maxOutputTokens } } : {}) }
+  } catch (error) {
+    if (signal.aborted) throw error
+    return fallback
+  }
+}
+
 /** Discover account models without inference, with one deadline including credential lookup and pagination. */
-export async function discoverApiModels (configured: ApiProfile, getKey: () => Promise<string>, signal?: AbortSignal): Promise<CodexModel[]> {
+export async function discoverApiModels (configured: ApiProfile, getKey: () => Promise<string>, signal?: AbortSignal, timeoutMs = 30000): Promise<CodexModel[]> {
   const profile = normalizeApiProfile(configured)
   const controller = new AbortController()
   const abort = () => controller.abort()
   signal?.addEventListener('abort', abort, { once: true })
   if (signal?.aborted) abort()
-  const timeout = setTimeout(abort, 30000)
+  const timeout = setTimeout(abort, timeoutMs)
   try {
     const url = apiUrl(profile, 'models')
     const key = await withAbort(getKey(), controller.signal)
@@ -28,6 +59,7 @@ export async function discoverApiModels (configured: ApiProfile, getKey: () => P
           ? item.effort.supported_levels.filter((value: unknown) => typeof value === 'string' && value)
           : modelReasoningEfforts(profile, item.id)
         models.set(item.id, { item, model: { model: item.id, displayName: item.display_name || item.name || item.id,
+          ...(supportsOutputDiscovery(profile) ? modelLimits(item) : {}),
           description: typeof item.description === 'string' ? item.description.slice(0, 2000) : '',
           isDefault: item.id === profile.model,
           defaultReasoningEffort: levels.includes(item.effort?.default_level) ? item.effort.default_level : '',

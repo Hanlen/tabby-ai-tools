@@ -2263,7 +2263,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
           const active = turn === turns[turns.length - 1] && history.thread.status?.type === 'active'
           const status = item.status || turn.status || (active ? 'inProgress' : 'completed')
           entries.push({ id: item.id, kind: 'agent', text: item.text, turnId: turn.id,
-            sourceThreadId: turn.sourceThreadId, running: status === 'inProgress',
+            sourceThreadId: turn.sourceThreadId, running: status === 'inProgress', replyPhase: item.phase,
             replyReady: status === 'completed' && !!item.text.trim() })
         } else {
           const activity = activityEntry(item, turn.status === 'inProgress' && item.status === 'inProgress')
@@ -3280,7 +3280,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
         this.updateActivity(p.item, false)
         if (p.item?.type === 'agentMessage') {
           this.clearRetryState()
-          this.updateReply(p.item.id, p.turnId || this.turnId, p.item.text || '', p.item.status || 'completed')
+          this.updateReply(p.item.id, p.turnId || this.turnId, p.item.text || '', p.item.status || 'completed', p.item.phase)
           if (p.item.questions?.length && !this.request) {
             this.request = {
               id: -Date.now(), method: 'local/agentMessageQuestions', title: 'Codex 需要你的回答', translateTitle: true, local: true,
@@ -3460,7 +3460,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     this.status = completionLabel(this.latestTurnStatus, this.goalStatus)
   }
 
-  private updateReply (id: string, turnId: string, text: string, status: string): void {
+  private updateReply (id: string, turnId: string, text: string, status: string, phase?: ChatEntry['replyPhase']): void {
     let entry = this.entries.find(x => x.kind === 'agent' && x.id === id && !x.sourceThreadId &&
       (!turnId || !x.turnId || x.turnId === turnId))
     if (!entry) {
@@ -3471,6 +3471,7 @@ export class CodexPanelComponent implements AfterViewInit, OnDestroy {
     entry.turnId = turnId || entry.turnId
     entry.running = status === 'inProgress'
     entry.text = entry.running ? entry.text + text : text || entry.text
+    entry.replyPhase = phase
     entry.replyReady = status === 'completed' && !!entry.text.trim()
   }
 

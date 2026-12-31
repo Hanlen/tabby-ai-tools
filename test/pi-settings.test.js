@@ -134,6 +134,50 @@ test('a new custom API provider does not inherit a model ID or catalog from Open
   assert.equal(p.model, 'custom-fixture')
 })
 
+test('clearing a legacy manual output field while editing keeps the input enabled until save', async () => {
+  const { component: c, config } = fixture()
+  const p = c.selectedProfile
+  c.setOutputLimit(p, null)
+  assert.equal(c.automaticOutput(p), false)
+  c.setOutputLimit(p, 6144)
+  assert.equal(c.outputLimit(p), 6144)
+  assert.equal(config.store.codexAgent.apiProfiles[0].maxOutputTokens, 512)
+  await c.saveDraft(p)
+  assert.equal(config.store.codexAgent.apiProfiles[0].maxOutputTokens, 6144)
+  assert.equal(config.store.codexAgent.apiProfiles[0].autoOutputTokens, false)
+})
+
+test('new custom Pi and direct profiles default to model limits, with an independent manual budget', async t => {
+  const { component: c, config } = fixture()
+  assert.equal(c.automaticOutput(c.selectedProfile), false)
+  const server = require('node:http').createServer((_req, res) => res.end(JSON.stringify({ data: [
+    { id: 'first', context_length: 65536, max_completion_tokens: 8192 }, { id: 'local', limit: { context: 98304, output: 98296 } },
+  ] })))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { c.ngOnDestroy(); server.close() })
+  for (const pi of [true, false]) {
+    c.addProfile()
+    const p = c.selectedProfile
+    if (pi) c.changePiMode(p, 'custom')
+    else c.changeRuntime(p, 'api')
+    assert.equal(c.automaticOutput(p), true)
+    p.baseUrl = `http://127.0.0.1:${server.address().port}/v1`
+    p.keySource = 'none'
+    p.maxOutputTokens = 1024
+    p.model = 'first'
+    await c.fetchModels(p)
+    assert.equal(c.outputLimit(p), 8192)
+    c.changeModel(p, 'local')
+    assert.equal(c.outputLimit(p), 98296)
+    assert.equal(p.contextWindow, 98304)
+    if (pi) assert.equal(p.piConnection.maxTokens, 98296)
+    c.setAutomaticOutput(p, false)
+    await c.fetchModels(p, true)
+    assert.equal(c.outputLimit(p), 1024)
+    assert.equal(config.store.codexAgent.apiProfiles.length, 1)
+  }
+})
+
 test('saving a connection draft preserves thread references created by another sidebar', async () => {
   const { component: c, config } = fixture()
   c.selectedProfile.name = 'new name'
